@@ -113,6 +113,26 @@ pub(super) fn local(docs: Vec<cluster::Document>, target: &str) -> planner::Plan
     plan
 }
 
+// Both guided routes compare against the same project inventory, including
+// evidence discovered beyond the first batch. Never turn a protected or
+// ambiguous destination into a provisional (apparently new) project.
+pub(super) fn catalog(
+    existing: &[planner::Target],
+    mut reserved: std::collections::HashSet<String>,
+    overview: &planner::Plan,
+) -> Vec<planner::Target> {
+    let mut names = existing.to_vec();
+    let slots = 254usize.saturating_sub(names.len());
+    names.extend(
+        overview
+            .targets(&[])
+            .into_iter()
+            .filter(|p| reserved.insert(cluster::product_key(&p.name)))
+            .take(slots),
+    );
+    names
+}
+
 // Decider is a closed-set classifier. It cannot invent a project. A local
 // tool model, when configured, can still discover previously unknown work.
 // Never turn abstention into an automatic write to a known project.

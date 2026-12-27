@@ -332,6 +332,10 @@ it("shows the first page without a page echo and opens the supported duty guide 
   expect(mutations()).toEqual([]);
 });
 
+function projectRow(name: string) {
+  return [...node.querySelectorAll<HTMLButtonElement>(".cc-project-card")].find(item => item.querySelector("h2")?.textContent === name)!;
+}
+
 it("pages only the requested history and retains a focused project page while visiting its entries", async () => {
   view.moreHistory = true;
   view.projects[0]!.sessionIds.push("not-loaded");
@@ -344,7 +348,7 @@ it("pages only the requested history and retains a focused project page while vi
   await click(en.scan.previous);
   expect(board.page).toBe(0);
   await click(en.projects);
-  await tap(".cc-project-card");
+  await act(async () => projectRow(view.projects[0]!.name).click());
   expect(button(en.detach)).toBeUndefined();
   await click(en.scan.next);
   expect(requests[requests.length - 1]).toMatchObject({ op: "snapshot", projectId: "issue", historyPage: 1 });
@@ -376,13 +380,17 @@ it("shows host aggregates but only quotes traceable current project sources, nev
   project.portrait = { focus: ["Indexing", "Indexing"], recent: [view.entries[1]!, view.entries[2]!, entry], workCount: 72, delivered: 15 };
   await render();
   await click(en.projects);
-  const card = element(".cc-project-card:nth-child(2)");
-  expect(card.textContent).toContain("Assignments: 72");
-  expect(card.textContent).toContain("Results: 15");
-  expect(card.textContent).toContain(entry.title);
+  const card = projectRow(project.name);
+  expect(card.textContent).toContain("1 conversation");
+  expect(card.textContent).not.toContain(entry.title);
   expect(card.textContent).not.toContain("Private body");
-  expect(card.querySelectorAll(".cc-focus-tags span")).toHaveLength(1);
   await act(async () => card.click());
+  const sources = element(".cc-project-sources");
+  expect(sources.textContent).toContain("Assignments: 72");
+  expect(sources.textContent).toContain("Results: 15");
+  expect(sources.textContent).toContain(entry.title);
+  expect(sources.textContent).not.toContain("Private body");
+  expect(sources.textContent!.match(/Indexing/g)).toHaveLength(1);
   expect(node.querySelectorAll(".cc-project-sources button")).toHaveLength(1);
   await tap(".cc-project-sources button");
   expect(element(".cc-layer:not([hidden]) > .cc-scroll > .cc-detail h1").textContent).toBe(entry.title);

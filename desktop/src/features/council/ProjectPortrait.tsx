@@ -2,7 +2,7 @@ import type { CouncilProject } from "@future-os/remote-protocol";
 import type { Desk } from "./navigation";
 import { ChevronRight, Folder } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { delivered, owner, projectStreams } from "./navigation";
+import { owner, projectStreams } from "./navigation";
 import { Confirm } from "./Shared";
 
 interface ProjectProps {
@@ -30,28 +30,16 @@ function portrait({ desk, project }: ProjectProps) {
 
 export function ProjectCard({ desk, project }: ProjectProps) {
   const { t } = useTranslation("council");
-  const { entries, duties } = desk.board.snapshot;
-  const { sources, focus } = portrait({ desk, project });
-  const { id, name, participation, paused, goal, description, portrait: profile } = project;
-  const results = profile?.delivered ?? entries.filter(item => item.projectId === id && delivered(item)).length;
-  const active = duties.filter(item => item.projectId === id && item.state === "active").length;
+  const { id, name, paused, sessionIds } = project;
   return (
-    <button type="button" className="cc-panel cc-pad cc-stack cc-project-card" onClick={() => desk.go({ kind: "project", id })}>
+    <button type="button" className="cc-project-card" onClick={() => desk.go({ kind: "project", id })}>
       <h2>
         <Folder size={18} />
         {name}
       </h2>
-      {(goal || description) && <p>{goal || description}</p>}
-      {!!focus.length && <span className="cc-row cc-focus-tags">{focus.map(value => <span key={value}>{value}</span>)}</span>}
-      {sources[0] && <small className="cc-recent-title">{t("portrait.latest", { title: sources[0].title })}</small>}
-      <small className="cc-project-counts">
-        {[
-          t(paused ? "state.paused" : `participation.${participation}`),
-          profile?.workCount && t("portrait.work", { n: profile.workCount }),
-          results && t("outputCount", { n: results }),
-          active && t("dutyCount", { n: active }),
-        ].filter(Boolean).join(" · ")}
-      </small>
+      {paused && <small className="cc-warn">{t("state.paused")}</small>}
+      <small className="cc-project-counts">{t("projectList.conversations", { count: sessionIds.length })}</small>
+      <ChevronRight size={16} />
     </button>
   );
 }

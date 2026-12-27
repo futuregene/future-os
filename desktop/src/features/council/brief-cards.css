@@ -18,7 +18,7 @@
 }
 .cc [data-tone="decision"] { --signal: var(--color-warning); --tint: var(--color-warning-soft); }
 .cc-main-wall[data-layout="grid"] > [data-tone="decision"] { box-shadow: inset 0 3px color-mix(in srgb, var(--signal) 75%, transparent); }
-.cc [data-tone="invite"] { --signal: var(--cc-jade); --tint: var(--color-success-soft); }
+.cc [data-tone="invite"] { --signal: var(--color-info); --tint: var(--color-info-soft); }
 .cc :is([data-tone="approval"], [data-tone="failed"], [data-tone="rework"], [data-tone="unknown"]) { --signal: var(--color-danger); --tint: var(--color-danger-soft); }
 .cc :is([data-tone="running"], [data-tone="delivered"]) { --signal: var(--color-accent); --tint: var(--color-accent-soft); }
 .cc .cc-tour-key { gap: .35rem; margin-block: .65rem; }

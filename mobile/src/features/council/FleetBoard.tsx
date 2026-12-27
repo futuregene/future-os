@@ -1,20 +1,22 @@
 import { Fragment, useMemo, useState, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import { CircleHelp, X } from "lucide-react-native";
-import { ActivityLink, OutcomeRow } from "./Outcomes";
+import { ProjectList } from "./Board";
+import { OutcomeRow } from "./Outcomes";
+import { Running } from "./Running";
 import { WorkCard } from "./WorkControl";
 import { useTips } from "./Guide";
 import { briefStatus, entryStatus, StatusCard, type CardStatus } from "./StatusCard";
-import { councilBriefOrder, councilNeedsAttention, councilOutcomes, type CouncilEntry, type CouncilSession, type CouncilSnapshot } from "@future-os/remote-protocol";
+import { councilBriefOrder, councilNeedsAttention, councilOutcomes, councilProjectActivity, type CouncilEntry, type CouncilSession, type CouncilSnapshot } from "@future-os/remote-protocol";
 import { projectKey, type Feed, type Ticket } from "./fleet";
 import { readableKey, useFleetReader } from "./FleetBoardReader";
 import { answerKey, isResult, projectFor, questions, useReminderClock, wakeAt, type Question, type Route, type Tab } from "./routes";
-import { Action, Card, Content, labels, time, useFleetOutline, useInk, useStyles, useWords } from "./ui";
+import { Action, Card, Content, Disclosure, time, useFleetOutline, useInk, useStyles, useWords } from "./ui";
 
 export const fleetTipsKey = "futureos.council.fleet.tips.1";
 
 type Props = {
-  feeds: Feed[]; tab: Tab; covered: boolean; unavailable: boolean; openActivity(): void;
+  feeds: Feed[]; tab: Tab; covered: boolean; unavailable: boolean;
   open(feed: Feed, route: Route): void; review(items: Ticket[]): void; browse(feed: Feed): void;
 };
 type Row<T> = { feed: Feed; item: T };
@@ -57,8 +59,8 @@ export function FleetBoard(props: Props) {
   return <Board key={props.tab} {...props} />;
 }
 
-function Board({ feeds, tab, covered, unavailable, openActivity, open, review, browse }: Props) {
-  const s = useStyles(); const w = useWords(); const l = labels(w);
+function Board({ feeds, tab, covered, unavailable, open, review, browse }: Props) {
+  const s = useStyles(); const w = useWords();
   const [limits, setLimits] = useState<Record<string, number>>({});
   const tips = useTips(fleetTipsKey); const ink = useInk(); const outline = useFleetOutline();
   const partialFeed = feeds.some(({ data }) => data.partial || data.moreHistory || data.historyPage || !data.agentAvailable);
@@ -78,11 +80,12 @@ function Board({ feeds, tab, covered, unavailable, openActivity, open, review, b
   const invitations = manual.filter(t => t.item.invitation && t.item.reminder?.dueMs === undefined);
   const approvals = tab === "projects" ? [] : collect(feeds, d => d.sessions.filter(session => session.status === "approval")).sort(newest);
   // IDs, continuation links and evidence are local to one computer.
-  const outcomes = feeds.map(feed => ({ feed, ...councilOutcomes(feed.data.entries) }));
+  const outcomes = feeds.map(feed => ({ feed, ...councilOutcomes(feed.data.entries.filter(entry => !entry.control?.active)) }));
   const results = outcomes.flatMap(({ feed, deliveries }) => deliveries.map(item => ({ feed, item }))).sort(newest);
   const previews = outcomes.flatMap(({ feed, previews }) => previews.map(item => ({ feed, item }))).sort(newest);
   const excerpts = outcomes.flatMap(({ feed, excerpts }) => excerpts.map(item => ({ feed, item }))).sort(newest);
   const failures = collect(feeds, d => d.sessions.filter(x => x.status === "failed")).sort(newest);
+  const unknown = collect(feeds, d => d.sessions.filter(x => x.status === "unknown")).sort(newest);
   const waiting = collect(feeds, d => d.sessions.filter(x => x.status === "waiting" && !x.question?.id));
   const duties = tab === "projects" ? [] : collect(feeds, d => d.duties.filter(duty => duty.state !== "ended" && (!today || councilNeedsAttention(duty))))
     .sort((a, b) => Number(councilNeedsAttention(b.item)) - Number(councilNeedsAttention(a.item)));
@@ -106,6 +109,7 @@ function Board({ feeds, tab, covered, unavailable, openActivity, open, review, b
     decisions.slice(0, limits.decisions ?? pageSize).map(signature), invitations.slice(0, limits.invitations ?? pageSize).map(signature),
     waiting.slice(0, limits.waiting ?? pageSize).map(r => key(r.feed, r.item.id)),
     failures.slice(0, limits.failures ?? pageSize).map(r => key(r.feed, r.item.id)),
+    unknown.slice(0, limits.unknown ?? pageSize).map(r => key(r.feed, r.item.id)),
     results.slice(0, limits.latest ?? 2).map(r => key(r.feed, r.item.id)),
     limits.auto, auto.slice(0, limits.auto ?? pageSize).map(signature),
   ]));
@@ -149,7 +153,7 @@ function Board({ feeds, tab, covered, unavailable, openActivity, open, review, b
             <X color={ink.muted} size={18} />
           </Pressable>
         </View>}
-        {!partial && !tickets.length && !approvals.length && !failures.length && !waiting.length && !duties.length &&
+        {!partial && !tickets.length && !approvals.length && !failures.length && !unknown.length && !waiting.length && !duties.length &&
           <Text style={s.hint}>{w("暂时没有需要你决定的事。", "Nothing needs your decision right now.")}</Text>}
       </View>
       <Fragment key={reading.layout}>
@@ -157,9 +161,9 @@ function Board({ feeds, tab, covered, unavailable, openActivity, open, review, b
         {section("deadlines", w("有时限的邀请", "Invitations with deadlines"), deadlines, brief)}
         {section("decisions", w("需要你决定", "Decisions"), decisions, brief)}
         {section("failures", w("未能完成", "Failed"), failures, sessionRow)}
+        {section("unknown", w("待核对", "Unconfirmed"), unknown, sessionRow)}
         {section("waiting", w("等待回复", "Waiting"), waiting, sessionRow)}
         {section("latest", w("最新成果", "Latest results"), results, outcome, 2)}
-        <ActivityLink snapshots={feeds.map(f => f.data)} partial={partial} onPress={openActivity} />
         {section("invitations", w("共创邀请（可选）", "Invitations (optional)"), invitations, brief)}
         {!!auto.length && (limits.auto ? section("auto", w("等待自动批复", "Auto-reply pending"), auto, brief) :
           <Action compact label={`${w("等待自动批复", "Auto-reply pending")} · ${auto.length}`} onPress={() => setLimits({ ...limits, auto: pageSize })} />)}
@@ -169,31 +173,39 @@ function Board({ feeds, tab, covered, unavailable, openActivity, open, review, b
   }
 
   function projects() {
-    const rows = collect(feeds, d => d.projects);
+    // Resolve activity inside each snapshot before combining rows: both
+    // session IDs and project IDs can be repeated on another computer.
+    const rows = feeds.flatMap(feed => {
+      const activity = councilProjectActivity(feed.data);
+      return feed.data.projects.map(project => ({
+        key: projectKey(feed, project.id), project, host: feed.name,
+        recent: activity.get(project.id)!, size: new Set(project.sessionIds).size,
+        open: () => open(feed, { page: "project", projectId: project.id }),
+      }));
+    });
     const loose = collect(feeds, d => d.sessions.filter(x => !projectFor(d, x.id))).sort(newest);
+    const title = w("未归属的会话", "Unassigned conversations");
+    const limit = limits.loose ?? pageSize;
     return <>
-      {!rows.length && <Text style={s.hint}>{w("已载入的记录里暂无项目", "No projects in the loaded records")}</Text>}
-      {section("projects", w("项目", "Projects"), rows, ({ feed, item: p }) => {
-        const count = p.portrait?.delivered ?? councilOutcomes(feed.data.entries).deliveries.filter(e => e.projectId === p.id).length;
-        const checks = feed.data.duties.filter(d => d.projectId === p.id && d.state !== "ended").length;
-        return <OriginCard key={projectKey(feed, p.id)} feed={feed} title={p.name} project={p.paused ? w("已暂停", "Paused") : l[p.participation]}
-          detail={p.goal || p.description || p.brief} note={[p.sessionIds.length && `${w("会话", "Conversations")} ${p.sessionIds.length}`, count && `${w("成果", "Results")} ${count}`, checks && `${w("照看", "Duties")} ${checks}`].filter(Boolean).join(" · ")}
-          onPress={() => open(feed, { page: "project", projectId: p.id })} />;
-      }, 10)}
-      {section("loose", w("未归属的会话", "Unassigned conversations"), loose, sessionRow)}
+      <ProjectList empty={w("已载入的记录里暂无项目", "No projects in the loaded records")} sorted={order => [...rows].sort((a, b) =>
+        (order === "name" ? 0 : b[order] - a[order]) || a.project.name.localeCompare(b.project.name) || a.host.localeCompare(b.host))} />
+      {!!loose.length && <Disclosure label={`${title} · ${loose.length}`}>
+        {loose.slice(0, limit).map(sessionRow)}
+        {loose.length > limit && <Action label={`${w("查看更多", "Show more")} · ${title}`}
+          onPress={() => setLimits({ ...limits, loose: limit + 12 })} />}
+      </Disclosure>}
     </>;
   }
 
   function activity() {
     const work = collect(feeds, workInProgress).sort(newest);
     const runs = new Set(work.map(({ feed, item }) => JSON.stringify([feed.reader, item.sessionId, item.runId])));
-    const live = collect(feeds, d => d.sessions.filter(x => ["failed", "waiting", "running"].includes(x.status)))
+    const live = collect(feeds, d => d.sessions.filter(x => ["failed", "unknown", "waiting", "running"].includes(x.status)))
       .filter(({ feed, item }) => item.status !== "running" || !item.runId || !runs.has(JSON.stringify([feed.reader, item.id, item.runId])))
       .sort((a, b) => Number(b.item.status === "failed") - Number(a.item.status === "failed") || newest(a, b));
     const receipts = collect(feeds, d => d.receipts);
     const sent = collect(feeds, d => d.reviewPolicy && d.briefReviews ? d.briefReviews.filter(r => r.status === "sent") : []).sort(newest);
     return <>
-      <Text accessibilityRole="header" style={s.title}>{w("运行中", "Activity")}</Text>
       {!partial && !approvals.length && !work.length && !live.length && <Text style={s.hint}>{w("已载入的记录里暂无进行中的工作", "No active work in the loaded records")}</Text>}
       {section("permissions", w("需要授权", "Permissions"), approvals, sessionRow)}
       {section("work", w("工作进展", "Work in progress"), work, row => row.feed.data.workControl && row.item.control ?
@@ -211,7 +223,7 @@ function Board({ feeds, tab, covered, unavailable, openActivity, open, review, b
     </>;
   }
 
-  return <Content testID="council-fleet-board" covered={covered} onViewport={today ? reading.onViewport : undefined}>
+  const contents = () => <>
     {partialFeed && <Text style={s.hint}>{w("仅显示已载入的记录", "Loaded records only")}</Text>}
     {today ? inbox() : tab === "activity" ? activity() : tab === "projects" ? projects() : <>
       {!results.length && <Text style={s.hint}>{w("已载入的记录里还没有交付的成果。", "No deliveries in the loaded records.")}</Text>}
@@ -230,5 +242,10 @@ function Board({ feeds, tab, covered, unavailable, openActivity, open, review, b
     </>}
     <View style={s.rule} />
     <View style={s.wrap}>{feeds.map(feed => <Action key={feed.reader} label={`${w("打开", "Open")} · ${feed.name}`} onPress={() => browse(feed)} />)}</View>
+  </>;
+  return <Content testID="council-fleet-board" covered={covered} onViewport={today ? reading.onViewport : undefined}>
+    {tab === "activity" ? <Running covered={covered} partial={partial} details={contents} sources={feeds.map(feed => ({
+      ...feed, open: sessionId => open(feed, { page: "session", sessionId }),
+    }))} /> : contents()}
   </Content>;
 }

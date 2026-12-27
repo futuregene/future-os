@@ -1,21 +1,7 @@
-import { Pressable, Text } from "react-native";
-import { Activity, ChevronRight } from "lucide-react-native";
+import { Text } from "react-native";
 import type { CouncilEntry, CouncilSnapshot } from "@future-os/remote-protocol";
 import { entryStatus, StatusCard } from "./StatusCard";
-import { useInk, useStyles, useWords } from "./ui";
-
-export function ActivityLink({ snapshots, partial, onPress }: {
-  snapshots: CouncilSnapshot[]; partial: boolean; onPress(): void;
-}) {
-  const w = useWords(); const s = useStyles(); const ink = useInk();
-  const count = snapshots.reduce((sum, data) => sum + data.sessions.filter(x => x.status === "running").length, 0);
-  const label = w("运行中", "Activity");
-  const value = partial ? w(`已载入 ${count}`, `Loaded: ${count}`) : String(count);
-  return <Pressable testID="council-activity" accessibilityRole="button" accessibilityLabel={label} accessibilityValue={{ text: value }}
-    style={[s.row, s.control]} onPress={onPress}>
-    <Activity size={16} color={ink.muted} /><Text style={[s.hint, s.fill]}>{label} · {value}</Text><ChevronRight size={16} color={ink.muted} />
-  </Pressable>;
-}
+import { useStyles, useWords } from "./ui";
 
 export function OutcomeRow({ data, host, entry, fleet, onPress }: {
   data: CouncilSnapshot; host: string; entry: CouncilEntry; fleet?: boolean; onPress(): void;

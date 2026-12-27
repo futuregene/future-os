@@ -65,6 +65,21 @@ pub(super) fn apply(tx: &Transaction<'_>, req: &Value, probed: &[Value]) -> Resu
         if !matching.is_empty() || req.get("projectRevision").is_some() {
             return Err(CONFLICT.into());
         }
+        // The review generation belongs to the host. Renaming a suggested
+        // project must not allow padding it with unrelated conversations.
+        if let Some(generation) = generation {
+            if selected.len() < discovery::minimum(tx, generation)? {
+                return Err(INVALID.into());
+            }
+            let ids = selected.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+            let same_batch: bool = tx.query_row(
+                "SELECT count(*)=?1 AND count(DISTINCT position)=1 FROM council_suggested_streams
+                   WHERE session IN (SELECT value FROM json_each(?2))",
+                rusqlite::params![ids.len() as i64,json!(ids).to_string()],|r| r.get(0)).map_err(storage)?;
+            if !same_batch {
+                return Err("COUNCIL_STALE".into());
+            }
+        }
         ledger::apply(
             tx,
             &json!({"op":"saveProject", "requestId":request,"name":name,"description":"","goal":"","brief":"","paused":false}),

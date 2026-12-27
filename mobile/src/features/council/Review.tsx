@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type PropsWithChildren } from "react";
 import { Text, View } from "react-native";
-import type { CouncilBriefReview, CouncilEntry, CouncilQuestion, CouncilReviewPolicy } from "@future-os/remote-protocol";
+import { councilReviewModel, type CouncilBriefReview, type CouncilEntry, type CouncilQuestion, type CouncilReviewPolicy } from "@future-os/remote-protocol";
 import { SettingsSwitch } from "../settings/SettingsPrimitives";
 import { slot } from "./journal";
 import type { Controller } from "./useCouncil";
@@ -139,6 +139,7 @@ export function ReviewSettings({ c, policy, confirm }: SettingsProps) {
   const [draft, setDraft] = useState(initial);
   if (draft.revision !== revision) setDraft(initial());
   const form = <ReviewForm draft={draft} edit={setDraft} models={models} key={revision} c={c} policy={policy} confirm={confirm} allProjects={allProjects} turnOff={turnOff} />;
+  if (c.data.autoIntent === true) return <View testID="council-review-settings" style={s.group}>{form}</View>;
   const history = !!reviews?.length && <Disclosure label={w("最近的审阅", "Recent reviews")}>
     <Text style={s.hint}>{allProjects ? w("每条只能评价一次。标为「不合适」会让所有项目的自动批复改为只建议。", "Rate each review once. A poor fit switches automatic replies to suggestions only across all projects.")
       : w("每条只能评价一次。标为「不合适」会停止该项目的代答，改为只建议。", "Rate each review once. A poor fit switches auto-reply to suggestions only for that project.")}</Text>
@@ -177,7 +178,9 @@ function ReviewForm({ c, policy, confirm, allProjects, turnOff, draft: current, 
 }) {
   const w = useWords(); const s = useStyles();
   const projects = c.data.projects.filter(p => !p.paused);
-  const { mode, global, projectId, model, limit, learn, semantic } = current;
+  const { mode, global, projectId, limit, learn, semantic } = current;
+  const simple = c.data.autoIntent === true;
+  const model = simple ? councilReviewModel(c.data) ?? "" : current.model;
   const execute = mode === "execute";
   const advice = w("也为非标准问题提供建议", "Suggest answers to non-standard questions");
   const adviceScope = w("仅提供建议，并与你的选择对照。使用同一审阅额度，不扩大自动答复或工具权限。", "Advice and comparison with your choices only. Uses the same review budget. No additional automatic replies or tool permissions.");
@@ -227,14 +230,17 @@ function ReviewForm({ c, policy, confirm, allProjects, turnOff, draft: current, 
   }
   const projectPicker = <>
     <Pick title={w("审阅项目", "Review project")} value={projectId} options={projects.map(p => ({ label: p.name, value: p.id }))} onSelect={projectId => edit({ ...current, projectId })} />
-    {!project && <Text style={s.warn}>{w("请选择未暂停的项目。", "Choose an active project.")}</Text>}
+    {!simple && !project && <Text style={s.warn}>{w("请选择未暂停的项目。", "Choose an active project.")}</Text>}
   </>;
-  const modelPicker =
+  const modelPicker = !simple &&
     <Pick title={w("审阅模型", "Review model")} value={model} options={models.map(value => ({ label: policy.supportsGlobal && value === recommended ? `${value} · ${w("推荐", "Recommended")}` : value, value }))} onSelect={model => edit({ ...current, model })} />;
   const modelWarning = !models.includes(model) && <Text style={s.warn}>{w("请选择可用的 Future 平台模型。", "Choose an available Future platform model.")}</Text>;
-  const options = <>
+  const budgetField = <>
     <Field label={w("每日付费审阅上限（1–30）", "Daily paid review limit (1–30)")} keyboardType="number-pad" value={limit} onChangeText={limit => edit({ ...current, limit })} />
     <Text style={validLimit ? s.hint : s.warn}>{validLimit ? cost : w("请输入 1 到 30 的整数。", "Enter a whole number from 1 to 30.")}</Text>
+  </>;
+  const options = !simple && <>
+    {budgetField}
     <Action label={learning(w, learn)} selected={learn} onPress={() => edit({ ...current, learn: !learn })} />
     <Text style={s.hint}>{preferences}</Text>
     {policy.semantic !== undefined && <SettingsSwitch label={advice} description={adviceScope} value={semantic} onChange={semantic => edit({ ...current, semantic })} />}
@@ -247,27 +253,52 @@ function ReviewForm({ c, policy, confirm, allProjects, turnOff, draft: current, 
     </Disclosure>}
     {!!changes && <Text style={s.hint}>{changes}</Text>}
   </>;
-  if (policy.supportsGlobal === true) {
+  if (simple || policy.supportsGlobal === true) {
     const { shadow, today, dailyLimit } = policy;
     const all = w("所有项目", "All projects");
     const target = global ? all : project?.name || w("请选择项目", "Choose a project");
     const savedTarget = allProjects ? all : projectName(c, policy.projectId);
     const active = policy.mode !== "off";
     const budget = validLimit ? w(`每天最多 ${limit} 次付费审阅`, `Up to ${limit} paid reviews a day`) : w("请核对审阅上限", "Check the review limit");
+    const summary = active ? `${savedTarget} · ${w(`今日付费审阅 ${today}/${dailyLimit} 次`, `${today}/${dailyLimit} paid reviews today`)}` : `${target} · ${budget}`;
+    const description = simple
+      ? `${summary}\n${w("仅限新委托。原会话可使用已有工具权限继续工作，可能另行计费。", "New assignments only. The conversation can continue with existing tool permissions. Follow-ups may cost extra.")}`
+      : `${execute ? savedTarget : target} · ${w("仅限符合条件的新委托。原会话可用已有工具权限继续工作。审阅消耗积分。",
+        "Eligible new assignments only. The original conversation can resume with existing tool permissions. Reviews use credits.")}`;
+    const permission = <SettingsSwitch label={modes(w).execute} value={execute} disabled={execute ? blocked : invalid}
+      description={description} onChange={enabled => {
+        if (enabled === execute) return;
+        if (enabled) requestConsent("execute");
+        else turnOff();
+      }} />;
+    const stop = active && !execute && <Action danger label={w("关闭 AI 审阅", "Turn off AI review")} disabled={blocked} onPress={turnOff} />;
+    if (simple) return <View testID="council-review-permission" style={s.group}>
+      {permission}
+      {!model && <Text style={s.warn}>{w("没有可用的审阅模型，请检查电脑上的 Future 平台模型。", "No eligible reviewer. Check Future models on this computer.")}</Text>}
+      {!global && !project && <Text style={s.warn}>{w("请在「适用项目与每日上限」中选择未暂停的项目。", "Choose an active project under Scope and daily limit.")}</Text>}
+      {active && !execute && <Text style={s.accent}>{modes(w)[policy.mode]} · {cost}</Text>}
+      {policy.learn && <Text style={s.hint}>{learning(w, true)} · {clearCounts(w)}</Text>}
+      {policy.semantic && <Text style={s.hint}>{advice} · {adviceScope}</Text>}
+      {stop}
+      <Disclosure label={w("适用项目与每日上限", "Scope and daily limit")}>
+        {policy.supportsGlobal && <SettingsSwitch label={w("审阅所有项目", "Review all projects")} value={global} onChange={global => edit({ ...current, global })} />}
+        {!global && projectPicker}
+        {budgetField}
+        {policy.learn && <SettingsSwitch label={w("学习偏好", "Learn preferences")} value={learn} onChange={learn => edit({ ...current, learn })} />}
+        {policy.semantic && <SettingsSwitch label={advice} description={adviceScope} value={semantic} onChange={semantic => edit({ ...current, semantic })} />}
+      </Disclosure>
+      {active && changed && !!model && <>
+        <Text style={s.hint}>{w("待保存", "Unsaved")} · {target} · {budget}</Text>
+        <Action primary label={save} disabled={disabled} onPress={() => requestConsent(mode)} />
+      </>}
+    </View>;
     return <View testID="council-review-form" style={s.group}>
-      <SettingsSwitch label={modes(w).execute} value={execute} disabled={execute ? blocked : invalid}
-        description={`${execute ? savedTarget : target} · ${w("仅限符合条件的新委托。原会话可用已有工具权限继续工作。审阅消耗积分。",
-          "Eligible new assignments only. The original conversation can resume with existing tool permissions. Reviews use credits.")}`}
-        onChange={enabled => {
-          if (enabled === execute) return;
-          if (enabled) requestConsent("execute");
-          else turnOff();
-        }} />
+      {permission}
       {modelWarning}
       {active && <>
         <Text style={s.accent}>{modes(w)[policy.mode]} · {savedTarget} · {w(`今日 ${today}/${dailyLimit} 次`, `${today}/${dailyLimit} today`)} · {policy.model}</Text>
         {policy.learn && <Text style={s.hint}>{clearCounts(w)}</Text>}
-        {!execute && <Action danger label={w("关闭 AI 审阅", "Turn off AI review")} disabled={blocked} onPress={turnOff} />}
+        {stop}
         {changed && <>
           <Text style={s.hint}>{w("待保存", "Unsaved")} · {target} · {model} · {budget} · {learning(w, learn)}</Text>
           <Action primary label={save} disabled={disabled} onPress={() => requestConsent(mode)} />

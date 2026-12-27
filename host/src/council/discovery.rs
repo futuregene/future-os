@@ -27,6 +27,7 @@ use tokio::time::timeout;
 const LEASE_MS: i64 = 120_000;
 const PAGE: usize = 4;
 const BATCH: usize = 4;
+const INITIAL_MINIMUM: usize = 3;
 
 // A foreground request has already opened and initialized the account ledger.
 // Polling and the worker must not race each other through the DDL migrations
@@ -93,6 +94,8 @@ struct Counts {
     failed: usize,
     excluded: usize,
     count: usize,
+    #[serde(rename = "minNewSessions", skip_serializing_if = "Option::is_none")]
+    min_new_sessions: Option<usize>,
 }
 
 struct Job {
@@ -141,6 +144,16 @@ pub(super) fn summary(db: &Connection) -> Result<Value> {
     Ok(Job::load(db)?.summary())
 }
 
+// Confirmation must use the policy of the generation actually reviewed, not
+// the current client version or a threshold supplied in its request.
+pub(super) fn minimum(db: &Connection, generation: &str) -> Result<usize> {
+    let job = Job::load(db)?;
+    if job.generation != generation {
+        return Err("COUNCIL_STALE".into());
+    }
+    Ok(job.counts.min_new_sessions.unwrap_or(1))
+}
+
 #[cfg(test)]
 fn begin(db: &mut Connection, action: &str, expected: &str) -> Result<Option<String>> {
     begin_for(db, action, expected, None)
@@ -173,9 +186,22 @@ fn begin_for(
         };
         tx.execute("DELETE FROM council_suggestions", [])
             .map_err(storage)?;
+        // A retry must not lose the startup policy. Refreshing the general
+        // review replaces old suggestions, including those from pre-upgrade
+        // scans. An explicit search for one project is always an append.
+        let initial = target.is_none()
+            && (action == "start"
+                || (action == "restart"
+                    && current.target.is_none()
+                    && (current.state == "ready" || current.counts.min_new_sessions.is_some())));
+        let counters = if initial {
+            json!({"minNewSessions":INITIAL_MINIMUM})
+        } else {
+            json!({})
+        };
         tx.execute(
-            "UPDATE council_discovery SET generation=?1,state=?2,updated=?3,counters='{}'",
-            params![id, state, now()],
+            "UPDATE council_discovery SET generation=?1,state=?2,updated=?3,counters=?4",
+            params![id, state, now(), counters.to_string()],
         )
         .map_err(storage)?;
         if let Some((project, revision)) = target {
@@ -189,7 +215,7 @@ fn checkpoint(db: &Connection, generation: &str, counts: &Counts, state: &str) -
     require_enabled(db)?;
     if db
         .execute(
-            "UPDATE council_discovery SET state=?1,updated=?2,counters=?3
+            "UPDATE council_discovery SET state=?1,updated=?2,counters=json_patch(counters,?3)
         WHERE generation=?4 AND state='running' AND updated>?5 AND updated<=?2",
             params![
                 state,
@@ -237,27 +263,50 @@ fn publish(
     generation: &str,
     mut counts: Counts,
     plan: planner::Plan,
-    versions: HashMap<String, String>,
+    mut versions: HashMap<String, String>,
 ) -> Result<()> {
     mutate(db, |tx| {
         matching::name(tx)?;
-        let owned = assigned(tx)?;
+        let min = minimum(tx, generation)?;
+        let mut seen = assigned(tx)?;
+        versions.retain(|id, _| !seen.contains(id));
+        let mut groups = plan.groups;
+        for group in &mut groups {
+            group.ids.retain(|id| seen.insert(id.clone()));
+        }
+        if min > 1 {
+            groups.sort_by_cached_key(|g| (std::cmp::Reverse(g.ids.len()), g.name.to_lowercase()));
+        }
+        let projects = super::ledger::membership(tx)?;
+        let projects = super::items(&projects, "projects")?;
         let mut insert = tx
             .prepare("INSERT INTO council_suggestions(position,name,members) VALUES(?1,?2,?3)")
             .map_err(storage)?;
-        for group in plan.groups {
+        for group in groups {
+            let append = destination(projects, &group.name).is_some();
+            if !append && (group.ids.len() < min || !cluster::review_label(&group.name)) {
+                continue;
+            }
             let members: Members = group
                 .ids
                 .into_iter()
-                .filter(|id| !owned.contains(id))
                 .map(|id| {
-                    let version = versions.get(&id).ok_or(STORAGE)?.clone();
+                    let version = versions.remove(&id).ok_or(STORAGE)?;
                     Ok((id, version))
                 })
                 .collect::<Result<_>>()?;
-            // A confirmation batch is not a new project. Following pages can
-            // append to the project established by an earlier confirmation.
-            for chunk in members.chunks(super::create::MAX_MEMBERS) {
+            // Any page might be confirmed first. Borrow from the penultimate
+            // batch rather than leaving a tail too small to confirm on its own.
+            let mut remaining = members.as_slice();
+            while !remaining.is_empty() {
+                let max = super::create::MAX_MEMBERS;
+                let n = if remaining.len() > max {
+                    max.min(remaining.len() - min)
+                } else {
+                    remaining.len()
+                };
+                let (chunk, rest) = remaining.split_at(n);
+                remaining = rest;
                 insert
                     .execute(params![
                         counts.count as i64,
@@ -276,8 +325,25 @@ fn publish(
                 counts.count += 1;
             }
         }
+        organize::reset_deferred(tx)?;
+        if min > 1 {
+            for (id, version) in versions {
+                organize::defer(tx, &id, &version)?;
+            }
+        }
         checkpoint(tx, generation, &counts, "ready")
     })
+}
+
+fn destination<'a>(projects: &'a [Value], name: &str) -> Option<&'a Value> {
+    let key = name.trim().to_lowercase();
+    let mut matching = projects.iter().filter(|p| {
+        p["name"]
+            .as_str()
+            .is_some_and(|v| v.trim().to_lowercase() == key)
+    });
+    let project = matching.next()?;
+    (matching.next().is_none() && project["paused"] == false).then_some(project)
 }
 
 // Never accept suggested labels from the client. Verify that this session
@@ -336,7 +402,7 @@ fn reuse_names(groups: &mut [cluster::Group], existing: &[planner::Target]) {
     }
 }
 
-fn local_plan(docs: Vec<cluster::Document>) -> planner::Plan {
+fn local_plan(docs: Vec<cluster::Document>, known: &HashSet<String>) -> planner::Plan {
     let mut streams = Streams::new();
     let features = docs
         .into_iter()
@@ -346,12 +412,155 @@ fn local_plan(docs: Vec<cluster::Document>) -> planner::Plan {
             cluster::extract(doc)
         })
         .collect();
-    let groups = cluster::group(features);
+    let groups = cluster::overview(features, known);
+    for group in &groups {
+        let key = cluster::product_key(&group.name);
+        for id in &group.ids {
+            if let Some(tags) = streams.get_mut(id) {
+                tags.retain(|tag| {
+                    cluster::review_label(tag) && !key.contains(&cluster::product_key(tag))
+                });
+            }
+        }
+    }
     planner::Plan { groups, streams }
 }
 
 async fn scan(who: &Account, generation: &str) -> Result<()> {
     scan_with(who, generation, planner::Planner::configured()?).await
+}
+
+struct Review {
+    existing: Vec<planner::Target>,
+    reserved: HashSet<String>,
+    target: Option<String>,
+    revision: Option<i64>,
+}
+
+#[derive(Default)]
+struct Inventory {
+    docs: Vec<planner::Input>,
+    truncated: HashSet<String>,
+    versions: HashMap<String, String>,
+}
+
+impl Inventory {
+    fn add(&mut self, id: &str, row: history::Read) {
+        if row.stamp.is_none() {
+            return;
+        }
+        let (doc, more) = planner::Input::overview(id.to_owned(), &row);
+        if more {
+            self.truncated.insert(id.to_owned());
+        }
+        self.docs.push(doc);
+        self.versions.insert(id.to_owned(), row.version);
+    }
+
+    async fn plan(
+        self,
+        who: &Account,
+        generation: &str,
+        counts: &Counts,
+        model: Option<planner::Planner>,
+        review: Review,
+    ) -> Result<(planner::Plan, HashMap<String, String>)> {
+        let Self {
+            docs: inventory,
+            truncated,
+            versions,
+        } = self;
+        let Review {
+            existing,
+            target,
+            revision,
+            reserved,
+        } = review;
+        // Freeze the comparison set *before* making any assignment. The first
+        // batch sees products found at the end of history, and model output never
+        // becomes evidence for the next batch. No assistant or raw path survives.
+        let focus = target.clone();
+        let (inventory, mut baseline, reserved) = crate::runtime::run_blocking(move || {
+            let docs = inventory.iter().map(matching::offline).collect();
+            let local = match focus {
+                Some(name) => matching::local(docs, &name),
+                None => local_plan(docs, &reserved),
+            };
+            (inventory, local, reserved)
+        })
+        .await
+        .map_err(|_| STORAGE)?;
+        let mut plan = planner::Plan::default();
+        if model.is_none() && revision.is_none() {
+            plan = baseline;
+        } else {
+            let names = if target.is_some() {
+                existing.clone()
+            } else {
+                matching::catalog(&existing, reserved, &baseline)
+            };
+            for window in inventory.chunks(planner::BATCH) {
+                progress(who, generation, counts).await?;
+                let mut selected = planner::Plan::default();
+                if let Some(revision) = revision {
+                    selected = JOB
+                        .scope(
+                            decisions::Job::Discovery(generation.to_owned()),
+                            matching::choose(who, revision, window, &names),
+                        )
+                        .await?;
+                }
+                // Targeted abstention is final. A local model may propose a new
+                // project, but may never reverse a refusal to append to a real one.
+                if let Some(model) = model
+                    .as_ref()
+                    .filter(|_| target.is_none() || revision.is_none())
+                {
+                    let mut novel = matching::novel(window, &selected);
+                    for doc in novel.iter_mut().filter(|doc| truncated.contains(&doc.id)) {
+                        // Keep tool reads intact without holding every 48 KiB
+                        // sample. Reopen only the current local model's window.
+                        progress(who, generation, counts).await?;
+                        let row = timeout(Duration::from_secs(45), history::read(&doc.id))
+                            .await
+                            .map_err(|_| STORAGE)??
+                            .ok_or("COUNCIL_STALE")?;
+                        if row.stamp.is_none() || versions.get(&doc.id) != Some(&row.version) {
+                            return Err("COUNCIL_STALE".into());
+                        }
+                        doc.turns = row.turns;
+                    }
+                    let local = model
+                        .plan(&novel, &names, || progress(who, generation, counts))
+                        .await?;
+                    if revision.is_some() {
+                        matching::add_new(&mut selected, local, &existing);
+                    } else {
+                        selected = local;
+                    }
+                }
+                planner::merge(&mut plan.groups, selected.groups);
+                plan.streams.extend(selected.streams);
+            }
+            if model.is_none() && target.is_none() {
+                // Weak votes may fall back to a *new* review group. Keep the
+                // original global grouping, not a re-cluster of just the misses.
+                let chosen = plan
+                    .groups
+                    .iter()
+                    .flat_map(|g| &g.ids)
+                    .collect::<HashSet<_>>();
+                for group in &mut baseline.groups {
+                    group.ids.retain(|id| !chosen.contains(id));
+                }
+                baseline.groups.retain(|g| !g.ids.is_empty());
+                matching::add_new(&mut plan, baseline, &existing);
+            }
+        }
+        reuse_names(&mut plan.groups, &existing);
+        matching::restrict(&mut plan, target.as_deref());
+        Ok((plan, versions))
+    }
 }
 
 async fn scan_with(who: &Account, generation: &str, model: Option<planner::Planner>) -> Result<()> {
@@ -362,19 +571,30 @@ async fn scan_with(who: &Account, generation: &str, model: Option<planner::Plann
         total: ids.len(),
         ..Counts::default()
     };
-    let owned = database(who, |db| assigned(db)).await?;
-    let mut docs = Vec::new();
-    let mut window = Vec::new();
-    let mut plan = planner::Plan::default();
-    let (existing, target, revision) = database(who, |db| {
+    let (owned, review) = database(who, |db| {
         let tx = db.transaction().map_err(storage)?;
         let target = matching::name(&tx)?;
         let existing = organize::targets(&tx, target.as_deref())?;
-        Ok((existing, target, super::consent(&tx)?))
+        let mut q = tx
+            .prepare("SELECT name FROM council_projects")
+            .map_err(storage)?;
+        let reserved = q
+            .query_map([], |r| Ok(cluster::product_key(&r.get::<_, String>(0)?)))
+            .map_err(storage)?
+            .collect::<rusqlite::Result<HashSet<_>>>()
+            .map_err(storage)?;
+        Ok((
+            assigned(&tx)?,
+            Review {
+                existing,
+                target,
+                revision: super::consent(&tx)?,
+                reserved,
+            },
+        ))
     })
     .await?;
-    let guided = model.is_some() || revision.is_some();
-    let mut versions = HashMap::new();
+    let mut inventory = Inventory::default();
     for batch in ids.chunks(BATCH) {
         progress(who, generation, &counts).await?;
         let reads = futures::future::join_all(
@@ -389,84 +609,22 @@ async fn scan_with(who: &Account, generation: &str, model: Option<planner::Plann
                 Ok(Ok(Some(row))) if !row.turns.is_empty() => {
                     counts.messages += row.messages;
                     counts.partial += usize::from(row.partial);
-                    if owned.contains(id) || (target.is_some() && row.stamp.is_none()) {
-                        continue;
+                    if !owned.contains(id) {
+                        inventory.add(id, row);
                     }
-                    if guided {
-                        window.push(planner::Input::from_history(id.clone(), &row, None));
-                    } else {
-                        docs.push(local_document(id.clone(), &row, false));
-                    }
-                    versions.insert(id.clone(), row.version);
                 }
                 Ok(Ok(_)) => counts.excluded += 1,
                 _ => counts.failed += 1,
             }
-        }
-        if guided
-            && (counts.processed == counts.total || counts.processed.is_multiple_of(planner::BATCH))
-        {
-            let mut names = plan.targets(&existing);
-            // A new account has no options to choose from. Seed the very
-            // first comparison with local candidates, never persisted as
-            // real projects without review. Do not expand a targeted search.
-            if revision.is_some() && names.is_empty() && target.is_none() && model.is_none() {
-                let seed = local_plan(window.iter().map(matching::offline).collect());
-                names = seed.targets(&[]);
-                names.retain(|p| p.name != "未命名项目");
-            }
-            let mut selected = planner::Plan::default();
-            if let Some(revision) = revision {
-                progress(who, generation, &counts).await?;
-                selected = JOB
-                    .scope(
-                        decisions::Job::Discovery(generation.to_owned()),
-                        matching::choose(who, revision, &window, &names),
-                    )
-                    .await?;
-                window = matching::novel(&window, &selected);
-            }
-            // A targeted scan never turns an abstention into a positive. A
-            // general scan may still discover genuinely new projects locally.
-            if target.is_none() || revision.is_none() {
-                if let Some(planner) = &model {
-                    let local = planner
-                        .plan(&window, &names, || progress(who, generation, &counts))
-                        .await?;
-                    if revision.is_some() {
-                        matching::add_new(&mut selected, local, &names);
-                    } else {
-                        selected = local;
-                    }
-                } else {
-                    docs.extend(window.iter().map(matching::offline));
-                }
-            }
-            planner::merge(&mut plan.groups, selected.groups);
-            plan.streams.extend(selected.streams);
-            window.clear();
         }
     }
     progress(who, generation, &counts).await?;
     if counts.failed > 0 && counts.failed + counts.excluded == counts.total {
         return Err(STORAGE.into());
     }
-    if !docs.is_empty() {
-        let focus = target.clone();
-        let local = crate::runtime::run_blocking(move || match focus {
-            Some(name) => matching::local(docs, &name),
-            None => local_plan(docs),
-        })
-        .await
-        .map_err(|_| STORAGE)?;
-        if revision.is_some() {
-            matching::add_new(&mut plan, local, &existing);
-        } else {
-            plan = local;
-        }
-    }
-    reuse_names(&mut plan.groups, &existing);
-    matching::restrict(&mut plan, target.as_deref());
+    let (plan, versions) = inventory
+        .plan(who, generation, &counts, model, review)
+        .await?;
     let generation = generation.to_owned();
     database(who, move |db| {
         publish(db, &generation, counts, plan, versions)
@@ -579,7 +737,10 @@ pub(super) async fn request(who: Account, req: Value, local: bool) -> Result<Val
                     stale += 1;
                     continue;
                 };
-                members.retain(|s| !owned.contains(s["id"].as_str().unwrap_or_default()));
+                members.retain(|s| {
+                    s["submitStamp"].is_string()
+                        && !owned.contains(s["id"].as_str().unwrap_or_default())
+                });
                 if members.is_empty() {
                     continue;
                 }
@@ -603,18 +764,13 @@ pub(super) async fn request(who: Account, req: Value, local: bool) -> Result<Val
                     }
                 }
                 let mut suggestion = json!({"name":name,"sessions":members,"workstreams":tags});
-                let matches: Vec<_> = projects
-                    .iter()
-                    .filter(|p| {
-                        has_plan
-                            && p["name"].as_str().is_some_and(|v| {
-                                v.trim().to_lowercase() == name.trim().to_lowercase()
-                            })
-                    })
-                    .collect();
-                if let [project] = matches.as_slice() {
+                if let Some(project) = destination(projects, &name).filter(|_| has_plan) {
                     suggestion["projectId"] = project["id"].clone();
                     suggestion["projectRevision"] = project["revision"].clone();
+                } else if members.len() < job.counts.min_new_sessions.unwrap_or(1) {
+                    // Some sessions may have been claimed since publication.
+                    stale += 1;
+                    continue;
                 }
                 if job
                     .target

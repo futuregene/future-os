@@ -61,7 +61,7 @@ function useStatus(raw: CardStatus, neutral = false) {
   const [backgroundColor, borderColor, fill, foreground] = colors[scheme][tone];
   const surface = neutral ? outline : { backgroundColor, borderColor };
   const badge = neutral ? (tone === "choice" ? paper.wash : app.surfaceSubtle) : fill;
-  const ink = neutral ? (tone === "alert" ? paper.warning : tone === "choice" ? paper.accent : app.inkSoft) : foreground;
+  const ink = neutral ? (tone === "alert" ? app.warning : app.inkSoft) : foreground;
   const s = useStyles();
   return { text, surface, badge: <View testID={`council-status-${status}`} style={[s.row, {
     maxWidth: "100%", gap: 5, paddingVertical: 4, paddingHorizontal: 9, borderRadius: 9, backgroundColor: badge,

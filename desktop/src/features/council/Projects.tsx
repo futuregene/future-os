@@ -1,18 +1,19 @@
 import type { CouncilProject, CouncilSession } from "@future-os/remote-protocol";
 import type { Desk } from "./navigation";
+import { councilProjectList } from "@future-os/remote-protocol";
 import { FolderPlus, ShieldAlert } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { formatDateTime } from "../../lib/date";
-import { DiscoverySummary } from "./Discovery";
+import { DiscoverySummary, ProjectIdeas } from "./Discovery";
 import { DutyList } from "./Duties";
-import { ProjectIdeas } from "./GettingStarted";
 import { HistoryPager } from "./HistoryPager";
 import { Memory } from "./Memory";
 import { delivered, owner, projectStreams, questionFor } from "./navigation";
 import { FilingSuggestions, ProjectCard, ProjectSources } from "./ProjectPortrait";
 import { Confirm, RecordDetails, Row, SourceLink } from "./Shared";
 import { SessionStreams, StreamFilter, StreamManager } from "./Workstreams";
+import "./project-list.css";
 
 function NewProject({ desk, close }: { desk: Desk; close: () => void }) {
   const { t } = useTranslation("council");
@@ -66,19 +67,22 @@ function NewProject({ desk, close }: { desk: Desk; close: () => void }) {
 export function Projects({ desk }: { desk: Desk }) {
   const { t } = useTranslation("council");
   const [creating, setCreating] = useState(false);
-  const { projects, sessions, decider } = desk.board.snapshot;
-  const suggestions = (
-    <>
-      {desk.discovery && <DiscoverySummary discovery={desk.discovery} />}
-      <ProjectIdeas desk={desk} />
-    </>
-  );
-  const scoped = desk.discovery?.data.targetId;
+  const [order, setOrder] = useState<"recent" | "name" | "size">("recent");
+  const { sessions, decider } = desk.board.snapshot;
+  const projects = councilProjectList(desk.board.snapshot, order);
   const unassigned = sessions.filter(item => !owner(desk.board, item.id));
   return (
     <>
       <div className="cc-row cc-heading">
         <h1>{t("projects")}</h1>
+        {projects.length > 1 && (
+          <label className="cc-project-sort">
+            {t("projectList.sort")}
+            <select value={order} onChange={event => setOrder(event.target.value as typeof order)}>
+              {(["recent", "name", "size"] as const).map(value => <option key={value} value={value}>{t(`projectList.${value}`)}</option>)}
+            </select>
+          </label>
+        )}
         <button type="button" className="cc-sub cc-end" onClick={() => desk.go({ kind: "duties" })}>{t("duties")}</button>
         {decider && !creating && (
           <button type="button" className="cc-new-project cc-primary" disabled={!desk.board.writable} onClick={() => setCreating(true)}>
@@ -89,19 +93,21 @@ export function Projects({ desk }: { desk: Desk }) {
       </div>
       {decider && creating && <NewProject desk={desk} close={() => setCreating(false)} />}
       {!projects.length && !desk.discovery && <p>{t("projectHint")}</p>}
-      {scoped && suggestions}
-      <div className="cc-projects">
-        {projects.map(project => <ProjectCard key={project.id} project={project} desk={desk} />)}
-      </div>
+      {!!projects.length && (
+        <div className="cc-projects cc-project-list cc-panel">
+          {projects.map(project => <ProjectCard key={project.id} project={project} desk={desk} />)}
+        </div>
+      )}
+      {desk.discovery && <DiscoverySummary discovery={desk.discovery} />}
+      <ProjectIdeas desk={desk} />
       <FilingSuggestions desk={desk} />
-      {!scoped && suggestions}
       {!!unassigned.length && (
-        <>
-          <h2 className="cc-heading">{t("unassigned")}</h2>
+        <details className="cc-unassigned">
+          <summary>{t("unassigned")}</summary>
           <div className="cc-panel cc-group">
             {unassigned.map(item => <Row key={item.id} title={item.title} note={t(`state.${item.status}`)} onClick={() => desk.go({ kind: "session", id: item.id })} />)}
           </div>
-        </>
+        </details>
       )}
     </>
   );

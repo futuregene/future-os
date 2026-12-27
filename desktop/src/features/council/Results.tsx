@@ -7,6 +7,7 @@ import { useTranslation } from "react-i18next";
 import { formatDateTime } from "../../lib/date";
 import { BriefState } from "./BriefState";
 import { HistoryPager } from "./HistoryPager";
+import { briefEntries } from "./orbitState";
 
 function context(desk: Desk, entry: CouncilEntry) {
   const { projects, sessions } = desk.board.snapshot;
@@ -39,7 +40,7 @@ function Deliveries({ desk, entries }: { desk: Desk; entries: CouncilEntry[] }) 
 export function Results({ desk }: { desk: Desk }) {
   const { t } = useTranslation("council");
   const [query, setQuery] = useState("");
-  const { deliveries, excerpts, previews } = councilOutcomes(desk.board.snapshot.entries);
+  const { deliveries, excerpts, previews } = councilOutcomes(briefEntries(desk.board));
   const matches = (entry: CouncilEntry) => [entry.title, entry.text, entry.evidence, entry.buildId, ...context(desk, entry)].join(" ").toLowerCase().includes(query.trim().toLowerCase());
   const results = deliveries.filter(matches);
   const replies = excerpts.filter(matches);

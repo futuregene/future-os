@@ -148,8 +148,8 @@ pub(crate) async fn sessions_page(tracked: &[String], page: usize) -> Result<Vec
 #[cfg(test)]
 pub(crate) async fn discover(tracked: &[String], page: usize) -> Result<(Vec<Value>, bool)> {
     let inbox = Inbox::default();
-    let (rows, partial, _) = project_page(tracked, page, Some(&inbox)).await?;
-    Ok((rows, partial))
+    let (rows, read_incomplete, _) = project_page(tracked, page, Some(&inbox)).await?;
+    Ok((rows, read_incomplete))
 }
 
 pub(super) async fn project_page(
@@ -162,7 +162,6 @@ pub(super) async fn project_page(
     let deadline = Instant::now() + Duration::from_secs(12);
     let mut agent = client().await?;
     let catalog = catalog(&mut agent).await?;
-    let total = catalog.len();
     let plan = inbox
         .filter(|_| page == 0)
         .map(|inbox| (inbox, inbox.plan(&catalog, false)));
@@ -171,10 +170,11 @@ pub(super) async fn project_page(
         .map(|(_, plan)| plan.ids.clone())
         .unwrap_or_default();
     let (rows, more) = select(catalog, tracked, page, &mut extras);
-    let mut partial = rows.len() - extras.len() < total;
     let ids = rows.iter().map(|r| r.id.clone()).collect::<Vec<_>>();
     let sources = presence(&mut agent, &ids).await?;
-    partial |= sources.len() != ids.len();
+    // Only failures in the requested batch count here. Off-page rows and
+    // deliberately hidden sessions (e.g. archived threads) are not failures.
+    let missing = sources.len() != ids.len();
     let order = match &plan {
         Some((inbox, plan)) => inbox.execution(plan, rows),
         None => rows.into_iter().enumerate().collect(),
@@ -246,7 +246,8 @@ pub(super) async fn project_page(
             return Err(error);
         }
     }
-    partial |= failure.is_some() || sessions.iter().any(|s| s["status"] == "unknown");
+    let read_incomplete =
+        missing || failure.is_some() || sessions.iter().any(|s| s["status"] == "unknown");
     if let Some((inbox, plan)) = plan {
         let waiting = sessions
             .iter()
@@ -260,5 +261,5 @@ pub(super) async fn project_page(
                 .is_some_and(|id| !extras.contains(id) || waiting.contains(id))
         });
     }
-    Ok((sessions, partial, more))
+    Ok((sessions, read_incomplete, more))
 }

@@ -1,6 +1,7 @@
 import type { CouncilDiscovery, CouncilProject, CouncilRequest, CouncilSnapshot } from "@future-os/remote-protocol";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { AppState, Text, View } from "react-native";
+import { AppState, Pressable, Text, View } from "react-native";
+import { ChevronDown } from "lucide-react-native";
 import type { RemoteControls } from "../../remote/RemoteContext";
 import { ProjectIdea } from "./GettingStarted";
 import { deciderHistory, useCouncilConfirm } from "./Decider";
@@ -153,6 +154,38 @@ export function Generating({ scan }: { scan: Scan }) {
   </Content>;
 }
 
+// Render just the chosen review. Unmounting the previous ProjectIdea also
+// revokes its native confirmation, even if the new group reuses session IDs.
+export function IdeaList({ c, groups, generation, minNewSessions }: { c: Controller } & Pick<CouncilDiscovery, "groups" | "minNewSessions"> & { generation?: string }) {
+  const s = useStyles(); const w = useWords(); const ink = useInk();
+  const [selected, select] = useState<string>();
+  return <View>{groups.map((group, index) => {
+    const distinct = new Map<string, typeof group.sessions[number]>();
+    for (const session of group.sessions) {
+      const previous = distinct.get(session.id);
+      // Conflicting stamps cannot authorize a write.
+      if (!previous) distinct.set(session.id, session);
+      else if (previous.submitStamp !== session.submitStamp) distinct.set(session.id, { ...previous, submitStamp: undefined });
+    }
+    const sessions = [...distinct.values()];
+    const key = JSON.stringify([generation, minNewSessions, group.generation, group.projectId, group.projectRevision,
+      group.name, group.workstreams, sessions.map(x => [x.id, x.submitStamp])]);
+    const open = selected === key;
+    const title = c.data.projects.find(p => p.id === group.projectId)?.name ?? group.name;
+    const label = group.projectId === undefined ? w(`新建 · ${title}`, `New · ${title}`) : w(`加入「${title}」`, `Add to ${title}`);
+    const count = w(`${sessions.length} 段会话`, sessions.length === 1 ? "1 chat" : `${sessions.length} chats`);
+    return <View key={key}>
+      <Pressable testID={`council-suggestion-${index}`} accessibilityRole="button" accessibilityLabel={`${label} · ${count}`}
+        accessibilityState={{ expanded: open }} onPress={() => select(open ? undefined : key)} style={[s.row, s.control]}>
+        <Text style={[s.actionText, s.fill]} numberOfLines={2}>{label}</Text>
+        <Text style={s.hint}>{count}</Text>
+        <ChevronDown color={ink.accent} size={18} style={{ transform: [{ rotate: open ? "180deg" : "0deg" }] }} />
+      </Pressable>
+      {open && <ProjectIdea c={c} {...group} sessions={sessions} minNewSessions={minNewSessions} />}
+    </View>;
+  })}</View>;
+}
+
 export function Suggestions({ c, scan }: { c: Controller; scan: Scan }) {
   const s = useStyles(); const w = useWords();
   const { results, run, busy, enabled, failed } = scan;
@@ -168,7 +201,7 @@ export function Suggestions({ c, scan }: { c: Controller; scan: Scan }) {
       <Text style={[s.title, s.fill]}>{scan.status?.targetId ? w("相关会话", "Related conversations") : w("项目整理建议", "Project suggestions")}{results && ` · ${results.count}`}</Text>
       <Action testID="council-discovery-restart" label={rescan} disabled={busy || !enabled} onPress={restart} />
     </View>
-    {scan.target && <Text style={s.accent} numberOfLines={1}>{scan.target.name}</Text>}
+    {scan.target && !results?.groups.length && <Text style={s.accent} numberOfLines={1}>{scan.target.name}</Text>}
     {scan.decider && <Text style={s.hint}>{w("重新整理会消耗账号额度，并将会话和项目信息片段发给 Future 平台的 Decider。", "Rescanning sends conversation excerpts and project details to Decider on the Future platform and uses account credits.")}</Text>}
     {failed && <>
       <Text style={s.warn}>{w("未能更新建议。请重新核对项目后再查找。", "Couldn’t update suggestions. Check the project before searching again.")}</Text>
@@ -176,17 +209,16 @@ export function Suggestions({ c, scan }: { c: Controller; scan: Scan }) {
     </>}
     {busy && <Text style={s.hint}>{w("正在获取项目建议…", "Loading suggestions…")}</Text>}
     {results && <>
-      <Counts status={results} />
+      {!!(results.partial || results.failed || results.excluded) && <Counts status={results} />}
       <Text style={s.hint}>{results.targetId && !results.groups.length ? w("暂无可加入的相关会话。", "No related conversations to add.")
-        : results.count ? w("请核对要加入项目的会话。确认后才生效，原会话保留。", "Review and confirm which conversations to include. History stays in place.") : w("没有找到新的项目。", "No new projects found.")}</Text>
+        : results.count ? w("点开核对，确认后才归入项目。原会话保留。", "Open to review. Confirm to file. History stays in place.") : w("没有找到新的项目。", "No new projects found.")}</Text>
       {results.stale > 0 && <Text style={s.warn}>{w(`本页有 ${results.stale} 组会话已变更或隐藏，请重新整理。`, `${results.stale} groups on this page changed or were hidden. Rescan to update them.`)}</Text>}
       {results.pages > 1 && <View style={s.wrap}>
         <Action label={w("上一页", "Previous")} disabled={!results.page} onPress={() => void run("poll", results.page - 1)} />
         <Text style={s.hint}>{`${results.page + 1} / ${results.pages}`}</Text>
         <Action label={w("下一页", "Next")} disabled={results.page + 1 >= results.pages} onPress={() => void run("poll", results.page + 1)} />
       </View>}
-      {results.groups.map(group => <ProjectIdea key={JSON.stringify([results.generation, group.generation, group.projectId, group.projectRevision,
-        group.name, group.workstreams, group.sessions.map(x => [x.id, x.submitStamp])])} c={c} {...group} />)}
+      <IdeaList c={c} groups={results.groups} generation={results.generation} minNewSessions={results.minNewSessions} />
     </>}
   </View>;
 }

@@ -2,7 +2,7 @@ import type { CouncilSnapshot } from "@future-os/remote-protocol";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PropsWithChildren, type ComponentRef } from "react";
 import { ActivityIndicator, BackHandler, Keyboard, KeyboardAvoidingView, Platform, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { PackageOpen, ArrowUp, ChevronDown, ChevronLeft, Ellipsis, Folder, Plus, RefreshCw, ScrollText, X } from "lucide-react-native";
+import { Activity, PackageOpen, ArrowUp, ChevronDown, ChevronLeft, Ellipsis, Folder, Plus, RefreshCw, ScrollText, X } from "lucide-react-native";
 import { DesktopScope, useRemoteControls } from "../../remote/RemoteContext";
 import { computerLabel } from "../../remote/deviceName";
 import { useKeyboardHeight } from "../../lib/useKeyboardHeight";
@@ -190,7 +190,7 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
     if (menu === "devices") { if (value !== desktopId) onSwitch(value); return; }
     if (menu === "intent") {
       if (value !== "idea" && value !== "explore" && value !== "delegate" && value !== "duty") return;
-      c?.edit(key, { intent: value });
+      c?.edit(key, { intent: value, autoIntent: false });
       push({ page: "compose", target: {} });
     } else if (value === "exit") onBack();
     else if (value === "guide") guide.replay();
@@ -198,8 +198,13 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
     else if (value === "policy") onSettings();
     else if (value === "drafts" || value === "receipts" || value === "duties") push({ page: value });
   }
-  const tabs = [["today", w("奏折", "Today"), ScrollText, brief], ["projects", w("项目", "Projects"), Folder, project], ["results", w("成果", "Results"), PackageOpen, watch]] as const;
+  const tabs = [["today", w("奏折", "Today"), ScrollText, brief], ["projects", w("项目", "Projects"), Folder, project], ["results", w("成果", "Results"), PackageOpen, watch], ["activity", w("运行中", "Running"), Activity, undefined]] as const;
   const pending = c?.journal.pending.length ?? 0;
+  // Older hosts used partial for both pagination and failed reads.
+  const legacyPartial = data?.partial && data.readIncomplete === undefined;
+  const readWarning = data?.readIncomplete || (legacyPartial && (
+    !(data.moreHistory || data.historyPage) || data.sessions.some(session => session.status === "unknown")
+  ));
   if (guide.visible === undefined) return <Surface><ActivityIndicator color={ink.accent} /></Surface>;
   return <View style={s.screen}>
     <Surface hidden={source.active || guide.visible}>
@@ -215,11 +220,12 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
         options={menuItems[menu]} selectedValue={menu === "devices" ? desktopId : null} onSelect={select} onClose={() => setMenu(undefined)} closeLabel={w("关闭", "Close")} emptyLabel={w("暂无可用设备", "No devices")} />}
       {source.warning}
       {state.storageError && <View style={s.note}><Text style={s.warn}>{w("无法读写草稿或发送记录，已停止发送。", "Cannot read or save drafts and receipts. Sending is disabled.")}</Text><Action label={w("重试存储", "Retry storage")} onPress={() => void state.restore()} /></View>}
-      {(!state.online || (!state.fresh && !state.loading && !state.storageError) || (c && (!agentAvailable || state.aging || c.data.partial)) || pending > 0) && <View style={[s.note, s.row]}>
+      {legacyPartial && !readWarning && <Text style={[s.inset, s.hint]}>{w("记录按页显示，部分会话可能未载入。", "History is shown in pages. Some conversations may be missing.")}</Text>}
+      {(!state.online || (!state.fresh && !state.loading && !state.storageError) || (c && (!agentAvailable || state.aging || readWarning)) || pending > 0) && <View style={[s.note, s.row]}>
         <View style={s.fill}>
           {(!state.online || !state.fresh) && <Text style={s.warn}>{!gate.desktopOnline ? w("离线 · 仅保留本机草稿", "Offline · local drafts only") : w("未同步 · 暂停发送", "Not synced · sending paused")} {state.synced ? time(state.synced) : ""}</Text>}
           {c && state.fresh && state.online && state.aging && <Text style={s.hint}>{w("上次同步", "Last synced")} · {time(state.synced)}</Text>}
-          {c?.data.partial && <Text style={s.warn}>{w("目前只显示部分记录。没列出的事可能还在进行。", "Only some records are visible. Other work may still be in progress.")}</Text>}
+          {readWarning && <Text accessibilityLiveRegion="polite" style={s.warn}>{w("部分会话暂时无法核对，可能还有待办未显示。", "Only some records could be checked. Other work may still be in progress.")}</Text>}
           {c && !agentAvailable && <Text style={s.warn}>{w("助手暂时离线，无法委托或答复。", "The assistant is offline. New work and replies are paused.")}</Text>}
           {pending > 0 && <Text style={s.warn}>{w(`${pending} 条消息尚未确认送达，不会重发`, `${pending} unconfirmed. Will not resend.`)}</Text>}
           {!gate.desktopOnline && reconnectError && <Text style={s.warn}>{w("重连失败", "Reconnect failed")}</Text>}
@@ -231,7 +237,7 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
       {!!state.notice && <View style={[s.note, s.row]}><Text accessibilityLiveRegion="polite" style={[s.text, s.fill]}>{state.notice}</Text><Pressable style={s.touch} accessibilityRole="button" accessibilityLabel={w("关闭", "Close")} onPress={state.dismiss}><X color={ink.accent} size={18} /></Pressable></View>}
       {scan.generating ? <Generating scan={scan} /> : common && c && <View style={s.fill}>
         {!initial && <View style={[s.fill, route && !guide.visible && { display: "none" }]}>
-          {tab === "activity" && <Board {...common} scan={scan} tab="activity" covered={boardCovered}
+          {tab === "activity" && <Board {...common} scan={scan} tab="activity" covered={boardCovered || !!menu}
             setTab={setTab} examplesHidden={examplesHidden} hideExamples={hideExamples} />}
           <View style={[s.fill, tab === "activity" && { display: "none" }]}>
             <Board {...common} scan={scan} tab={tab === "activity" ? "today" : tab} key={tab === "activity" ? "today" : tab}
@@ -241,10 +247,10 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
             {(guide.visible || tab === "today" || tab === "projects") && <View ref={compose} onLayout={measure} style={s.inputBar}>
               <Pressable accessibilityRole="button" accessibilityLabel={w("选择帮忙方式", "Choose intent")} style={s.touch} onPress={() => setMenu("intent")}><Plus color={ink.accent} size={22} /></Pressable>
               <TextInput style={[s.field, s.flat]} accessibilityLabel={w("本机草稿", "Local draft")} placeholder={w("想让助手做什么？", "What do you need?")} placeholderTextColor={ink.muted}
-                value={draft?.text ?? ""} onChangeText={text => c.edit(key, { text })} />
+                value={draft?.text ?? ""} onChangeText={text => c.edit(key, { text, ...(!draft && { autoIntent: true }) })} />
               <Pressable accessibilityRole="button" accessibilityLabel={w("核对目标与内容", "Review target and content")} style={[s.touch, s.primary, { borderRadius: 14 }]} onPress={() => push({ page: "compose", target: {} })}><ArrowUp size={21} color={ink.page} /></Pressable>
             </View>}
-            {(!keyboard || guide.visible) && <View style={s.row}>{tabs.map(([name, label, Icon, anchor]) => <Pressable key={name} testID={`council-tab-${name}`} ref={anchor} onLayout={measure} accessibilityRole="tab" accessibilityState={{ selected: tab === name }} onPress={() => { if (name === "today" && !c.journal.all && c.page) c.setPage(0); setTab(name); }} style={[s.fill, s.touch, s.wrap]}>
+            {(!keyboard || guide.visible) && <View style={s.row}>{tabs.map(([name, label, Icon, anchor]) => <Pressable key={name} testID={name === "activity" ? "council-activity" : `council-tab-${name}`} accessibilityLabel={name === "activity" ? label : undefined} ref={anchor} onLayout={measure} accessibilityRole="tab" accessibilityState={{ selected: tab === name }} onPress={() => { if (c.page && (name === "activity" || (name === "today" && !c.journal.all))) c.setPage(0); setTab(name); }} style={[s.fill, s.touch]}>
               <Icon size={17} color={tab === name ? ink.accent : ink.muted} /><Text style={tab === name ? s.actionText : s.hint}>{label}</Text>
             </Pressable>)}</View>}
           </View>

@@ -6,7 +6,7 @@ import { councilBrief, councilIsDelivery, councilWaitingSession } from "@future-
 export { councilNeedsAttention as attention, councilIsDelivery as delivered } from "@future-os/remote-protocol";
 
 export type Question = CouncilSession & { question: CouncilQuestion; context: ReturnType<typeof councilBrief>; project?: CouncilProject; reminder?: CouncilAttention };
-export type Tab = "today" | "all" | "projects" | "results";
+export type Tab = "today" | "all" | "projects" | "results" | "running";
 export type Detail
   = | { kind: "review"; questions: Question[] }
     | { kind: "session" | "project" | "duty"; id: string }

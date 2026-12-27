@@ -1,0 +1,105 @@
+.cc-orbit-count {
+  min-width: 1.25rem;
+  padding-inline: .3rem;
+  border-radius: 1rem;
+  background: color-mix(in srgb, var(--color-accent) 12%, transparent);
+  color: var(--cc-action);
+  text-align: center;
+  font-size: .75rem;
+  font-variant-numeric: tabular-nums;
+}
+.cc-orbit { container-type: inline-size; }
+.cc-orbit-tools { padding: .85rem .25rem; font-size: .8125rem; color: var(--cc-mid); }
+.cc .cc-orbit-motion { display: none; width: 2.25rem; height: 2.25rem; border: 1px solid var(--cc-line); border-radius: 50%; }
+.cc-orbit-sky {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 1rem;
+  min-height: clamp(23rem, 57vh, 35rem);
+  padding-block: 1rem;
+  background: radial-gradient(ellipse closest-side, color-mix(in srgb, var(--color-accent) 9%, transparent), transparent);
+}
+.cc-orbit-core {
+  display: grid;
+  place-content: center;
+  position: relative;
+  width: 6rem;
+  aspect-ratio: 1;
+  text-align: center;
+  border-radius: 50%;
+  background: var(--cc-paper);
+  border: 1px dashed color-mix(in srgb, var(--color-accent) 50%, var(--cc-line));
+  box-shadow: 0 0 0 .55rem color-mix(in srgb, var(--color-accent) 6%, transparent), 0 0 3rem color-mix(in srgb, var(--color-accent) 15%, transparent);
+  font-size: .8rem;
+  color: var(--cc-action);
+}
+.cc-orbit-core b { font-size: 1.65rem; font-weight: 600; line-height: 1.2; font-variant-numeric: tabular-nums; color: var(--cc-ink); }
+.cc-orbit-core p { position: absolute; left: 50%; top: calc(100% + 1.15rem); transform: translateX(-50%); width: min(18rem, 90cqw); }
+.cc .cc-planet { --planet: var(--color-accent); flex-direction: column; gap: .5rem; max-width: 100%; border-radius: .65rem; }
+.cc-planet:nth-of-type(2) { --planet: color-mix(in srgb, var(--color-accent) 72%, var(--cc-ink)); }
+.cc-planet:nth-of-type(3) { --planet: color-mix(in srgb, var(--color-accent) 55%, var(--cc-paper)); }
+.cc-planet:nth-of-type(4) { --planet: color-mix(in srgb, var(--color-accent) 72%, var(--color-danger)); }
+.cc-planet-orb {
+  position: relative;
+  width: 3rem;
+  aspect-ratio: 1;
+  border: 1px solid color-mix(in srgb, var(--planet) 30%, var(--cc-paper));
+  border-radius: 50%;
+  background: radial-gradient(circle at 33% 24%, var(--cc-paper), color-mix(in srgb, var(--planet) 32%, var(--cc-paper)) 32%, var(--planet) 78%, var(--cc-action));
+  box-shadow: 0 0 0 .4rem color-mix(in srgb, var(--planet) 8%, transparent), 0 .4rem 1rem color-mix(in srgb, var(--planet) 23%, transparent);
+}
+.cc-planet-orb::after {
+  content: "";
+  position: absolute;
+  inset: 33% -24%;
+  transform: rotate(-24deg);
+  border: 2px solid color-mix(in srgb, var(--planet) 70%, var(--cc-paper));
+  border-top-color: transparent;
+  border-radius: 50%;
+}
+.cc-planet span[dir] {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: .18rem .5rem;
+  border-radius: .5rem;
+  background: var(--cc-paper);
+  font-size: .82rem;
+  font-weight: 550;
+}
+.cc-planet:is(:hover, :focus-visible) .cc-planet-orb { outline: 2px solid var(--planet); outline-offset: .28rem; }
+.cc-orbit-more { justify-content: center; margin-block: 1rem; }
+.cc .cc-orbit-more button { max-width: 100%; min-height: 2.75rem; padding-inline: .75rem; color: var(--cc-action); }
+
+/* Small panes and older webviews retain the same controls in a static stack. */
+@supports (offset-path: ellipse(33% 34% at center)) {
+  @container (min-width: 23rem) {
+    .cc-orbit-sky::before, .cc-orbit-sky::after {
+      content: "";
+      position: absolute;
+      z-index: -1;
+      border-radius: 50%;
+      inset: 16% 17%;
+      border: 1px solid color-mix(in srgb, var(--color-accent) 27%, transparent);
+    }
+    .cc-orbit-sky::after { inset: 8% 10%; border-style: dashed; opacity: .5; }
+    .cc .cc-planet {
+      position: absolute;
+      overflow: visible;
+      inset: 0 auto auto 0;
+      width: min(28%, 9rem);
+      offset-path: ellipse(33% 34% at center);
+      offset-rotate: 0deg;
+      animation: cc-revolve 72s linear infinite paused;
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .cc .cc-orbit-motion { display: inline-flex; }
+      .cc-orbit[data-moving="true"] .cc-orbit-sky:not(:focus-within, :has(.cc-planet:hover)) .cc-planet { animation-play-state: running; }
+    }
+  }
+}
+@keyframes cc-revolve { to { offset-distance: 100%; } }

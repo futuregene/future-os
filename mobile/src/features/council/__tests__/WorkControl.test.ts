@@ -11,7 +11,7 @@ const demo = async (zh = false) => {
   setResponse(await request("mac", { op: "snapshot", scopeId: "shot" }));
   return response.entries[1]!.control!;
 };
-async function activity(label = "Activity") { await mount(screen()); await press(label); }
+async function activity(label = "Running") { await mount(screen()); await press(label); await press(label === "Running" ? "Details and receipts" : "详情与发送记录"); }
 const latest = async (label: string) => {
   const button = tree.root.findAllByType(Action).filter(node => node.props.label === label).at(-1)!;
   await act(async () => button.props.onPress());
@@ -176,7 +176,7 @@ test("a waiting note is held on pause and a vanished record never reopens from d
 
 test("project participation can narrow a delegation without changing the selected work mode", async () => {
   await demo(); response.phasePreferences = [{ projectId: "atlas", phase: "implement", participation: "lead", revision: 1 }];
-  await compose("Write up options"); await pick("Project · Create a new project", "atlas");
+  await compose("Write up options"); await press("More options"); await pick("Project · Create a new project", "atlas");
   expect(messages()).toContain("Project settings limit this stage to discussion without tools");
 });
 

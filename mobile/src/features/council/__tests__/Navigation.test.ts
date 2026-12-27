@@ -225,7 +225,9 @@ test("incomplete snapshots are not an all-clear, including when no session or ac
   await mount(screen());
   expect(messages()).toContain("Only some records");
   expect(messages()).not.toContain("0 to decide");
-  await press("Activity");
+  await press("Running");
+  expect(messages()).not.toContain("Nothing is running right now");
+  await press("Details and receipts");
   expect(messages()).not.toContain("No new progress");
   setResponse({ ...response, partial: false });
   await press("Check");
@@ -392,8 +394,9 @@ test("long lists reveal more items and activity avoids duplicating a running wor
   response.entries.push(...Array.from({ length: 32 }, (_, i) => ({ ...response.entries[0]!, status: "accepted" as const, title: `Task ${i}`, id: `work${i}`, runId: i ? `run${i}` : "work-run", sourceId: "old" })));
   await mount(screen()); await press("2 more items"); await press("Show more");
   expect(messages()).toContain("Task 31"); await tab(1);
+  await press("Unassigned conversations · 32");
   expect(messages()).not.toContain("Page 31"); await press("Show more"); expect(messages()).toContain("Page 31");
-  await tab(0); await press("Today"); await press("Activity");
+  await tab(0); await press("Today"); await press("Running"); await press("Details and receipts");
   expect(tree.root.findAllByType(StatusCard).filter(row => row.props.status === "running")).toHaveLength(0); expect(messages()).toContain("Task 0");
   await press("Receipts"); expect(messages()).toContain("No receipts");
 });

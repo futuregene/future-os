@@ -1,10 +1,10 @@
-import type { CouncilEntry, CouncilMutation } from "@future-os/remote-protocol";
+import { councilLocalIntent, type CouncilEntry, type CouncilMutation } from "@future-os/remote-protocol";
 import { useState } from "react";
 import { Text, View } from "react-native";
 import { useRemoteControls } from "../../remote/RemoteContext";
 import { involvementOptions } from "./WorkControl";
 import { Preview, sameEntry, useProof } from "./Preview";
-import { ReferencePicker, referenceScope, Suggestion, suggestionNotice } from "./Routing";
+import { automaticNotice, ReferencePicker, referenceScope, Suggestion, suggestionNotice, useIntentCheck } from "./Routing";
 import { type Draft, slot } from "./journal";
 import { composeKey, projectFor, workQuestion, type Route, type ScreenProps, type Target } from "./routes";
 import { Action, Card, Content, Disclosure, Field, Pick, confirmAction, labels, time, useStyles, useWords, type Words } from "./ui";
@@ -23,12 +23,18 @@ export function Compose({ c, back, push, target: initial, onDelivered }: ScreenP
   const [consent, setConsent] = useState<string>();
   const [occupied, setOccupied] = useState(false);
   const key = composeKey(target);
-  const draft: Draft = c.journal.drafts[key] ?? { text: "" };
-  const change = (patch: Partial<Draft>) => c.edit(key, patch);
+  const draft: Draft = c.journal.drafts[key] ?? { text: "", autoIntent: true };
+  const change = (patch: Partial<Draft>) => c.edit(key, { autoIntent: draft.autoIntent, ...patch });
   const { projectId, sessionId, cwd } = target;
   const project = c.data.projects.find(p => p.id === projectId);
   const session = c.data.sessions.find(item => item.id === sessionId);
-  const intent = draft.intent ?? "delegate";
+  const refs = draft.references ?? [];
+  const canAuto = !sessionId && !cwd && !target.workId && !refs.length;
+  const auto = canAuto && draft.autoIntent === true && !draft.intent;
+  const intent = draft.intent ?? (auto ? councilLocalIntent(draft.text) : "delegate");
+  const decider = auto && c.data.autoIntent === true && c.data.decider?.enabled ? c.data.decider : undefined;
+  const { check, review, live } = useIntentCheck(c, target);
+  const proposal = review?.decision;
   const dispatch = intent === "delegate" || intent === "explore";
   const options = involvementOptions(w);
   const involvement = draft.involvement ?? "delegate";
@@ -36,39 +42,43 @@ export function Compose({ c, back, push, target: initial, onDelivered }: ScreenP
   const phase = draft.phase ?? (intent === "explore" ? "plan" : "implement");
   const participation = c.data.phasePreferences?.find(p => p.projectId === projectId && p.phase === phase)?.participation ?? project?.participation;
   const restricted = participation === "lead" || participation === "explore";
-  const refs = draft.references ?? [];
   const { references, stale, crosses, needsTarget } = referenceScope(c.data, refs, target);
   const consentKey = slot(key, draft.version, project?.revision, session?.model, session?.submitStamp, draft.model, ...refs.map(r => c.data.entries.find(e => e.id === r.id)?.revision));
   const approved = consent === consentKey;
   const original = c.data.entries.find(x => x.id === target.workId);
   const invalid = (projectId && !project) || (sessionId && (!session || projectFor(c.data, sessionId)?.id !== projectId))
     || (target.workId && (!original || original.buildId !== target.buildId || original.sessionId !== sessionId || original.projectId !== projectId));
-  const disabled = c.blocked(key) || !!invalid || !draft.text.trim() || (intent === "duty" && !project) ||
+  const disabled = c.blocked(key) || !!invalid || !draft.text.trim() || (intent === "duty" && !project && !decider) ||
     (dispatch && (unsupported || !c.data.agentAvailable || project?.paused || !!session?.question || session?.status === "approval" || stale || needsTarget || (crosses && !approved)
       || (!sessionId && !!draft.model && !c.data.models.includes(draft.model))));
-  function applySuggestion(next: Target, model?: string) {
+  function applySuggestion(next: Target, model?: string, chosen = intent) {
     const dest = composeKey(next);
-    const patch = model ? { model } : {};
+    const patch = { intent: chosen, ...(model && { model }) };
     if (key !== dest && !c.moveDraft(key, dest, patch)) { setOccupied(true); return; }
-    if (key === dest && model) change(patch);
+    if (key === dest) change(patch);
     setOccupied(false); setConsent(undefined); setTarget(next);
   }
-  function choose(next: Target) {
+  function choose(next: Target, pin = true) {
     const dest = composeKey(next);
-    if (dest === key || c.busy) return;
+    if (c.busy) return;
+    const patch = pin ? { intent } : {};
+    if (dest === key) { if (pin) change(patch); return; }
     setConsent(undefined); setOccupied(false);
     if (draft.text && !c.journal.drafts[dest] && (target.projectId || target.sessionId || target.cwd)) {
       const name = c.data.sessions.find(x => x.id === next.sessionId)?.title ?? c.data.projects.find(x => x.id === next.projectId)?.name ?? "";
       confirmAction(w, w("把草稿移到新目标？", "Move this draft to the new target?"), `${c.host} · ${name} ${next.cwd ?? ""}`, () => {
-        if (c.moveDraft(key, dest)) setTarget(next);
+        if (c.moveDraft(key, dest, patch)) setTarget(next);
         else setOccupied(true);
       });
-    } else { c.moveDraft(key, dest); setTarget(next); }
+    } else { c.moveDraft(key, dest, patch); setTarget(next); }
   }
   async function submit() {
-    if (disabled) return;
+    if (disabled || review || !live()) return;
+    if (decider && (!await check(draft.text, phase, intent, decider.revision) || !live())) return;
     if (intent === "duty") {
-      if (!projectId || !c.moveDraft(key, slot("duty", projectId))) { setOccupied(true); return; }
+      // The intent is settled. Choosing a project must not buy a second check.
+      if (!projectId) { change({ intent }); return; }
+      if (!c.moveDraft(key, slot("duty", projectId))) { setOccupied(true); return; }
       push({ page: "dutyForm", projectId });
       return;
     }
@@ -84,13 +94,22 @@ export function Compose({ c, back, push, target: initial, onDelivered }: ScreenP
   }
   const modes = workModes(w);
   const mode = modes.find(m => m.value === intent)!;
+  const suggestedMode = modes.find(m => m.value === proposal?.intent);
+  const suggestedProject = c.data.projects.find(p => p.id === proposal?.projectId);
+  const offerAuto = canAuto && !review;
+  const modeChoice = <Pick title={review ? w("手动选择", "Choose manually") : w("怎么帮你", "How to help")} value={review ? "" : auto ? "auto" : intent}
+    options={offerAuto ? [{ value: "auto", label: w("自动判断", "Auto") }, ...modes] : modes} disabled={c.busy} onSelect={value => {
+      if (value === "auto" && offerAuto) change({ autoIntent: true, intent: undefined });
+      const selected = modes.find(m => m.value === value);
+      if (selected) change({ intent: selected.value });
+    }} />;
   const examples = {
     delegate: w("例如：帮我写一份周末徒步的行李清单。", "For example: Make a packing list for a weekend hike."),
     explore: w("例如：下雨的话，周末亲子活动怎么安排？", "For example: What could we do with the kids if it rains?"),
     idea: w("例如：下期封面试试手绘地图。", "For example: Try a hand-drawn map on the next cover."),
     duty: w("例如：留意这个项目有没有工作出错。", "For example: Watch for tasks that fail in this project."),
   };
-  const details = [session?.title, session?.cwd ?? cwd, session ? session.model : draft.model, !c.data.workControl && draft.phase && l[phase], draft.accept,
+  const details = [session?.title, session?.cwd ?? cwd, session ? session.model : draft.model, draft.phase && l[phase], draft.accept,
     ...refs.map(r => `${c.data.projects.find(p => p.id === r.projectId)?.name ?? r.projectId ?? w("未归属", "Unassigned")} · ${r.title}`)].filter(Boolean).join(" · ");
   const submitLabel = {
     delegate: w("交代工作", "Send"), explore: w("开始讨论", "Discuss"),
@@ -99,45 +118,50 @@ export function Compose({ c, back, push, target: initial, onDelivered }: ScreenP
   return <>
     <Content>
       <Field label={w("你想做什么？", "What do you need?")} placeholder={examples[intent]} multiline value={draft.text} editable={!c.busy} onChangeText={text => change({ text })} />
-      <Pick title={w("怎么帮你", "How to help")} value={intent} options={modes} disabled={c.busy} onSelect={value => {
-        const selected = modes.find(m => m.value === value);
-        if (selected) change({ intent: selected.value });
-      }} />
-      {dispatch && (c.data.workControl || unsupported) ? <View testID="council-work-contract" style={s.group}>
+      {review ? <Card>
+        {suggestedMode ? <>
+          <Text accessibilityLiveRegion="polite" style={s.title}>{[w("建议", "Suggested"), suggestedMode.label, suggestedProject?.name].filter(Boolean).join(" · ")}</Text>
+          <Text style={s.hint}>{suggestedMode.description} {w("采用后仍需你确认，尚未发送。", "You’ll review it before sending.")}</Text>
+        </> : <Text accessibilityLiveRegion="polite" style={s.warn}>{w("未能确定你的意思，尚未发送。请手动选择。", "Decider couldn’t tell what you meant. Nothing sent. Choose how to proceed.")}</Text>}
+        {modeChoice}
+      </Card> : dispatch && (restricted || unsupported || involvement !== "delegate") ? <View testID="council-work-contract" style={s.group}>
         <Text style={s.hint}>{l[phase]} · {options.find(option => option.value === involvement)?.description} {involvement !== "lead" && (restricted ? w("按项目设置，这一步只讨论，不用工具。", "Project settings limit this stage to discussion without tools.") : mode.description)}</Text>
         {unsupported && <Text style={s.warn}>{w("电脑不支持草稿里的参与方式，请先更新电脑。", "Update this computer to honor the role in your draft.")}</Text>}
-      </View> : <Text style={s.hint}>{mode.description}</Text>}
+      </View> : <Text style={s.hint}>{auto && intent === "delegate" ? w("自动判断 · 仅在已有权限内修改文件。", "Auto · Files may change within existing permissions.") : mode.description}</Text>}
       {!!target.workId && <Text style={s.title}>{original?.title} · {target.buildId}</Text>}
-      <Pick title={w("放在哪个项目", "Project")} disabled={!!target.workId} value={projectId ?? ""} onSelect={id => choose({ projectId: id || undefined })} options={[
-        { label: dispatch && !sessionId ? w("自动新建项目", "Create a new project") : w("未归属", "Unassigned"), value: "" },
-        ...c.data.projects.map(p => ({ value: p.id, label: p.name, description: p.goal })),
-      ]} />
-      {!!project?.goal && <Text style={s.hint}>{project.goal}</Text>}
-      {intent === "duty" && !project && <Text style={s.hint}>{w("请先选择项目。保存职责草案并不会开始照看。", "Select a project. Saving a draft does not activate it.")}</Text>}
-      {intent === "duty" && occupied && <Text style={s.warn}>{w("该项目已有草稿或待核对记录。可在更多里查看。", "This project already has a draft or an unconfirmed receipt. Find it in More.")}</Text>}
-      {dispatch && <>
-        {c.data.decider?.enabled && <Text style={s.warn}>{suggestionNotice(w)}</Text>}
-        <Disclosure label={w("更多选项", "More options")} summary={details ? <Text style={s.hint}>{details}</Text> : undefined}>
-          <Field label={w("怎样算做好？（可不填）", "What counts as done? (optional)")} multiline value={draft.accept ?? ""} onChangeText={accept => change({ accept })} />
+      {intent === "duty" && !project && !decider && <Text style={s.hint}>{w("请在「更多选项」中选择项目。保存职责草案并不会开始照看。", "Select a project in More options. Saving a draft does not activate it.")}</Text>}
+      {occupied && <Text style={s.warn}>{intent === "duty" ? w("该项目已有草稿或待核对记录。可在更多里查看。", "This project already has a draft or an unconfirmed receipt. Find it in More.") : w("该目标已有草稿或待核对记录，未移动原稿。", "The target already has a draft or pending receipt. Your draft was not moved.")}</Text>}
+      {dispatch && !decider && c.data.decider?.enabled && <Text style={s.warn}>{suggestionNotice(w)}</Text>}
+      <Disclosure label={w("更多选项", "More options")} summary={dispatch && details ? <Text style={s.hint}>{details}</Text> : undefined}>
+        {!review && modeChoice}
+        <Pick title={w("放在哪个项目", "Project")} disabled={!!target.workId || c.busy} value={projectId ?? ""} onSelect={id => choose({ projectId: id || undefined }, !id)} options={[
+          { label: dispatch && !sessionId ? w("自动新建项目", "Create a new project") : w("未归属", "Unassigned"), value: "" },
+          ...c.data.projects.map(p => ({ value: p.id, label: p.name, description: p.goal })),
+        ]} />
+        {!!project?.goal && <Text style={s.hint}>{project.goal}</Text>}
+        {dispatch && <>
+          <Field label={w("怎样算做好？（可不填）", "What counts as done? (optional)")} editable={!c.busy} multiline value={draft.accept ?? ""} onChangeText={accept => change({ accept })} />
           {(c.data.workControl || unsupported) && <Pick title={w("我怎么参与", "My role")} disabled={c.busy || unsupported} options={[...options]} value={involvement} onSelect={value => {
             const selected = options.find(option => option.value === value);
             if (selected) change({ involvement: selected.value });
           }} />}
-          <Pick title={w("接着哪段对话做", "Conversation")} disabled={!!target.workId} value={sessionId ?? ""} onSelect={id => choose({ projectId, sessionId: id || undefined })} options={[
+          <Pick title={w("接着哪段对话做", "Conversation")} disabled={!!target.workId || c.busy} value={sessionId ?? ""} onSelect={id => choose({ projectId, sessionId: id || undefined })} options={[
             { value: "", label: w("新会话", "New conversation") },
             ...c.data.sessions.filter(x => projectFor(c.data, x.id)?.id === projectId).map(x => ({ label: x.title, description: `${l[x.status]} · ${x.cwd}`, value: x.id })),
           ]} />
           {sessionId ? <Text style={s.hint}>{session?.cwd} · {session?.model}</Text> : <>
-            <Pick title={w("在哪个文件夹工作", "Workspace on host")} value={cwd ?? ""} options={[{ value: "", label: w("新建临时文件夹", "Fresh private workspace") }, ...workspaces.filter(x => !x.archived && !!x.path).map(x => ({ value: x.path, label: x.name, description: x.path }))]} onSelect={path => choose({ projectId, cwd: path || undefined })} />
+            <Pick title={w("在哪个文件夹工作", "Workspace on host")} disabled={c.busy} value={cwd ?? ""} options={[{ value: "", label: w("新建临时文件夹", "Fresh private workspace") }, ...workspaces.filter(x => !x.archived && !!x.path).map(x => ({ value: x.path, label: x.name, description: x.path }))]} onSelect={path => choose({ projectId, cwd: path || undefined })} />
             {!!cwd && <Text style={s.hint}>{cwd}</Text>}
-            <Pick title={w("模型", "Model")} value={draft.model ?? ""} options={[{ label: w("按这台电脑的设置", "Computer default"), value: "" }, ...Array.from(new Set(c.data.models), value => ({ label: value, value }))]} onSelect={model => change({ model })} />
+            <Pick title={w("模型", "Model")} disabled={c.busy} value={draft.model ?? ""} options={[{ label: w("按这台电脑的设置", "Computer default"), value: "" }, ...Array.from(new Set(c.data.models), value => ({ label: value, value }))]} onSelect={model => change({ model })} />
           </>}
           <Text style={s.hint}>{w("这次要做哪一步", "Stage of work")}</Text>
-          <View style={s.wrap}>{(["plan", "implement", "review"] as const).map(v => <Action key={v} label={l[v]} selected={phase === v} onPress={() => change({ phase: v })} />)}</View>
-          <ReferencePicker c={c} refs={refs} change={references => { setConsent(undefined); change({ references }); }} />
+          <View style={s.wrap}>{(["plan", "implement", "review"] as const).map(v => <Action key={v} label={l[v]} disabled={c.busy} selected={phase === v} onPress={() => change({ phase: v })} />)}</View>
+          <ReferencePicker c={c} refs={refs} change={references => { setConsent(undefined); change({ references, intent }); }} />
           {!target.workId && <Suggestion key={slot(key, draft.version)} c={c} target={target} text={draft.text} intent={intent} phase={phase} references={references}
             disabled={!!invalid || stale || !draft.text.trim() || c.blocked(key)} apply={applySuggestion} />}
-        </Disclosure>
+        </>}
+      </Disclosure>
+      {dispatch && <>
         {stale ? <Text style={s.warn}>{w("参考已变更或不可用，请移除后重新选择。", "A reference changed or is unavailable. Remove and reselect it.")}</Text>
           : needsTarget ? <Text style={s.warn}>{w("请先明确选择接收项目，再发送参考。", "Select an explicit destination project before sending references.")}</Text>
           : crosses && project && <Card>
@@ -146,15 +170,20 @@ export function Compose({ c, back, push, target: initial, onDelivered }: ScreenP
             <Action label={approved ? w("撤销跨项目许可", "Withdraw cross-project consent") : w("同意本次跨项目引用", "Allow cross-project references once")} selected={approved}
               disabled={c.locked || !!invalid} onPress={() => setConsent(approved ? undefined : consentKey)} />
           </Card>}
-        {occupied && <Text style={s.warn}>{w("该目标已有草稿或待核对记录，未移动原稿。", "The target already has a draft or pending receipt. Your draft was not moved.")}</Text>}
         {!sessionId && !!draft.model && !c.data.models.includes(draft.model) && <Text style={s.warn}>{w("原模型不再可用，请重新选择。", "The original model is unavailable. Choose another.")}</Text>}
         {(session?.question || session?.status === "approval") && <Text style={s.warn}>{w("请先在原问题或授权页处理。", "Handle the pending question or permission first.")}</Text>}
         {project?.paused && <Text style={s.warn}>{w("项目已暂停", "Project paused")}</Text>}
       </>}
       {!!invalid && <Text style={s.warn}>{w("原目标已变更，不能发送。", "Original target changed. Sending is blocked.")}</Text>}
     </Content>
-    <View style={[s.foot, s.row]}><Text style={[s.hint, s.fill]} numberOfLines={3}>{[c.host, project?.name, dispatch ? session?.title ?? cwd ?? w("新会话", "New conversation") : mode.label].filter(Boolean).join(" · ")}</Text>
-      <Action primary disabled={disabled} label={submitLabel[intent]} onPress={() => void submit()} />
+    <View style={s.foot}>
+      {decider && !review && <Text style={s.warn}>{automaticNotice(w)}</Text>}
+      <View style={s.row}>
+        <Text style={[s.hint, s.fill]} numberOfLines={3}>{[c.host, project?.name, dispatch ? session?.title ?? cwd ?? w("新会话", "New conversation") : mode.label].filter(Boolean).join(" · ")}</Text>
+        {proposal ? <Action primary disabled={disabled} label={w("采用建议", "Use suggestion")} onPress={() => {
+          if (!disabled && live()) applySuggestion({ projectId: proposal.projectId ?? projectId }, undefined, proposal.intent);
+        }} /> : !review && <Action primary disabled={disabled} label={submitLabel[intent]} onPress={() => void submit()} />}
+      </View>
     </View>
   </>;
 }

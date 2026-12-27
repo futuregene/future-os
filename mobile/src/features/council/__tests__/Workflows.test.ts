@@ -158,7 +158,7 @@ test("a question arriving in Activity invalidates an open rework confirmation on
   const confirm = dialogs();
   const work = setupProof(false);
   work.sessionId = "cover";
-  await mount(screen()); await press("Activity"); await openCard("Spring page proofs");
+  await mount(screen()); await press("Running"); await press("Details and receipts"); await openCard("Spring page proofs");
   await press("Record delivery and verification (optional)"); await press("Rework"); await input("Build ID", "draft"); await input("Evidence and environment", "Missing appendix");
   await press("Record outcome");
   response.sessions[0]!.runId = work.runId;
@@ -260,9 +260,9 @@ test("local drafts recover the correct editor, version, selections and duty; onl
 
 test("drafting a duty from the intent menu never starts it; occupied slots are not overwritten", async () => {
   await mount(screen()); await pick("Choose intent", "duty");
-  await input("What do you need?", "Preflight"); await pick("Project · Unassigned", "atlas"); await press("Continue");
+  await input("What do you need?", "Preflight"); await press("More options"); await pick("Project · Unassigned", "atlas"); await press("Continue");
   expect(field("What to protect").props.value).toBe("Preflight");
-  await press("Back"); await pick("How to help · Do the work", "duty"); await input("What do you need?", "Different check"); await pick("Project · Unassigned", "atlas"); await press("Continue");
+  await press("Back"); await press("More options"); await pick("How to help · Auto", "duty"); await input("What do you need?", "Different check"); await pick("Project · Unassigned", "atlas"); await press("Continue");
   expect(messages()).toContain("already has a draft");
   const drafts = (await readJournal(storageKey("mac", "shot"))).drafts;
   expect(drafts[slot("duty", "atlas")]?.text).toBe("Preflight");
@@ -273,8 +273,8 @@ test("drafting a duty from the intent menu never starts it; occupied slots are n
 test("explicit workspace and model are scoped to new work; notes, references and idea-only saves stay distinct", async () => {
   const confirm = dialogs();
   response.models = ["local/model"];
-  await compose("Try a proof"); await pick("Project · Create a new project", "atlas");
-  await press("More options");
+  await compose("Try a proof"); await press("More options");
+  await pick("Project · Create a new project", "atlas");
   await pick("Workspace on host · Fresh private workspace", "editorial"); await confirm();
   await pick("Model · Computer default", "local/model"); await press("Review");
   await pick("References · 0", "proof"); await press("Remove"); await press("Send");
@@ -370,9 +370,9 @@ test("assignment reads the previous project at confirmation; references preserve
 
 test("only an explicit same-project suggestion changes the new-session model; stale confirmations are ignored", async () => {
   response.models = ["models/A"];
-  await compose("Find a destination"); await pick("Project · Create a new project", "atlas");
+  await compose("Find a destination"); await press("More options");
+  await pick("Project · Create a new project", "atlas");
   await pick("Project · Trail journal", "atlas");
-  await press("More options");
   await press("Suggest project and model"); expect(messages()).toContain("Suggestion unavailable");
   const suggestion = { reason: "name" as const, model: "models/A", alternatives: [] };
   api.mockResolvedValueOnce({ ...response, suggestion }); await press("Suggest project and model");
@@ -491,7 +491,7 @@ test("session and project controls keep an unavailable session distinct from ano
   await press("missing"); expect(action("Open conversation")).toBeUndefined();
   await pick("Project membership · Trail journal", ""); await confirm("missing");
   expect(mutations()[0]).toMatchObject({ op: "assign", sessionId: "missing", previousProjectId: "atlas", projectId: null });
-  await press("Back"); await press("Back"); await openCard("No home");
+  await press("Back"); await press("Back"); await press("Unassigned conversations · 1"); await openCard("No home");
   expect(messages()).not.toContain("r42"); await press("Conversation details"); expect(messages()).toContain("r42");
   await pick("Project membership · Unassigned", "atlas"); await confirm();
   expect(mutations()[1]).toMatchObject({ op: "assign", previousProjectId: null, sessionId: "unassigned" });

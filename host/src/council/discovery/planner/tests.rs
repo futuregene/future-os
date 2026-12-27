@@ -216,17 +216,93 @@ async fn discovery_proposes_then_periodic_filing_commits_with_the_same_planner()
         "finish",
         json!({"groups":[{"name":"山行春刊","sessions":[1]}]}),
     );
-    let generation = begin(&mut db, "start", "").unwrap().unwrap();
+    // Explicit discovery is allowed to review a single conversation.
+    let generation = begin(&mut db, "restart", "").unwrap().unwrap();
+    // A revision change between overview and local tool context must stop
+    // before any model request, rather than exposing a newer conversation.
+    let mut stale = super::super::Inventory::default();
+    stale.add(
+        "s",
+        history::Read {
+            title: String::new(),
+            cwd: "/tmp".into(),
+            turns: vec!["开头".repeat(500), "第二条".into(), "第三条".into()],
+            messages: 3,
+            partial: false,
+            stamp: Some("stamp".into()),
+            version: "old".into(),
+        },
+    );
+    assert_eq!(stale.docs[0].turns.len(), 2);
+    assert_eq!(stale.docs[0].turns[0].chars().count(), 480);
+    let review = super::super::Review {
+        existing: vec![],
+        reserved: HashSet::new(),
+        target: None,
+        revision: None,
+    };
+    assert_eq!(
+        stale
+            .plan(
+                &who,
+                &generation,
+                &super::super::Counts::default(),
+                Some(planner(&platform)),
+                review
+            )
+            .await
+            .err()
+            .as_deref(),
+        Some("COUNCIL_STALE")
+    );
     // One usable chat plus four that have vanished since enumeration. The
     // scanner has to carry the first chat over the four-read boundary.
     let batch:Vec<_>=["s","gone1","gone2","gone3","gone4"].into_iter().map(|id|json!({"id":id,"cwd":".","model":"future/test","queryCount":1,"isStreaming":false,"updatedAtMs":123})).collect();
     mock.push_data("list_sessions", json!({"sessions":batch}));
+    let turn = |id: &str, text: &str| json!({"id":id,"kind":"user","role":"user","createdAtMs":1,"blocks":[{"kind":"text","text":text}],"run":{"status":"completed"}});
+    let deep = json!({"total":3,"nextOffset":3,"entries":[turn("open", "第 12 期封面再亮一点"), turn("second", "请确认颜色"), turn("last", "山行春刊") ]});
+    mock.push_data("get_session_entries", deep.clone());
+    mock.push_data("get_session_entries", deep);
+    platform.push(
+        URL,
+        200,
+        response("read", json!({"sessions":[1], "turn":3})),
+    );
     platform.push(URL, 200, finish.clone());
     scan_with(&who, &generation, Some(planner(&platform)))
         .await
         .unwrap();
     let (_, groups) = page(&db, 0).unwrap();
     assert_eq!(groups[0].name, "山行春刊");
+    let calls = platform
+        .requests()
+        .into_iter()
+        .filter(|(_, path, _)| path == URL)
+        .collect::<Vec<_>>();
+    assert_eq!(calls.len(), 2);
+    assert!(!calls[0].2.contains("山行春刊"));
+    assert!(calls[1].2.contains("山行春刊"));
+    // A page with only one actionable session left is still usable for an
+    // explicit singleton review, but not for a startup project.
+    for minimum in [3, 1] {
+        db.execute(
+            "UPDATE council_discovery SET counters=json_set(counters,'$.minNewSessions',?)",
+            [minimum],
+        )
+        .unwrap();
+        let page = super::super::request(
+            who.clone(),
+            json!({"action":"poll","generation":generation}),
+            true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(page["discovery"]["stale"], i32::from(minimum == 3));
+        assert_eq!(
+            page["discovery"]["groups"].as_array().unwrap().len(),
+            usize::from(minimum == 1)
+        );
+    }
     assert_eq!(ledger::membership(&db).unwrap()["projects"], json!([]));
     mutate(&mut db, |tx| organize::configure(tx, true)).unwrap();
     let configured = || Ok(Some(planner(&platform)));
@@ -451,6 +527,18 @@ fn later_turn_is_addressable_even_after_a_long_first_message() {
         assert_eq!(names.len(), 1);
         assert_eq!(names[0].workstreams, ["Print", "Layout"]);
     }
+    let mut larger = prior;
+    larger.streams.insert(
+        "b".into(),
+        (0..12).map(|i| format!("Subject {i}")).collect(),
+    );
+    let overview = larger.targets(&[]);
+    assert_eq!(overview[0].workstreams.len(), 8);
+    assert_eq!(
+        larger.streams["b"].len(),
+        12,
+        "hints must not truncate review evidence"
+    );
 }
 
 #[tokio::test]
@@ -498,7 +586,8 @@ async fn combined_local_and_decider_paths_discover_new_names_but_never_reassign_
         );
     };
     vote("Spring");
-    let generation = begin(&mut db, "start", "").unwrap().unwrap();
+    // Explicit discovery is allowed to review a single conversation.
+    let generation = begin(&mut db, "restart", "").unwrap().unwrap();
     scan_with(&who, &generation, Some(planner(&server)))
         .await
         .unwrap();
@@ -519,6 +608,109 @@ async fn combined_local_and_decider_paths_discover_new_names_but_never_reassign_
         ledger::membership(&db).unwrap()["projects"][0]["sessionIds"],
         json!([])
     );
+    account::sign_out().await;
+}
+
+#[tokio::test]
+async fn every_window_uses_the_same_global_catalog_in_both_guided_routes() {
+    use super::super::{begin, Counts, Inventory, Review};
+    use crate::council::{account, open, store_bound};
+    use crate::test_support::agent::TestHome;
+    let _home = TestHome::new("council-global-overview");
+    let server = MockPlatform::start().await;
+    crate::remote::test_support::sign_in(server.url());
+    server.push(
+        "/client/v1/account/profile",
+        200,
+        json!({"user_id":"overview","email":""}),
+    );
+    let who = account::verified().await.unwrap().unwrap();
+    who.prepare_directory().unwrap();
+    let mut db = open(&who.path).unwrap();
+    store_bound(
+        &mut db,
+        &json!({"op":"enable","enabled":true,"requestId":"enable","nowMs":1}),
+        true,
+        Some(&who),
+        &[],
+    )
+    .unwrap();
+    db.execute_batch("UPDATE council_decider SET enabled=1,revision=7")
+        .unwrap();
+    let generation = begin(&mut db, "start", "").unwrap().unwrap();
+    let mut inventory = Inventory::default();
+    for (n, label, proposal) in [
+        (BATCH, "Atlas", "FirstWindowOnly"),
+        (3, "OrbitDesk", "OrbitDesk"),
+    ] {
+        let mut answers = json!({});
+        for i in 0..n {
+            let id = format!("private-{label}-{i}");
+            inventory.add(
+                &id,
+                history::Read {
+                    title: id.clone(),
+                    cwd: "/tmp".into(),
+                    turns: vec!["Prepare the report".into(), format!("Project {label}")],
+                    messages: 2,
+                    partial: false,
+                    stamp: Some("stamp".into()),
+                    version: "version".into(),
+                },
+            );
+            answers[format!("q{i}")] = json!({"probabilities":{"o0":0,"o1":0,"abstain":1}});
+        }
+        server.push("/api/v1/systemone", 200, json!({"answers":answers}));
+        server.push(
+            URL,
+            200,
+            response(
+                "finish",
+                json!({"groups":[{"name":proposal,"sessions":(1..=n).collect::<Vec<_>>()}]}),
+            ),
+        );
+    }
+    let review = Review {
+        existing: vec![],
+        reserved: HashSet::new(),
+        target: None,
+        revision: Some(7),
+    };
+    let (plan, versions) = inventory
+        .plan(
+            &who,
+            &generation,
+            &Counts::default(),
+            Some(planner(&server)),
+            review,
+        )
+        .await
+        .unwrap();
+    assert_eq!(versions.len(), BATCH + 3);
+    assert_eq!(plan.groups[0].name, "FirstWindowOnly");
+    assert_eq!(plan.groups[1].ids.len(), 3);
+    let mut routes = vec![];
+    for (_, route, raw) in server.requests() {
+        if route != URL && route != "/api/v1/systemone" {
+            continue;
+        }
+        let req: Value = serde_json::from_str(&raw).unwrap();
+        let names = if route == URL {
+            let prompt: Value =
+                serde_json::from_str(req["messages"][1]["content"].as_str().unwrap()).unwrap();
+            prompt["existing"].clone()
+        } else {
+            json!([
+                req["state"]["projects"]["#1"],
+                req["state"]["projects"]["#2"]
+            ])
+        };
+        assert_eq!(names[0]["name"], "Atlas");
+        assert_eq!(names[1]["name"], "OrbitDesk");
+        assert!(!raw.contains("FirstWindowOnly") && !raw.contains("private-"));
+        routes.push(route);
+    }
+    assert_eq!(routes, ["/api/v1/systemone", URL, "/api/v1/systemone", URL]);
     account::sign_out().await;
 }
 

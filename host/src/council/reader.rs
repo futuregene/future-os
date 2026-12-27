@@ -46,13 +46,18 @@ pub(super) fn project(
 /// write an inferred description into a project's durable brief or memory.
 pub(super) fn portraits(db: &Connection, view: &mut Value) -> Result<()> {
     let mut counts=db.prepare_cached("SELECT (SELECT count(*) FROM council_entries WHERE project_id=?1 AND kind='work' AND source_id IS NULL),
-            (SELECT count(*) FROM council_entries WHERE project_id=?1 AND kind='work' AND status IN ('delivered','verified'))").map_err(storage)?;
+            (SELECT count(*) FROM council_entries WHERE project_id=?1 AND kind='work' AND status IN ('delivered','verified')),
+            (SELECT coalesce(max(updated_at_ms),0) FROM council_entries WHERE project_id=?1 AND folded=0)").map_err(storage)?;
     let mut recent=db.prepare_cached("SELECT id,title FROM council_entries WHERE project_id=? AND kind IN ('work','idea') AND source_id IS NULL AND folded=0 ORDER BY updated_at_ms DESC,rowid DESC LIMIT 3").map_err(storage)?;
     for p in view["projects"].as_array_mut().ok_or(STORAGE)? {
         let id = field(p, "id")?;
-        let (work, delivered) = counts
+        let (work, delivered, latest) = counts
             .query_row([id], |row| {
-                Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
             })
             .map_err(storage)?;
         let activity = recent
@@ -62,6 +67,7 @@ pub(super) fn portraits(db: &Connection, view: &mut Value) -> Result<()> {
             .map_err(storage)?
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(storage)?;
+        p["lastActivityMs"] = latest.into();
         let mut directions: Vec<_> = items(p, "workstreams")?
             .iter()
             .filter_map(|s| {
@@ -191,6 +197,7 @@ mod tests {
                 times.push(before.elapsed().as_micros());
                 assert_eq!(result["entries"].as_array().unwrap().len(), 40);
                 assert_eq!(result["entries"][0]["updatedAtMs"], end);
+                assert_eq!(result["projects"][0]["lastActivityMs"], end);
                 let same = conditional(view, "home", result["snapshotTag"].as_str()).unwrap();
                 full = result.to_string().len();
                 fresh = same.to_string().len();

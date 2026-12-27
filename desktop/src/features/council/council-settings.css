@@ -1,7 +1,11 @@
 .cc.cc-settings { display: flex; flex-direction: column; gap: .75rem; }
 .cc-settings > :where(.cc-row) + .cc-row,
 .cc-settings .cc-coordinator,
-.cc-settings section.cc-review-settings { padding-top: .65rem; border-top: 1px solid var(--cc-line); }
+.cc-settings section.cc-review-settings,
+.cc-permissions > section { padding-top: .65rem; border-top: 1px solid var(--cc-line); }
+.cc-settings .cc-permissions, .cc-permissions > section.cc-stack { gap: .75rem; }
+.cc-permissions h3 + small { margin-top: .25rem; }
+.cc-permissions > section > .cc-row { flex-wrap: nowrap; }
 .cc-settings .cc-coordinator strong { font-size: 1rem; font-weight: 650; }
 .cc-settings .cc-coordinator select { max-width: 50%; text-overflow: ellipsis; }
 .cc-settings .cc-review-options > summary { color: var(--cc-action); font-weight: 550; padding-block: .15rem; }

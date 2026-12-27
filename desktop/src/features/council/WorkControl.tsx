@@ -12,7 +12,7 @@ type Control = Extract<CouncilMutation, { op: "controlWork" }>;
 type Action = Control["action"];
 const modes: CouncilInvolvement[] = ["delegate", "decisions", "lead"];
 
-export function Agreement({ mode, change, phase, accept, readOnly }: { mode: CouncilInvolvement; change: (mode: CouncilInvolvement) => void; phase: string; accept: string; readOnly: boolean }) {
+export function Agreement({ mode, change }: { mode: CouncilInvolvement; change: (mode: CouncilInvolvement) => void }) {
   const { t } = useTranslation("council");
   return (
     <div className="cc-agreement cc-row">
@@ -22,7 +22,7 @@ export function Agreement({ mode, change, phase, accept, readOnly }: { mode: Cou
           {modes.map(value => <option key={value} value={value}>{t(`steer.mode.${value}`)}</option>)}
         </select>
       </label>
-      <small className="cc-grow">{[t(phase), t(`steer.summary.${mode}`), t(readOnly ? "steer.noTools" : "steer.limits"), accept.trim() && t("steer.goal", { accept })].filter(Boolean).join(" · ")}</small>
+      <small className="cc-grow">{t(`steer.summary.${mode}`)}</small>
     </div>
   );
 }

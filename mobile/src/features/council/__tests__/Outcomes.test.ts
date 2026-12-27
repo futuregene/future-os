@@ -2,18 +2,22 @@ import { action, field, flush, input, messages, more, mount, api, mutations, ope
 import { OutcomeRow } from "../Outcomes";
 
 const deliveries = () => tree.root.findAllByType(OutcomeRow).map(row => row.props.entry.id);
-const count = () => tree.root.findByProps({ testID: "council-activity" }).props.accessibilityValue.text;
+const count = () => tree.root.findByProps({ testID: "council-running-count" }).props.accessibilityValue.text;
 
-test("Today counts only running sessions, keeps failed work visible and restores All filters on return from Activity", async () => {
+test("Running has its own tab, counts only live sessions, keeps failures visible and restores All filters", async () => {
   const session = response.sessions[1]!;
   response.sessions.push({ ...session, id: "permission", status: "approval" }, { ...session, id: "error", status: "failed", title: "Paper jam" });
   await mount(screen());
   expect(tree.root.findAll(x => x.props.accessibilityRole === "tab" && !!x.props.onPress).map(x => x.props.testID))
-    .toEqual(["council-tab-today", "council-tab-projects", "council-tab-results"]);
-  expect(count()).toBe("1"); expect(messages()).toContain("Paper jam");
+    .toEqual(["council-tab-today", "council-tab-projects", "council-tab-results", "council-activity"]);
+  expect(messages()).toContain("Paper jam");
+  expect(tree.root.findAllByProps({ testID: "council-running-count" })).toHaveLength(0);
   await press("All items"); await press("Results");
   const search = "Search goals, decisions, results or projects";
-  await input(search, "r3"); await press("Activity"); await press("Back");
+  await input(search, "r3"); await press("Running");
+  expect(count()).toBe("1"); expect(messages()).toContain("Print proof");
+  expect(messages()).toContain("Needs permission"); expect(messages()).toContain("Failed");
+  expect(action("Receipts")).toBeUndefined(); await press("Back");
   expect(field(search).props.value).toBe("r3"); expect(action("Results").props.selected).toBe(true);
   expect(props.onBack).not.toHaveBeenCalled(); expect(mutations()).toEqual([]);
 });
@@ -37,9 +41,9 @@ test("Results retains read work, puts excerpts below deliveries, and never treat
 test("even zero links to Activity; Results can expand, read older pages and return to the latest Today snapshot", async () => {
   response.sessions = []; response.duties = [];
   response.entries = Array.from({ length: 31 }, (_, n) => ({ ...response.entries[0]!, id: `proof-${n}` }));
-  await mount(screen()); expect(count()).toBe("0"); await press("Activity"); await press("Back");
+  await mount(screen()); await press("Running"); expect(count()).toBe("0"); await press("Back");
   setResponse({ ...response, moreHistory: true, historyPage: 0 }); await more("refresh");
-  expect(count()).toBe("Loaded: 0"); await tab(2); expect(deliveries()).toHaveLength(30);
+  await tab(3); expect(count()).toBe("Loaded: 0"); await tab(2); expect(deliveries()).toHaveLength(30);
   await press("Show more"); expect(deliveries()).toHaveLength(31);
   const latest = response;
   setResponse({ ...response, moreHistory: false, historyPage: 1, entries: [] }); await press("Next page"); await flush();
@@ -76,8 +80,8 @@ test("a quiet day shows the delivery once without another panel or a sign-off re
   await mount(screen());
   expect(messages()).toContain("Nothing needs your decision right now.");
   expect(deliveries()).toEqual(["proof"]);
-  expect(count()).toBe("1");
   expect(messages()).not.toContain("Daily briefing");
+  await tab(3); expect(count()).toBe("1");
   expect(mutations()).toEqual([]);
 });
 
@@ -85,7 +89,7 @@ test("reading results and activity gives the composer space back without losing 
   await mount(screen()); await input("Local draft", "For tomorrow");
   await tab(2); expect(field("Local draft")).toBeUndefined();
   await tab(0); expect(field("Local draft").props.value).toBe("For tomorrow");
-  await press("Activity"); expect(field("Local draft")).toBeUndefined();
+  await press("Running"); expect(field("Local draft")).toBeUndefined();
   await press("Back"); expect(field("Local draft").props.value).toBe("For tomorrow");
   expect(mutations()).toEqual([]);
 });

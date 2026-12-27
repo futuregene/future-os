@@ -30,10 +30,15 @@ export function Status({ council }: { council: Council }) {
   const { t, i18n } = useTranslation("council");
   const { problem, notice, busy, snapshot, at, peer, host, book } = council;
   const message = problem ?? (busy ? "sending" : notice);
+  // Older hosts used partial for both pagination and failed reads.
+  const legacyPartial = snapshot?.partial && snapshot.readIncomplete === undefined;
+  const readWarning = snapshot?.readIncomplete || (legacyPartial && (
+    !(snapshot.moreHistory || snapshot.historyPage) || snapshot.sessions.some(session => session.status === "unknown")
+  ));
   return (
     <div className="cc-status" role="status" aria-live="polite">
-      {snapshot?.partial && <span className="cc-warn">{t("partial")}</span>}
-      {peer && !problem && !snapshot?.partial && <span>{t("sync", { host })}</span>}
+      {readWarning ? <span className="cc-warn">{t("partial")}</span> : legacyPartial && <span>{t("partialHistory")}</span>}
+      {peer && !problem && !snapshot?.partial && !readWarning && <span>{t("sync", { host })}</span>}
       {message && <span>{t(message)}</span>}
       {problem && at && <span>{t("last", { time: formatDateTime(new Date(at).toISOString(), i18n.language) })}</span>}
       {snapshot && (!snapshot.agentAvailable || (peer && !peer.agentAvailable)) && <span>{t("agentOffline")}</span>}

@@ -112,7 +112,8 @@ it("uses a single scoped restart, plain polls, then the existing stamped append 
   api.mockResolvedValueOnce(await shot("mac", restart));
   await act(async () => { jest.advanceTimersByTime(1000); });
   expect(scans()[1]).toEqual({ op: "discoverProjects", scopeId: "shot", generation: "scoped", page: 0, action: "poll" });
-  expect(messages()).toContain("Related conversations"); expect(messages()).toContain("Spring paper stock");
+  expect(messages()).toContain("Related conversations"); expect(messages()).not.toContain("Spring paper stock");
+  await press("Add to Trail journal · 1 chat"); expect(messages()).toContain("Spring paper stock");
   expect(present("council-project")).toBe(false); expect(mutations()).toEqual([]);
   await press("Add to Trail journal"); expect(mutations()).toEqual([]); await confirm("Spring paper stock");
   expect(mutations()).toEqual([{ op: "createFromSessions", requestId: expect.any(String), scopeId: "shot", generation: "rescan",

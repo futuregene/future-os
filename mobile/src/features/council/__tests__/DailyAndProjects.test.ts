@@ -16,7 +16,7 @@ const project = async () => { await mount(screen()); await tab(1); await openCar
 const lastRead = () => api.mock.calls.filter(([, r]) => r.op === "snapshot").at(-1)?.[1];
 const pages = () => { response.moreHistory = true; response.historyPage = 0; };
 const advance = async () => {
-  setResponse({ ...response, moreHistory: false, historyPage: 1, sessions: [{ ...response.sessions[1]!, id: "unloaded-id", title: "Older conversation" }] });
+  setResponse({ ...response, moreHistory: false, historyPage: 1, sessions: [{ ...response.sessions[1]!, id: "unloaded-id", status: "idle", title: "Older conversation" }] });
   await press("Next page"); await flush();
 };
 
@@ -67,6 +67,24 @@ test("All history navigates in both directions, preserves the filter and returns
   pages(); await press("Previous page"); await flush(); expect(lastRead()).not.toHaveProperty("historyPage");
   await advance(); pages(); await press("Today"); await flush(); expect(lastRead()).not.toHaveProperty("historyPage");
   expect(mutations()).toEqual([]);
+});
+
+test("Projects lists existing names first, sorts locally and keeps loose sessions behind a disclosure", async () => {
+  const atlas = response.projects[0]!;
+  response.projects.push({ ...atlas, name: "Alpine", id: "a", sessionIds: [] }, { ...atlas, name: "Library", id: "b", sessionIds: ["old", "off-page", "archive"] });
+  response.sessions.push({ ...response.sessions[1]!, id: "guest", title: "Loose draft" });
+  await mount(screen()); await tab(1);
+  const names = () => messages().match(/Alpine|Trail journal|Library/g);
+  expect(names()).toEqual(["Trail journal", "Alpine", "Library"]);
+  expect(messages()).not.toContain(atlas.goal); expect(messages()).not.toContain("Loose draft");
+  expect(action("Recent").props.selected).toBe(true);
+  const calls = api.mock.calls.length;
+  await press("Name"); expect(names()).toEqual(["Alpine", "Library", "Trail journal"]);
+  await press("Most chats"); expect(names()).toEqual(["Library", "Trail journal", "Alpine"]);
+  expect(messages()).toContain("3 chats"); expect(action("Most chats").props.selected).toBe(true);
+  await press("Unassigned conversations · 1"); expect(messages()).toContain("Loose draft");
+  expect(api).toHaveBeenCalledTimes(calls); expect(response.projects.map(p => p.id)).toEqual(["atlas", "a", "b"]);
+  await openCard("Library"); expect(messages()).toContain("Library"); expect(mutations()).toEqual([]);
 });
 
 test("project history stays focused across child routes, with no phantom member buttons and no loss of draft", async () => {

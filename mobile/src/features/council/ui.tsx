@@ -1,8 +1,9 @@
 import { useLayoutEffect, useRef, useState, type ComponentRef, type PropsWithChildren, type ReactNode, type Ref } from "react";
-import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View, type TextInputProps } from "react-native";
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View, type TextInputProps } from "react-native";
 import { useTranslation } from "react-i18next";
 import { ChevronDown } from "lucide-react-native";
 import { createThemedStyles, useTheme } from "../../theme/ThemeContext";
+import type { Theme } from "../../theme/theme";
 import { SelectionSheet, type SelectionSheetOption } from "../../components/SelectionSheet";
 import { AppAlert } from "../../components/appAlerts";
 import { CouncilHeadingMark, CouncilIcon } from "./CouncilIcon";
@@ -13,18 +14,20 @@ export function useWords(): Words {
   return i18n?.language?.startsWith("zh") ? (zh => zh) : ((_, en) => en);
 }
 
-const paper = {
-  light: { page: "#F7F6F1", card: "#FFFEFA", ink: "#202F2C", muted: "#52645F", accent: "#1C5147", line: "#DADCD3", wash: "#E4EFE9", warning: "#944211" },
-  dark: { page: "#141E20", card: "#1D2B2D", ink: "#ECF1E9", muted: "#B0C3BB", accent: "#A0DECA", line: "#3E514D", wash: "#27443D", warning: "#FFBD89" },
-};
-export const useInk = () => paper[useTheme().scheme];
+// Use the app palette so system and design themes stay consistent across
+// FutureOS. Accent expresses interaction; semantic colors remain for state.
+function palette(theme: Theme) {
+  const c = theme.colors;
+  return { page: c.canvas, card: c.surface, ink: c.ink, muted: c.inkSoft, accent: c.accent,
+    line: c.line, wash: c.accentSoft, warning: c.warning };
+}
+export const useInk = () => palette(useTheme());
 // The combined view uses the app list's surface. Cards only draw an outline.
 export function useFleetOutline() {
   return { backgroundColor: "transparent", borderColor: useTheme().colors.line };
 }
 export const useStyles = createThemedStyles(theme => {
-  const c = paper[theme.scheme];
-  const serif = Platform.select({ ios: "Georgia", default: "serif" });
+  const c = palette(theme);
   return StyleSheet.create({
     screen: { flex: 1, backgroundColor: c.page },
     fleetScreen: { flex: 1, backgroundColor: theme.colors.surface },
@@ -42,8 +45,8 @@ export const useStyles = createThemedStyles(theme => {
     foot: { borderTopWidth: 1, borderColor: c.line, paddingVertical: 3, paddingHorizontal: 10, gap: 2, backgroundColor: c.card },
     device: { minHeight: 48, minWidth: 48, marginLeft: 8, justifyContent: "flex-end", gap: 4 },
     deviceName: { color: c.accent, fontWeight: "500", fontSize: theme.font(13), flexShrink: 1 },
-    brand: { fontFamily: serif, fontSize: theme.font(19), fontWeight: "700", color: c.ink, flexShrink: 1 },
-    hero: { fontFamily: serif, fontSize: theme.font(21), fontWeight: "700", color: c.ink },
+    brand: { fontSize: theme.font(19), fontWeight: "700", color: c.ink, flexShrink: 1 },
+    hero: { fontSize: theme.font(21), fontWeight: "700", color: c.ink },
     title: { color: c.ink, fontSize: theme.font(17), fontWeight: "700", flexShrink: 1 },
     text: { color: c.ink, fontSize: theme.font(16), lineHeight: theme.leading(24), flexShrink: 1 },
     hint: { color: c.muted, fontSize: theme.font(13), lineHeight: theme.leading(20), flexShrink: 1 },

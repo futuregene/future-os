@@ -1,4 +1,4 @@
-.cc-create-project, .cc-ideas:has(+ .cc-projects) { margin-bottom: 1rem; }
+.cc-create-project { margin-bottom: 1rem; }
 .cc .cc-create-project .cc-row label { flex-basis: 16rem; }
 .cc .cc-create-project input { width: 100%; }
 .cc .cc-related { border-block: 1px solid var(--cc-line); padding-block: 1rem; }
@@ -16,8 +16,16 @@
 .cc-generating progress::-webkit-progress-bar { background: var(--cc-line); }
 .cc-generating progress::-webkit-progress-value { background: var(--cc-jade); border-radius: 1rem; }
 .cc-generating progress::-moz-progress-bar { background: var(--cc-jade); }
-.cc .cc-discovery { gap: .55rem; margin-block: 1.5rem .9rem; }
-.cc-discovery .cc-counts { display: flex; align-items: baseline; flex-wrap: wrap; gap: .1rem 1rem; }
-.cc-discovery .cc-counts .cc-row { gap: .25rem 1rem; }
+.cc .cc-discovery { gap: .35rem; margin-block: 1.2rem .75rem; }
+.cc-discovery h2 { flex: 1 1 auto; }
 .cc-discovery .cc-pagination { gap: 1.25rem; }
+.cc-idea-list { padding-inline: 1rem; }
+.cc-idea + .cc-idea { border-top: 1px solid var(--cc-line); }
+.cc .cc-idea-list .cc-idea { gap: 0; }
+.cc .cc-idea .cc-idea-toggle { align-self: stretch; min-height: 3rem; padding-block: .65rem; gap: .65rem; }
+.cc-idea-toggle strong { font-weight: 550; }
+.cc .cc-idea-toggle small { font-variant-numeric: tabular-nums; }
+.cc-idea-toggle[aria-expanded="true"] svg { transform: rotate(180deg); }
+.cc-idea > .cc-warn { padding-bottom: .65rem; }
+.cc .cc-idea-review { gap: .6rem; padding-block: .25rem 1rem; }
 .cc .cc-idea label:has(input:disabled) { color: var(--cc-mid); cursor: default; }

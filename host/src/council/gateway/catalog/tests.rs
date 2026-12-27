@@ -71,6 +71,28 @@ fn states(mock: &MockAgentGuard, numbers: Vec<usize>, gone: bool) {
 }
 
 #[tokio::test]
+async fn archived_rows_are_filtered_but_a_missing_presence_is_an_incomplete_read() {
+    use crate::test_support::agent::{seed_thread, seed_workspace};
+    let home = TestHome::new("council-archived-presence");
+    let mock = mock_agent();
+    let workspace = seed_workspace(home.path(), "archive");
+    let archived = seed_thread(&workspace.id, Some(&id(0)));
+    crate::store::archive_thread(&archived.id).unwrap();
+    mock.default_data("list_sessions", json!({"sessions":[summaries()[0]]}));
+    let (rows, read_incomplete) = discover(&[], 0).await.unwrap();
+    assert!(rows.is_empty() && !read_incomplete);
+
+    mock.push_data(
+        "get_session_presence",
+        json!({"databaseId":"test-agent-database", "restoreGeneration":"test-generation",
+            "sessions":[{"sessionId":id(0), "status":"missing"}]}),
+    );
+    let (rows, read_incomplete) = discover(&[], 0).await.unwrap();
+    assert!(rows.is_empty() && read_incomplete);
+    assert!(mock.requests_of("get_state").is_empty());
+}
+
+#[tokio::test]
 async fn newest_pending_crosses_the_838_member_page_but_direct_preflights_stay_bounded() {
     let _home = TestHome::new("council-inbox-838");
     let mock = mock_agent();
@@ -79,8 +101,8 @@ async fn newest_pending_crosses_the_838_member_page_but_direct_preflights_stay_b
     rows[702]["updatedAtMs"] = 100.into();
     mock.default_data("list_sessions", json!({"sessions":rows}));
     reads(&mock, 64, &[700, 701, 702], false);
-    let (sessions, partial) = discover(&tracked, 0).await.unwrap();
-    assert!(partial);
+    let (sessions, read_incomplete) = discover(&tracked, 0).await.unwrap();
+    assert!(!read_incomplete);
     assert_eq!(sessions.len(), 66);
     assert!(sessions.iter().any(|s| s["id"] == id(700)
         && s["status"] == "waiting"
@@ -139,9 +161,9 @@ async fn startup_monitor_seeds_today_and_neither_replays_unavailable_or_deleted_
     }
     mock.default_data("list_sessions", json!({"sessions":rows}));
     reads(&mock, 64, &[700, 701], false);
-    let (mut sessions, partial, more) = badge::discover(&who, &tracked, 0).await.unwrap();
+    let (mut sessions, read_incomplete, more) = badge::discover(&who, &tracked, 0).await.unwrap();
     assert!(more);
-    assert!(partial);
+    assert!(!read_incomplete);
     badge::attach_keys(&who.scope, &mut sessions);
     assert!(sessions
         .iter()
@@ -150,8 +172,8 @@ async fn startup_monitor_seeds_today_and_neither_replays_unavailable_or_deleted_
         .iter()
         .any(|s| s["id"] == id(701) && s["status"] == "approval"));
     reads(&mock, 64, &[700, 701], true);
-    let (sessions, partial, _) = badge::discover(&who, &tracked, 0).await.unwrap();
-    assert!(partial);
+    let (sessions, read_incomplete, more) = badge::discover(&who, &tracked, 0).await.unwrap();
+    assert!(more && read_incomplete);
     assert_eq!(sessions.len(), 64);
     assert!(sessions.iter().all(|s| s["status"] == "running"));
     assert_eq!(mock.requests_of("get_session_entries").len(), 4);
@@ -457,6 +479,8 @@ async fn first_board_includes_a_real_older_question_and_paging_even_with_an_empt
         .await
         .unwrap();
     assert_eq!(view["moreHistory"], true);
+    assert_eq!(view["partial"], true);
+    assert_eq!(view["readIncomplete"], false);
     assert_eq!(view["entries"], json!([]));
     assert_eq!(view["briefKeys"].as_array().unwrap().len(), 1);
     let old = view["sessions"]
@@ -467,5 +491,25 @@ async fn first_board_includes_a_real_older_question_and_paging_even_with_an_empt
         .unwrap();
     assert_eq!(old["question"]["title"], "Which?");
     assert_eq!(old["briefKey"], view["briefKeys"][0]);
+
+    // A page can have both more history and a failed read. Preserve the
+    // successful rows, without losing the warning behind the paging flag.
+    reads(&mock, 64, &[700, 701], true);
+    let mixed = crate::council::local(json!({"op":"snapshot","scopeId":who.scope}))
+        .await
+        .unwrap();
+    assert_eq!(mixed["sessions"].as_array().unwrap().len(), 64);
+    assert_eq!(mixed["moreHistory"], true);
+    assert_eq!(mixed["partial"], true);
+    assert_eq!(mixed["readIncomplete"], true);
+
+    states(&mock, (832..838).collect(), false);
+    let last = crate::council::local(json!({"op":"snapshot","scopeId":who.scope,"historyPage":13}))
+        .await
+        .unwrap();
+    assert_eq!(last["sessions"].as_array().unwrap().len(), 6);
+    assert_eq!(last["moreHistory"], false);
+    assert_eq!(last["partial"], true);
+    assert_eq!(last["readIncomplete"], false);
     sign_out().await;
 }

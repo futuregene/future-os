@@ -71,7 +71,7 @@ test("actual questions, permission requests and results each take precedence ove
 test("project preview confirms only the renamed selection and submits stamped IDs to the connected account", async () => {
   const confirm = dialogs();
   suggestions();
-  await mount(screen()); await press("See suggested projects →");
+  await mount(screen()); await press("See suggested projects →"); await press("New · Book · 2 chats");
   expect(field("Project name").props.value).toBe("Book");
   await input("Project name", "  ");
   expect(action("Create project").props.disabled).toBe(true);
@@ -87,7 +87,7 @@ test("project preview confirms only the renamed selection and submits stamped ID
   expect(mutations()).toEqual([{ op: "createFromSessions", scopeId: "shot", requestId: expect.any(String), name: "Spring", sessions: [{ id: "page-0", stamp: "stamp-0" }] }]);
   expect(messages()).toContain("Saved");
   expect(messages()).toContain("Spring");
-  await input("Project name", " spring ");
+  await press("New · Book · 1 chat"); await input("Project name", " spring ");
   expect(action("Create project").props.disabled).toBe(true);
   expect(messages()).toContain("already in use");
   expect(await readJournal(storageKey("mac", "shot"))).toEqual({ drafts: {}, pending: [] });
@@ -96,7 +96,7 @@ test("project preview confirms only the renamed selection and submits stamped ID
 test("expired, superseded and offline project confirmations cannot create a project", async () => {
   const confirm = dialogs();
   suggestions();
-  await mount(screen()); await tab(1); await press("Create project");
+  await mount(screen()); await tab(1); await press("New · Book · 2 chats"); await press("Create project");
   await act(async () => { jest.advanceTimersByTime(60_001); });
   expect(action("Create project").props.disabled).toBe(true);
   await confirm();
@@ -112,7 +112,7 @@ test("expired, superseded and offline project confirmations cannot create a proj
 test("a stale suggestion refreshes and requires a new confirmation, while an uncertain write stays reserved", async () => {
   const confirm = dialogs();
   suggestions();
-  await mount(screen()); await tab(1); await press("Create project");
+  await mount(screen()); await tab(1); await press("New · Book · 2 chats"); await press("Create project");
   api.mockRejectedValueOnce(new Error("COUNCIL_STALE"));
   await confirm();
   expect(messages()).toContain("Check the name and selection again");

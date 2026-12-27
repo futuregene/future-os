@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { BackHandler, Pressable, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { PackageOpen, ChevronDown, ChevronLeft, Ellipsis, Folder, Plus, ScrollText } from "lucide-react-native";
+import { Activity, PackageOpen, ChevronDown, ChevronLeft, Ellipsis, Folder, Plus, ScrollText } from "lucide-react-native";
 import { DesktopScope, useRemoteControls } from "../../remote/RemoteContext";
 import { computerLabel } from "../../remote/deviceName";
 import { SelectionSheet } from "../../components/SelectionSheet";
@@ -9,7 +9,7 @@ import { Action, Brand, Content, useCompactHeader, useFleetOutline, useInk, useS
 import { ownerKey, type Origin, type Feed, type Progress, type Step, type Ticket, type Visit } from "./fleet";
 import { FleetFeed, deviceKey, type Device, type Reading } from "./FleetFeed";
 import { ReviewSummary } from "./ReviewSummary";
-import { ActivityLink } from "./Outcomes";
+import { Running } from "./Running";
 import { FleetBoard } from "./FleetBoard";
 import { answerKey, questions, type Route, type Tab } from "./routes";
 
@@ -112,8 +112,8 @@ export function Fleet({ onBack, settings, detail }: {
     else if (machine?.reading.state === "ready") open(machine.reading.feed, menu === "work" ? { page: "compose", target: {} } : undefined);
   };
   const unavailable = focused ? focused.reading.state !== "ready" : feeds.length !== machines.length;
-  const board = { feeds: visible, unavailable, open, review, browse: (feed: Feed) => open(feed), openActivity: () => selectTab("activity") };
-  const tabs = [["today", w("奏折", "Today"), ScrollText], ["projects", w("项目", "Projects"), Folder], ["results", w("成果", "Results"), PackageOpen]] as const;
+  const board = { feeds: visible, unavailable, open, review, browse: (feed: Feed) => open(feed) };
+  const tabs = [["today", w("奏折", "Today"), ScrollText], ["projects", w("项目", "Projects"), Folder], ["results", w("成果", "Results"), PackageOpen], ["activity", w("运行中", "Running"), Activity]] as const;
   const padding = { paddingTop: safe.top, paddingBottom: safe.bottom, paddingLeft: safe.left, paddingRight: safe.right };
   return <View style={s.fleetScreen}>
     {machines.map(({ device, key }) => <DesktopScope key={key} desktopId={device.desktopId}>
@@ -149,15 +149,15 @@ export function Fleet({ onBack, settings, detail }: {
         <Text style={s.hint} numberOfLines={2}>{(focused ? [focused] : machines).filter(m => m.reading.state !== "ready").map(m => `${m.device.name} · ${status[m.reading.state]}`).join("　")}</Text>
       </Pressable>}
       {visible.length ? <>
-        {tab === "activity" && <FleetBoard {...board} tab="activity" covered={covered || !!menu} />}
+        {tab === "activity" && <FleetBoard key={filter} {...board} tab="activity" covered={covered || !!menu} />}
         <View style={[s.fill, tab === "activity" && { display: "none" }]}>
           <FleetBoard key={filter} {...board} tab={tab === "activity" ? "today" : tab} covered={covered || !!menu || tab === "activity"} />
         </View>
-      </> : <View style={s.fill}>
+      </> : <Content>
+        {tab === "activity" && <Running sources={[]} partial covered={covered || !!menu} />}
         <Action label={w("刷新", "Refresh")} onPress={() => bump(n => n + 1)} />
-        {tab === "today" && <ActivityLink snapshots={[]} partial onPress={board.openActivity} />}
-      </View>}
-      <View style={[s.row, s.foot, outline]}>{tabs.map(([id, label, Icon]) => <Pressable key={id} testID={`council-tab-${id}`} accessibilityRole="tab" accessibilityState={{ selected: id === tab }} style={[s.fill, s.touch, s.wrap]} onPress={() => selectTab(id)}>
+      </Content>}
+      <View style={[s.row, s.foot, outline]}>{tabs.map(([id, label, Icon]) => <Pressable key={id} testID={id === "activity" ? "council-activity" : `council-tab-${id}`} accessibilityLabel={id === "activity" ? label : undefined} accessibilityRole="tab" accessibilityState={{ selected: id === tab }} style={[s.fill, s.touch]} onPress={() => selectTab(id)}>
         <Icon size={17} color={tab === id ? ink.accent : ink.muted} /><Text style={tab === id ? s.actionText : s.hint}>{label}</Text>
       </Pressable>)}</View>
     </View>

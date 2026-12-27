@@ -2,7 +2,9 @@ import { messages, mockDimensions, mount, mutations, press, response, screen, se
 import { Card } from "../ui";
 import { StatusCard, type CardStatus } from "../StatusCard";
 import * as theme from "../../../theme/ThemeContext";
-import { darkTheme } from "../../../theme/theme";
+import { darkTheme, lightTheme } from "../../../theme/theme";
+import { useStyles } from "../ui";
+import { StyleSheet } from "react-native";
 
 function surface(status: CardStatus) {
   const card = tree.root.findAllByType(StatusCard).find(row => row.props.status === status)!;
@@ -52,4 +54,14 @@ test("an unfamiliar state from a newer host is not a success and does not hide s
   expect(messages()).toContain("Unconfirmed");
   expect(messages()).toContain("Delivered"); expect(messages()).not.toContain("awaiting review");
   expect(mutations()).toEqual([]);
+});
+
+test("accept, reply and primary action use the app theme in both schemes, not a green fork", () => {
+  for (const theme of [lightTheme, darkTheme]) {
+    const styles = useStyles.forTheme(theme);
+    expect(StyleSheet.flatten(styles.actionText)?.color).toBe(theme.colors.accent);
+    expect(StyleSheet.flatten(styles.primary)?.backgroundColor).toBe(theme.colors.accent);
+    expect(StyleSheet.flatten(styles.screen)?.backgroundColor).toBe(theme.colors.canvas);
+    expect(StyleSheet.flatten(styles.hint)?.color).not.toBe(StyleSheet.flatten(styles.actionText)?.color);
+  }
 });

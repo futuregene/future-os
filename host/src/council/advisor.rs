@@ -186,6 +186,70 @@ pub(super) async fn choose_model(
         .map(str::to_owned))
 }
 
+// One request per explicit submission. Never let a classifier supply a
+// session, a workspace, new instructions, or a grant to use tools.
+pub(super) async fn automatic(
+    who: &Account,
+    req: &Value,
+    view: &Value,
+    suggestion: &mut Value,
+) -> Result<()> {
+    if req["automatic"] != true
+        || ["references", "sessionId", "cwd", "model", "requestId"]
+            .iter()
+            .any(|k| req.get(k).is_some())
+    {
+        return Err(super::INVALID.into());
+    }
+    let revision = view["decider"]["revision"].as_i64().ok_or(super::SCOPE)?;
+    if view["decider"]["enabled"] != true || req["deciderRevision"].as_i64() != Some(revision) {
+        return Err(super::SCOPE.into());
+    }
+    let text = clean_turn(req["text"].as_str().unwrap_or_default());
+    // Never act on an arbitrary prefix that could omit a final restriction.
+    if text.is_empty() || text.chars().count() > 1024 {
+        return Ok(());
+    }
+    let mut questions = vec![decider::Question {
+        instruction: "What does the user want now? Distinguish discussion from implementation. Do not choose execution for planning, advice, a note or a standing duty. Abstain on mixed or unclear requests.".to_string(),
+        options: ["Complete a concrete task now, within the existing permissions", "Discuss, compare or plan only; no changes", "Save an idea or note without starting work", "Draft a recurring duty to be confirmed later"].map(str::to_owned).into(),
+    }];
+    let candidates = projects(view, suggestion);
+    let mut names = HashSet::new();
+    if suggestion.get("projectId").is_none()
+        && (1..=MAX_OPTIONS).contains(&candidates.len())
+        && candidates
+            .iter()
+            .all(|(_, label)| names.insert(label.to_lowercase()))
+    {
+        questions.push(decider::Question {
+            instruction: PROJECT.to_owned(),
+            options: candidates.iter().map(|(_, label)| label.clone()).collect(),
+        });
+    }
+    let state = json!({"phase":req["phase"],"text":text});
+    let Ok(Ok(answer)) = tokio::time::timeout(
+        std::time::Duration::from_secs(4),
+        decider::ask(who, revision, state, &questions),
+    )
+    .await
+    else {
+        return Ok(());
+    };
+    let modes = ["delegate", "explore", "idea", "duty"];
+    let Some(intent) = answer[0].and_then(|index| modes.get(index)) else {
+        return Ok(());
+    };
+    if let Some(index) = answer.get(1).copied().flatten() {
+        suggestion["projectId"] = candidates[index].0.into();
+        suggestion["alternatives"] = json!([]);
+        suggestion["reason"] = "none".into();
+    }
+    suggestion["intent"] = (*intent).into();
+    suggestion["decider"] = true.into();
+    Ok(())
+}
+
 pub(super) async fn refine(
     who: &Account,
     revision: i64,

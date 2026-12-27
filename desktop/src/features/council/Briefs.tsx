@@ -11,6 +11,7 @@ import { DutyList } from "./Duties";
 import { PracticeBriefs, ProjectInvite } from "./GettingStarted";
 import { HistoryPager } from "./HistoryPager";
 import { attention, delivered, entryTone, invitation, owner, questionFor, questionKey, questionTone } from "./navigation";
+import { briefEntries } from "./orbitState";
 import { Row, SourceLink } from "./Shared";
 import { useBriefReading } from "./useBriefReading";
 import { WorkControl } from "./WorkControl";
@@ -141,6 +142,27 @@ function previousWork(entries: CouncilEntry[]) {
   return new Set(entries.filter(e => e.kind === "work" && e.runId && e.sourceId).map(e => e.sourceId));
 }
 
+function activityIssues(desk: Desk, questionCount: number) {
+  const { entries, sessions } = desk.board.snapshot;
+  const previous = previousWork(entries);
+  const exception = sessions.filter(item => item.status === "waiting").length !== questionCount
+    || sessions.some(item => item.status === "failed" || item.status === "unknown")
+    || entries.some(item => item.kind === "work" && !item.folded && !previous.has(item.id) && (["failed", "unknown", "rework"].includes(item.status)
+      || item.control?.stop === "unknown" || item.control?.pending?.state === "blocked" || item.control?.pending?.state === "unknown"));
+  return { exception, approvals: sessions.filter(item => item.status === "approval") };
+}
+
+export function ActivityAlerts({ desk, issues = activityIssues(desk, questionsFor(desk).length) }: { desk: Desk; issues?: ReturnType<typeof activityIssues> }) {
+  const { t } = useTranslation("council");
+  const { approvals, exception } = issues;
+  return (
+    <>
+      {!!approvals.length && <button type="button" onClick={() => desk.go({ kind: "activity" })}>{t("approvalCount", { n: approvals.length })}</button>}
+      {exception && <button type="button" className="cc-warn" onClick={() => desk.go({ kind: "activity" })}>{t("exceptions")}</button>}
+    </>
+  );
+}
+
 interface ListProps {
   desk: Desk;
   navigate: (tab: Tab) => void;
@@ -157,13 +179,13 @@ export function Today({ desk, navigate, reading }: ListProps) {
   const allQuestions = questionsFor(desk);
   const questions = allQuestions.filter(item => !item.reminder);
   const deferred = allQuestions.length - questions.length;
-  const { deliveries, excerpts } = councilOutcomes(entries);
-  const running = new Set(sessions.filter(item => item.status === "running" && item.id).map(item => item.id)).size;
-  const previous = previousWork(entries);
-  const exception = sessions.filter(item => item.status === "waiting").length !== allQuestions.length
-    || sessions.some(item => item.status === "failed" || item.status === "unknown")
-    || entries.some(item => item.kind === "work" && !item.folded && !previous.has(item.id) && ["failed", "unknown", "rework"].includes(item.status));
-  const approvals = sessions.filter(item => item.status === "approval");
+  const readable = briefEntries(board);
+  const outcomes = councilOutcomes(entries);
+  const deliveries = outcomes.deliveries.filter(entry => readable.includes(entry));
+  const excerpts = outcomes.excerpts.filter(entry => readable.includes(entry));
+  const running = sessions.some(item => item.status === "running");
+  const issues = activityIssues(desk, allQuestions.length);
+  const { approvals, exception } = issues;
   const cards = questions.map(item => ({ item, tone: questionTone(board, item) }));
   const queued = cards.filter(card => card.tone === "queued");
   const manual = cards.filter(card => card.tone !== "queued");
@@ -192,20 +214,13 @@ export function Today({ desk, navigate, reading }: ListProps) {
           {!!decisions.length && <button type="button" onClick={() => go({ kind: "review", questions: decisions })}>{t("decisionCount", { n: decisions.length })}</button>}
           {!!invites.length && <button type="button" onClick={() => go({ kind: "review", questions: invites })}>{t("inviteCount", { n: invites.length })}</button>}
           {!!deliveries.length && <button type="button" className="cc-result-count" onClick={() => navigate("results")}>{t("outputCount", { n: deliveries.length })}</button>}
-          {!!approvals.length && <button type="button" onClick={() => go({ kind: "activity" })}>{t("approvalCount", { n: approvals.length })}</button>}
-          {exception && <button type="button" className="cc-warn" onClick={() => go({ kind: "activity" })}>{t("exceptions")}</button>}
+          <ActivityAlerts desk={desk} issues={issues} />
           {!!gaps.length && <button type="button" className="cc-warn" onClick={() => go({ kind: "duties" })}>{t("gapCount", { n: gaps.length })}</button>}
           {!!deferred && <button type="button" onClick={() => navigate("all")}>{t("deferred", { n: deferred })}</button>}
           {quiet && <span>{t("quietHint")}</span>}
           {offline && <span>{t("draftOnly")}</span>}
         </div>
-        <button className="cc-end cc-activity" data-tip="activity" type="button" onClick={() => go({ kind: "activity" })}>
-          <Activity size={15} />
-          <span>{t("activity")}</span>
-          <span>{incomplete ? t("activityUnknown") : running}</span>
-          <ChevronRight size={14} />
-        </button>
-        <div className="cc-head cc-row cc-wall-tools">
+        <div className="cc-head cc-row cc-end cc-wall-tools">
           <button type="button" onClick={() => navigate("all")}>{t("all")}</button>
           {markAll}
           {(manual.length > 0 || deliveries.length > 0) && <LayoutSwitch {...layout} />}
@@ -253,7 +268,7 @@ export function Today({ desk, navigate, reading }: ListProps) {
         </div>
         <div className="cc-notes">
           {excerpts.filter(entry => !entry.seen).slice(0, 2).map(entry => <Row key={entry.id} title={entry.title} note={t("reviewResult")} onClick={() => go({ kind: "entry", entry })} />)}
-          {entries.filter(e => e.pinned && !e.folded && !delivered(e) && !excerpts.includes(e)).map(entry => <Row key={entry.id} title={entry.title} note={t(`state.${entry.status}`)} onClick={() => go({ kind: "entry", entry })} />)}
+          {readable.filter(e => e.pinned && !e.folded && !delivered(e) && !excerpts.includes(e)).map(entry => <Row key={entry.id} title={entry.title} note={t(`state.${entry.status}`)} onClick={() => go({ kind: "entry", entry })} />)}
         </div>
         <div className="cc-automatic">
           {!!queued.length && (
@@ -280,9 +295,9 @@ export function All({ desk, navigate, reading }: ListProps) {
   const [filter, setFilter] = useState("");
   const { entries, sessions, projects } = board.snapshot;
   const { listRef, markAll } = useBriefReading(board, reading, JSON.stringify([query, project, filter]));
-  const outputs = new Set(councilOutcomes(entries).deliveries);
+  const outputs = new Set(councilOutcomes(briefEntries(board)).deliveries);
   const cards = [
-    ...sessions.map((session) => {
+    ...sessions.filter(session => session.status !== "running").map((session) => {
       const item = questionFor(board, session);
       const title = item?.question.title ?? session.title;
       const tone = item ? questionTone(board, item) : session.status;
@@ -299,7 +314,7 @@ export function All({ desk, navigate, reading }: ListProps) {
         open: () => item ? go({ kind: "review", questions: [item] }) : go({ kind: "session", id: session.id }),
       };
     }),
-    ...entries.filter(entry => !entry.folded).map(entry => ({
+    ...briefEntries(board).filter(entry => !entry.folded).map(entry => ({
       id: `entry:${entry.id}`,
       briefKey: undefined,
       projectId: entry.projectId,

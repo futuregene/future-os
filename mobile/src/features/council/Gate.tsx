@@ -173,7 +173,7 @@ function DevicePolicy({ desktopId, scopeId, gate, reader }: { desktopId: string;
       description={w("仅在这部手机连接这台电脑时生效。", "Only on this phone with this computer selected.")}
       onChange={value => void changeStartup(value)} />
     {error && <Text accessibilityRole="alert" style={s.warn}>{w("无法读写手机上的启动设置，请稍后再试。", "Couldn’t access startup settings on this phone. Try again later.")}</Text>}
-    {c.data?.autoOrganize && c.data.organizeLocalOnly && <Text style={s.hint}>{w("自动整理仅在电脑本地进行，不调用模型。可在高级设置中关闭。", "Automatic filing runs locally without models. Turn it off in Advanced settings.")}</Text>}
+    {c.data?.autoOrganize && c.data.organizeLocalOnly && !c.data.autoIntent && <Text style={s.hint}>{w("自动整理仅在电脑本地进行，不调用模型。可在高级设置中关闭。", "Automatic filing runs locally without models. Turn it off in Advanced settings.")}</Text>}
     {c.data && <Policy c={{ ...c, data: c.data, host: gate.target, blocked: key => gate.checking || c.blocked(key) }}>
       {c.data.autoOrganize !== undefined && <Filing c={c} host={gate.target} checking={gate.checking} enabled={c.data.autoOrganize} />}
       {c.data.decider && <DeciderSwitch c={c} host={gate.target} checking={gate.checking} setting={c.data.decider} />}
@@ -191,6 +191,7 @@ function Filing({ c, host, checking, enabled }: {
   const w = useWords(); const s = useStyles();
   const { alert, dialog } = useAppDialog();
   const localOnly = c.data?.organizeLocalOnly;
+  const simple = c.data?.autoIntent === true;
   const disabled = checking || c.blocked("setAutoOrganize");
   const consent = useRef(0);
   useLayoutEffect(() => () => { consent.current++; }, [disabled, c.data, host]);
@@ -212,7 +213,7 @@ function Filing({ c, host, checking, enabled }: {
     };
     // Explicitly enabling (even when already locally enabled) authorizes
     // configured models. Never derive that authorization from Decider.
-    if (!next || (localOnly === undefined && !c.data?.decider?.enabled)) { apply(); return; }
+    if (!next || (!simple && localOnly === undefined && !c.data?.decider?.enabled)) { apply(); return; }
     alert(w("允许自动整理使用模型？", "Allow models for automatic filing?"), [host, effect, models, deciderHistory(w)].join("\n"), [
       { text: w("取消", "Cancel"), style: "cancel" }, { text: w("允许", "Allow"), onPress: apply },
     ]);
@@ -220,10 +221,11 @@ function Filing({ c, host, checking, enabled }: {
   return <View style={s.group}>
     {dialog}
     <SettingsSwitch label={w("自动整理会话", "Organize conversations automatically")} value={enabled} disabled={disabled}
-      onChange={value => { if (value !== enabled) change(value); }} description={effect} />
+      onChange={value => { if (value !== enabled) change(value); }} description={simple && localOnly !== undefined
+        ? w("电脑定期将会话归入项目，也可以新建项目。", "This computer periodically files conversations and may create projects.") : effect} />
     {enabled && localOnly === false && <Action label={w("改用本地整理，不调用模型", "Use local matching without models")} disabled={disabled} onPress={() => void c.send({ op: "resumeLocalFiling" }, "setAutoOrganize")} />}
     {enabled && localOnly ? <>
-      <Text style={s.hint}>{w("仅按本地文字线索整理，不调用模型，即使已开启 Decider。", "Uses local text matching only, even with Decider on. No model calls.")}</Text>
+      <Text style={s.hint}>{simple ? w("仅在电脑上整理，不调用模型。", "Local matching only. No model calls.") : w("仅按本地文字线索整理，不调用模型，即使已开启 Decider。", "Uses local text matching only, even with Decider on. No model calls.")}</Text>
       <Action label={w("允许自动整理使用模型", "Allow models for automatic filing")} disabled={disabled} onPress={() => change(true)} />
     </> : <Text style={s.hint}>{!enabled && localOnly !== undefined ? w("重新开启时只用本地文字，不调用模型。", "Reopening uses local matching, not a model.") : models}</Text>}
     {enabled && !localOnly && c.data?.decider?.enabled && <Text style={s.hint}>{w("自动整理时，Decider 可将会话和项目信息片段发给 Future 平台，消耗账号额度。", "During automatic filing, Decider may send request excerpts and project details to the Future platform and use account credits.")}</Text>}

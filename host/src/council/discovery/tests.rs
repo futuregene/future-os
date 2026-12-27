@@ -95,6 +95,266 @@ fn every_conversation_can_be_reviewed_beyond_first_page_and_stale_publish_is_ato
 }
 
 #[test]
+fn initial_review_counts_distinct_sessions_before_paging_and_does_not_strand_the_tail() {
+    let mut db = setup();
+    db.execute(
+        "INSERT INTO council_projects VALUES('p',1,'Existing','','','','decisions',0)",
+        [],
+    )
+    .unwrap();
+    let generation = begin(&mut db, "start", "").unwrap().unwrap();
+    let group = |name: &str, n| cluster::Group {
+        name: name.into(),
+        ids: (0..n).map(|i| format!("{name}-{i}")).collect(),
+    };
+    let max = super::super::create::MAX_MEMBERS;
+    let mut tiny = group("Tiny", 2);
+    tiny.ids.push(tiny.ids[0].clone());
+    let plan = planner::Plan {
+        groups: vec![
+            tiny,
+            group("Existing", 1),
+            group("Zulu", 3),
+            group("Atlas", 3),
+            group("Meadow", max + 1),
+        ],
+        ..planner::Plan::default()
+    };
+    let versions = plan
+        .groups
+        .iter()
+        .flat_map(|g| &g.ids)
+        .map(|id| (id.clone(), "v".into()))
+        .collect();
+    publish(&mut db, &generation, Counts::default(), plan, versions).unwrap();
+    let (job, mut groups) = page(&db, 0).unwrap();
+    groups.extend(page(&db, PAGE).unwrap().1);
+    let sizes = groups
+        .iter()
+        .map(|g| (g.name.as_str(), g.members.len()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        sizes,
+        [
+            ("Meadow", max - 2),
+            ("Meadow", 3),
+            ("Atlas", 3),
+            ("Zulu", 3),
+            ("Existing", 1)
+        ]
+    );
+    assert_eq!(job.summary()["minNewSessions"], 3);
+    assert_eq!(job.summary()["count"], 5);
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM council_discovery_deferred", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
+}
+
+#[test]
+fn explicit_singleton_review_clears_the_startup_deferral_fence() {
+    let mut db = setup();
+    db.execute(
+        "UPDATE council_discovery SET generation='start',state='ready'",
+        [],
+    )
+    .unwrap();
+    organize::defer(&db, "solo", "v").unwrap();
+    let generation = begin(&mut db, "restart", "start").unwrap().unwrap();
+    assert_eq!(minimum(&db, &generation).unwrap(), 3);
+    let tiny = planner::Plan {
+        groups: vec![cluster::Group {
+            name: "Solo".into(),
+            ids: vec!["solo".into()],
+        }],
+        ..planner::Plan::default()
+    };
+    publish(
+        &mut db,
+        &generation,
+        Counts::default(),
+        tiny,
+        HashMap::from([("solo".into(), "v".into())]),
+    )
+    .unwrap();
+    let count = |db: &Connection, sql: &str| db.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+    assert_eq!(
+        count(&db, "SELECT count(*) FROM council_discovery_deferred"),
+        1
+    );
+    // A targeted explicit review lowers the threshold for this generation.
+    db.execute(
+        "INSERT INTO council_projects VALUES('p',1,'Existing','','','','decisions',0)",
+        [],
+    )
+    .unwrap();
+    let next = begin_for(&mut db, "restart", &generation, Some(("p".into(), 1)))
+        .unwrap()
+        .unwrap();
+    let plan = planner::Plan {
+        groups: vec![cluster::Group {
+            name: "Existing".into(),
+            ids: vec!["solo".into()],
+        }],
+        ..planner::Plan::default()
+    };
+    publish(
+        &mut db,
+        &next,
+        Counts::default(),
+        plan,
+        HashMap::from([("solo".into(), "v".into())]),
+    )
+    .unwrap();
+    assert_eq!(
+        count(
+            &db,
+            "SELECT count(*) FROM council_suggestions WHERE name='Existing'"
+        ),
+        1
+    );
+    assert_eq!(
+        count(&db, "SELECT count(*) FROM council_discovery_deferred"),
+        0
+    );
+    let review: i64 = db
+        .query_row(
+            "SELECT count(*) FROM council_organizer_seen WHERE version LIKE 'review:%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(review, 0);
+}
+
+#[test]
+fn initial_retry_legacy_refresh_and_targeted_review_keep_distinct_policies() {
+    let mut db = setup();
+    let first = begin(&mut db, "start", "").unwrap().unwrap();
+    assert_eq!(minimum(&db, &first).unwrap(), 3);
+    checkpoint(&db, &first, &Counts::default(), "error").unwrap();
+    let retry = begin(&mut db, "restart", &first).unwrap().unwrap();
+    assert_eq!(minimum(&db, &retry).unwrap(), 3);
+    assert_eq!(minimum(&db, &first).unwrap_err(), "COUNCIL_STALE");
+    db.execute_batch("UPDATE council_discovery SET state='ready',counters='{}';INSERT INTO council_suggestions VALUES(0,'Past','[]');INSERT INTO council_projects VALUES('p',1,'Existing','','','','decisions',0)").unwrap();
+    assert_eq!(minimum(&db, &retry).unwrap(), 1);
+    assert!(summary(&db).unwrap().get("minNewSessions").is_none());
+    let refresh = begin(&mut db, "restart", &retry).unwrap().unwrap();
+    assert_eq!(minimum(&db, &refresh).unwrap(), 3);
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM council_suggestions", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    checkpoint(&db, &refresh, &Counts::default(), "ready").unwrap();
+    let targeted = begin_for(&mut db, "restart", &refresh, Some(("p".into(), 1)))
+        .unwrap()
+        .unwrap();
+    assert_eq!(minimum(&db, &targeted).unwrap(), 1);
+}
+
+#[test]
+fn idle_user_sessions_only_and_no_title_or_internal_fragment_as_a_new_product() {
+    let mut inventory = Inventory::default();
+    inventory.add(
+        "busy",
+        history::Read {
+            title: "busy".into(),
+            cwd: "/work/Atlas".into(),
+            turns: vec!["Project Atlas".into()],
+            messages: 1,
+            partial: false,
+            stamp: None,
+            version: "v".into(),
+        },
+    );
+    assert!(inventory.docs.is_empty() && inventory.versions.is_empty());
+    let docs = [
+        "重新排版大屏管理界面",
+        "请优化大屏管理界面",
+        "检查大屏管理界面",
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, user)| cluster::Document {
+        id: i.to_string(),
+        title: "Shared title".into(),
+        user: user.into(),
+        cwd: "/tmp".into(),
+    })
+    .collect();
+    let plan = local_plan(docs, &HashSet::new());
+    assert!(plan.groups.iter().any(|g| g.name == "大屏管理界面"));
+    assert!(plan
+        .groups
+        .iter()
+        .all(|g| g.name != "管理界面" && g.name != "Shared title"));
+}
+
+#[test]
+fn lone_evidence_can_seed_a_named_product_or_append_but_not_invent_a_product_from_a_task() {
+    let docs = [
+        "项目名称：星河",
+        "Project Atlas",
+        "coral reef",
+        "quick correction",
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, user)| cluster::Document {
+        id: i.to_string(),
+        cwd: String::new(),
+        title: String::new(),
+        user: user.into(),
+    })
+    .collect();
+    let plan = local_plan(docs, &HashSet::from(["coralreef".into()]));
+    let labels = plan
+        .groups
+        .iter()
+        .map(|g| g.name.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(labels, ["星河", "Atlas", "coral reef"]);
+}
+
+#[test]
+fn review_declines_sentence_fragments_even_if_the_request_repeats() {
+    let mut docs = Vec::new();
+    for (n, text) in [
+        "加个大家都会",
+        "面板最",
+        "各可能常见",
+        "这几个都能",
+        "项目名称：星河。请优化移动端",
+        "社区读书会的活动",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for i in 0..3 {
+            docs.push(cluster::Document {
+                id: format!("{n}-{i}"),
+                cwd: String::new(),
+                title: String::new(),
+                user: text.into(),
+            });
+        }
+    }
+    let plan = local_plan(docs, &HashSet::new());
+    let mut labels = plan
+        .groups
+        .iter()
+        .map(|g| g.name.as_str())
+        .collect::<Vec<_>>();
+    labels.sort();
+    assert_eq!(labels, ["星河", "社区读书会"]);
+    assert_eq!(plan.streams["4-1"], ["移动端"]);
+}
+
+#[test]
 fn reuse_an_existing_product_spelling_only_when_unambiguous() {
     let mut groups = [cluster::Group {
         name: "future-os".into(),

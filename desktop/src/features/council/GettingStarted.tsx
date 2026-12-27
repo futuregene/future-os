@@ -1,11 +1,10 @@
-import type { CouncilDiscovery, CouncilQuestion } from "@future-os/remote-protocol";
+import type { CouncilQuestion } from "@future-os/remote-protocol";
 import type { Desk } from "./navigation";
-import { councilCreateProject, councilExamples, councilProjectIdeas } from "@future-os/remote-protocol";
+import { councilExamples, councilProjectIdeas } from "@future-os/remote-protocol";
 import { ArrowRight, Calculator, CalendarDays, Check, ChevronDown, FolderPlus, Headphones } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Estimate } from "./Estimate";
-import { Confirm } from "./Shared";
 import "./getting-started.css";
 
 const icons = [Calculator, CalendarDays, Headphones];
@@ -78,87 +77,5 @@ export function ProjectInvite({ desk, open }: { desk: Desk; open: () => void }) 
       </span>
       <ArrowRight size={16} />
     </button>
-  );
-}
-
-type Idea = CouncilDiscovery["groups"][number];
-
-function ProjectIdea({ desk, idea }: { desk: Desk; idea: Idea }) {
-  const { name, sessions, workstreams, projectId, projectRevision, generation } = idea;
-  const { t } = useTranslation("council");
-  const [title, setTitle] = useState(name);
-  const [omit, setOmit] = useState<string[]>([]);
-  const chosen = sessions.filter(s => s.submitStamp && !omit.includes(s.id));
-  const { board } = desk;
-  const adding = projectId !== undefined;
-  const project = board.snapshot.projects.find(p => p.id === projectId);
-  const stale = adding && (!project || project.paused || project.revision !== projectRevision);
-  const change = councilCreateProject(project?.name ?? title, chosen);
-  if (projectId !== undefined)
-    change.projectId = projectId;
-  if (projectRevision !== undefined)
-    change.projectRevision = projectRevision;
-  if (generation !== undefined)
-    change.generation = generation;
-  const duplicate = !adding && board.snapshot.projects.some(p => p.name.trim().toLowerCase() === change.name.toLowerCase());
-  return (
-    <article className="cc-panel cc-pad cc-idea">
-      {adding
-        ? <h3>{change.name}</h3>
-        : (
-            <label>
-              {t("start.name")}
-              <input maxLength={120} value={title} onChange={e => setTitle(e.target.value)} />
-            </label>
-          )}
-      {stale && <small className="cc-warn">{t("scan.changed")}</small>}
-      {!!workstreams?.length && <small>{t("scan.streams", { names: workstreams.join(" · ") })}</small>}
-      {duplicate && <small className="cc-warn">{t("start.taken")}</small>}
-      <div>
-        {sessions.map(s => (
-          <label key={s.id}>
-            <input type="checkbox" disabled={!s.submitStamp} checked={!!s.submitStamp && !omit.includes(s.id)} onChange={e => setOmit(e.target.checked ? omit.filter(id => id !== s.id) : [...omit, s.id])} />
-            <span className="cc-grow">{s.title}</span>
-            {!s.submitStamp && <small>{t("scan.readOnly", { status: t(`state.${s.status}`) })}</small>}
-          </label>
-        ))}
-      </div>
-      <Confirm
-        key={JSON.stringify([change, stale])}
-        label={adding ? t("scan.add", { name: change.name, n: chosen.length }) : t("start.create", { n: chosen.length })}
-        detail={[board.host, change.name, ...chosen.map(s => s.title)].join(" · ")}
-        disabled={stale || duplicate || !change.name || !chosen.length || !board.canSend || board.locked(change)}
-        onConfirm={() => void board.mutate(change)}
-      />
-    </article>
-  );
-}
-
-export function ProjectIdeas({ desk }: { desk: Desk }) {
-  const { t } = useTranslation("council");
-  const { discovery } = desk;
-  if (discovery && (discovery.failed || discovery.data.state !== "ready"))
-    return null;
-  const ideas: Idea[] = discovery ? discovery.data.groups : councilProjectIdeas(desk.board.snapshot);
-  if (!ideas.length)
-    return null;
-  return (
-    <section className="cc-ideas" hidden={discovery?.loading}>
-      {!discovery && (
-        <>
-          <h2>
-            <FolderPlus size={18} />
-            {t("start.ideas")}
-          </h2>
-          <p>{t("start.explain")}</p>
-        </>
-      )}
-      <div className="cc-projects">
-        {ideas.map((idea) => {
-          const key = [desk.board.binding, discovery?.data.generation, idea.generation, idea.projectId, idea.projectRevision, idea.name, idea.workstreams, idea.sessions.map(s => [s.id, s.submitStamp])];
-          return <ProjectIdea key={JSON.stringify(key)} desk={desk} idea={idea} />;
-        })}
-      </div>
-    </section>
   );
 }

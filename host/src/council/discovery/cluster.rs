@@ -34,6 +34,7 @@ struct Term {
     named: bool,
     phrase: bool,
     fragment: bool,
+    prefix: bool,
 }
 
 impl Term {
@@ -79,6 +80,7 @@ impl Subjects {
                 phrase: label.contains(' ')
                     || (han(label.chars().next().unwrap_or_default()) && label.len() >= 12),
                 fragment,
+                prefix: false,
             });
         term.fragment &= fragment;
         term.named |= named;
@@ -138,7 +140,11 @@ impl Subjects {
         for width in [12, 9, 6] {
             for end in (width..=text.len()).step_by(3) {
                 if width != text.len() {
-                    self.add(&text[end - width..end], source, false, true);
+                    let part = &text[end - width..end];
+                    self.add(part, source, false, true);
+                    if end == width && matches!(source, Source::User) && review_label(text) {
+                        self.0.get_mut(part).unwrap().prefix = true;
+                    }
                 }
             }
         }
@@ -673,6 +679,7 @@ impl Cluster<'_> {
             .filter(|(t, count)| {
                 *count > 1
                     || self.ids.len() == 1
+                        && !t.fragment
                         && (t.body() || !self.anchor.terms.iter().any(Term::body))
             })
             .max_by_key(|(t, count)| {
@@ -699,6 +706,78 @@ impl Cluster<'_> {
             ids: self.ids,
         }
     }
+}
+
+// A frequent string need not be a subject. In particular, requests often
+// share a determiner, classifier, modal verb or unfinished comparison. Don't
+// offer those as project names or directions, even in a repeated template.
+pub(super) fn review_label(label: &str) -> bool {
+    let label = label.trim();
+    if label.is_empty() || label == "未命名项目" || unsafe_line(label) {
+        return false;
+    }
+    if !label.chars().all(han) {
+        return true;
+    }
+    label.len() >= 6
+        && !label.starts_with([
+            '这', '那', '各', '每', '哪', '某', '该', '很', '也', '都', '还', '请',
+        ])
+        && !label.ends_with([
+            '最', '更', '很', '太', '都', '也', '还', '个', '些', '种', '次', '着', '过', '得',
+            '但', '如', '就', '不',
+        ])
+        && !label.trim_start_matches('个').contains(['个', '些'])
+        && ![
+            "可能",
+            "应该",
+            "是否",
+            "如果",
+            "怎么",
+            "需要",
+            "可以",
+            "一下",
+            "然后",
+            "这样",
+            "最常",
+            "最好",
+            "能不能",
+            "能否",
+            "那样",
+            "目前",
+            "现在",
+        ]
+        .iter()
+        .any(|part| label.contains(part))
+}
+
+// Build representatives from the entire inventory first. Prefer an explicit
+// product or a supported workspace over a generic task that happened to be
+// recent. Interior n-grams can neither name nor unite projects. A common
+// prefix still lets 海上风电场选址 and 海上风电成本 share 海上风电.
+pub(super) fn overview(mut docs: Vec<Features>, known: &HashSet<String>) -> Vec<Group> {
+    for doc in &mut docs {
+        doc.terms
+            .retain(|t| t.body() && (!t.fragment || t.prefix) && review_label(&t.label));
+        doc.has_name = doc.terms.iter().any(|t| t.named);
+    }
+    docs.sort_by_key(|d| std::cmp::Reverse((d.has_name, d.terms.iter().any(|t| t.workspace))));
+    // A lone task can still identify a real product for the rest of the
+    // history, but only with a whole named or title-backed user subject.
+    // Capitalization is not a reliable substitute, especially across scripts.
+    let supported: HashSet<_> = docs
+        .iter()
+        .filter(|doc| doc.has_name || doc.terms.iter().any(|t| t.title && !t.fragment))
+        .map(|doc| doc.id.clone())
+        .collect();
+    let mut groups = group(docs);
+    groups.retain(|g| {
+        review_label(&g.name)
+            && (g.ids.len() > 1
+                || supported.contains(&g.ids[0])
+                || known.contains(&product_key(&g.name)))
+    });
+    groups
 }
 
 pub(super) fn group(docs: Vec<Features>) -> Vec<Group> {

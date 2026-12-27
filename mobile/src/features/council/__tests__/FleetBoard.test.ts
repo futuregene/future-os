@@ -15,7 +15,7 @@ import type { Feed } from "../fleet";
 import type { Tab } from "../routes";
 
 const open = jest.fn(), browse = jest.fn(), review = jest.fn();
-const board = (feeds: Feed[], tab: Tab = "today", covered = false) => createElement(FleetBoard, { feeds, tab, covered, open, browse, review, unavailable: false, openActivity: jest.fn() });
+const board = (feeds: Feed[], tab: Tab = "today", covered = false) => createElement(FleetBoard, { feeds, tab, covered, open, browse, review, unavailable: false });
 const update = async (...args: Parameters<typeof board>) => { await act(async () => tree.update(board(...args))); };
 function feed(name: string, pairId = "pair"): Feed {
   const data = councilScene(false);
@@ -73,6 +73,36 @@ test("deadline order crosses hosts but exact tickets, auto-replies, invitations,
   expect(review.mock.calls.at(-1)![0]).toHaveLength(4);
 });
 
+test("fleet project sorting is global but computes activity and sizes on the original device", async () => {
+  const desk = feed("Desk"), lab = feed("Lab"), phone = feed("Phone");
+  desk.data.projects[0]!.name = "Orchid"; lab.data.projects[0]!.name = "Aster";
+  desk.data.projects[0]!.sessionIds.push("extra");
+  phone.data.sessions[0]!.updatedAtMs += 90_000;
+  await mount(board([desk, lab, phone], "projects"));
+  expect(titles()).toEqual(["Phone · Trail journal", "Lab · Aster", "Desk · Orchid"]);
+  await press("Name"); expect(titles()).toEqual(["Lab · Aster", "Desk · Orchid", "Phone · Trail journal"]);
+  await press("Most chats"); expect(titles()[0]).toBe("Desk · Orchid");
+  await press("Lab · Aster"); expect(open).toHaveBeenCalledWith(lab, { page: "project", projectId: "atlas" });
+  await press("Recent"); expect(titles()[0]).toBe("Phone · Trail journal");
+});
+
+test("large project lists sort the entire set before paging, independently of unassigned conversations", async () => {
+  const desk = feed("Desk");
+  const project = desk.data.projects[0]!;
+  for (let i = 0; i < 11; i++) {
+    desk.data.projects.push({ ...project, name: `Archive ${i}`, id: `${i}`, sessionIds: [] });
+    desk.data.sessions.push({ ...desk.data.sessions[1]!, title: `Loose ${i}`, id: `${i}` });
+  }
+  await mount(board([desk], "projects"));
+  expect(titles()).toHaveLength(10); expect(titles()[0]).toBe("Desk · Trail journal");
+  await press("Name"); expect(titles()).not.toContain("Desk · Trail journal");
+  await press("Show more · Projects"); expect(titles()).toHaveLength(12);
+  expect(titles().at(-1)).toBe("Desk · Trail journal");
+  await press("Unassigned conversations · 11"); expect(titles()).toHaveLength(16);
+  await press("Show more · Unassigned conversations"); expect(titles()).toHaveLength(23);
+  await press("Desk · Loose 10"); expect(open).toHaveBeenCalledWith(desk, { page: "session", sessionId: "10" });
+});
+
 test("identical project names and ids remain separate; counts and navigation come only from the original machine", async () => {
   const a = feed("Desk"), b = feed("Laptop");
   const project = b.data.projects[0]!;
@@ -81,15 +111,18 @@ test("identical project names and ids remain separate; counts and navigation com
   b.data.duties[0]!.state = "ended"; b.data.moreHistory = true;
   b.data.sessions.push({ ...b.data.sessions[0]!, id: "unfiled", title: "Unfiled", status: "idle" });
   await mount(board([a, b], "projects"));
+  expect(titles()).toEqual(["Desk · Trail journal", "Laptop · Trail journal"]);
+  expect(messages()).toContain("Loaded records only"); expect(messages()).not.toContain("Description");
+  expect(messages()).not.toContain("Results 1 · Duties 1"); expect(messages()).not.toContain("Results 9"); expect(messages()).not.toContain("Duties 0");
+  expect(tree.root.findAllByType(Card).map(c => c.props.value)).toEqual(["2 chats", "Paused · 2 chats"]);
+  await press("Unassigned conversations · 1");
   expect(titles()).toEqual(["Desk · Trail journal", "Laptop · Trail journal", "Laptop · Unfiled"]);
-  expect(messages()).toContain("Loaded records only"); expect(messages()).toContain("Description");
-  expect(messages()).toContain("Results 1 · Duties 1"); expect(messages()).toContain("Results 9"); expect(messages()).not.toContain("Duties 0");
   await press("Laptop · Trail journal"); expect(open).toHaveBeenLastCalledWith(b, { page: "project", projectId: "atlas" });
   await press("Desk · Trail journal"); expect(open).toHaveBeenLastCalledWith(a, { page: "project", projectId: "atlas" });
   await press("Laptop · Unfiled"); expect(open).toHaveBeenLastCalledWith(b, { page: "session", sessionId: "unfiled" });
   await press("Open · Laptop"); expect(browse).toHaveBeenCalledWith(b);
   project.description = ""; setLanguage("zh-CN"); await update([b], "projects");
-  expect(messages()).toContain("已暂停"); expect(messages()).toContain(project.brief);
+  expect(messages()).toContain("已暂停"); expect(messages()).not.toContain(project.brief);
   expect(messages()).not.toContain("Desk"); await press("打开 · Laptop");
 });
 
@@ -109,6 +142,10 @@ test("activity attributes overlapping runs, superseded work, receipts, duties an
   desk.data.duties[0]!.state = "paused";
   lab.data.duties[0]!.lastCheckMs = 100;
   await mount(board([desk, lab], "activity"));
+  expect(tree.root.findByProps({ testID: "council-running-count" }).props.accessibilityValue.text).toBe("2");
+  expect(titles()).toHaveLength(0);
+  await press("Lab · Print proof"); expect(open).toHaveBeenLastCalledWith(lab, { page: "session", sessionId: "press" });
+  await press("Details and receipts");
   expect(titles()).toEqual(expect.arrayContaining(["Desk · Cover design", "Lab · Failed job", "Lab · Cover design", "Desk · Retouch", "Lab · Separate", "Desk · Receipt"]));
   expect(titles().filter(title => title === "Lab · Print proof")).toHaveLength(2); // Live and receipt, not hidden by Desk's work
   expect(titles()).not.toContain("Desk · Print proof"); expect(messages()).not.toContain("Superseded"); expect(messages()).not.toContain("Retouch v2");
@@ -127,14 +164,18 @@ test("no feeds is left to the parent; empty and partial snapshots never claim a 
   Object.assign(a.data, { agentAvailable: false, projects: [], sessions: [], entries: [], duties: [] });
   await update([a]); expect(messages()).not.toContain("Nothing needs your decision");
   expect(messages()).toContain("Loaded records only"); expect(action("Review →")).toBeUndefined();
-  await update([a], "activity"); expect(messages()).not.toContain("No active work in the loaded records");
+  await update([a], "activity"); expect(messages()).toContain("Running status unavailable");
+  await press("Details and receipts"); expect(messages()).not.toContain("No active work in the loaded records");
   await update([a], "projects"); expect(messages()).toContain("No projects in the loaded records");
   await update([a], "results"); expect(messages()).toContain("No deliveries in the loaded records");
   a.data.agentAvailable = true; await update([a]); expect(messages()).toContain("Nothing needs your decision");
-  await update([a], "activity"); expect(messages()).toContain("No active work in the loaded records");
+  await update([a], "activity"); expect(messages()).toContain("Nothing is running right now");
+  await press("Details and receipts"); expect(messages()).toContain("No active work in the loaded records");
   a.data.sessions.push({ id: "held", status: "waiting", title: "Waiting for a reply", cwd: "Studio", updatedAtMs: 20 });
   await update([a]); expect(messages()).not.toContain("Nothing needs your decision");
   await press("Desk · Waiting for a reply"); expect(open).toHaveBeenLastCalledWith(a, { page: "session", sessionId: "held" });
+  a.data.sessions[0]!.status = "unknown";
+  await update([a]); expect(messages()).toContain("Unconfirmed"); expect(messages()).not.toContain("Nothing needs your decision");
   a.data.partial = true; await update([a]); expect(messages()).toContain("Loaded records only");
 });
 
@@ -240,9 +281,13 @@ test.each(["light", "dark"])("the %s fleet uses transparent cards on the app sur
   expect(marker("approval").findByType(Text).props.children).toBe("Needs permission");
   for (const tab of ["projects", "activity"] as const) {
     await update([studio], tab);
+    if (tab === "activity") await press("Details and receipts");
     const rows = tree.root.findAllByType(Card);
     expect(rows.length).toBeGreaterThan(0);
-    for (const row of rows) expect(row.props.surface).toMatchObject({ backgroundColor: "transparent", borderColor: colors.line });
+    for (const row of rows) {
+      expect(row.props.surface).toMatchObject({ backgroundColor: "transparent", borderColor: colors.line });
+      if (tab === "projects") expect(row.props.surface).toMatchObject({ borderWidth: 0, borderRadius: 0, borderBottomWidth: StyleSheet.hairlineWidth });
+    }
   }
 });
 

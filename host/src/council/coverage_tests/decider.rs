@@ -262,7 +262,7 @@ async fn empty_catalog_uses_local_seed_and_new_work_is_only_proposed_in_review()
     choose(&server, 1, None);
     send(
         &scope,
-        json!({"op":"discoverProjects","action":"start","generation":""}),
+        json!({"op":"discoverProjects","action":"restart","generation":""}),
     )
     .await
     .unwrap();
@@ -293,5 +293,51 @@ async fn empty_catalog_uses_local_seed_and_new_work_is_only_proposed_in_review()
         ledger::membership(&db).unwrap()["projects"][0]["name"],
         "MeadowLark"
     );
+    sign_out().await;
+}
+
+#[tokio::test]
+async fn automatic_intent_is_a_single_bounded_read_not_a_dispatch() {
+    let _home = TestHome::new("council-auto-intent");
+    let (server, mock, scope, _who, p) = setup().await;
+    let mut req = json!({"op":"suggest","automatic":true,"deciderRevision":1,"phase":"implement","intent":"delegate","text":"Just discuss map proofs"});
+    assert_eq!(send(&scope, req.clone()).await.unwrap_err(), SCOPE);
+    allow(&scope).await;
+    assert_eq!(send(&scope, req.clone()).await.unwrap_err(), SCOPE);
+    assert!(calls(&server).is_empty());
+    req["deciderRevision"] = 2.into();
+    server.push(URL,200,json!({"answers":{"q0":{"probabilities":{"o0":0,"o1":1,"o2":0,"o3":0,"abstain":0}},"q1":{"probabilities":{"o0":1,"abstain":0}}}}));
+    let reply = send(&scope, req.clone()).await.unwrap();
+    assert_eq!(reply["autoIntent"], true);
+    assert_eq!(reply["suggestion"]["intent"], "explore");
+    assert_eq!(reply["suggestion"]["projectId"], p["id"]);
+    let first = calls(&server);
+    assert_eq!(first.len(), 1);
+    assert!(!first[0].to_string().contains("private brief"));
+    assert_eq!(first[0]["questions"].as_object().unwrap().len(), 2);
+    req["projectId"] = p["id"].clone();
+    for (vote, mode) in [
+        (Some(0), "delegate"),
+        (Some(2), "idea"),
+        (Some(3), "duty"),
+        (None, ""),
+    ] {
+        choose(&server, 4, vote);
+        let next = send(&scope, req.clone()).await.unwrap();
+        assert_eq!(
+            next["suggestion"]["intent"].as_str().unwrap_or_default(),
+            mode
+        );
+        assert_eq!(next["suggestion"]["projectId"], p["id"]);
+    }
+    server.push(URL, 500, json!({}));
+    assert!(send(&scope, req.clone()).await.unwrap()["suggestion"]["intent"].is_null());
+    req["text"] = "继续".into();
+    assert!(send(&scope, req.clone()).await.unwrap()["suggestion"]["intent"].is_null());
+    req["sessionId"] = "s".into();
+    assert_eq!(send(&scope, req).await.unwrap_err(), INVALID);
+    assert_eq!(calls(&server).len(), 6);
+    assert!(mock.requests_of("new_session").is_empty());
+    assert!(mock.requests_of("prompt").is_empty());
     sign_out().await;
 }

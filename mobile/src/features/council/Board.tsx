@@ -1,19 +1,65 @@
-import { useMemo, useState } from "react";
-import { ScrollView, Text, View, useWindowDimensions } from "react-native";
+import { useMemo, useState, type ReactNode } from "react";
+import { ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { Archive, PackageOpen, ScrollText } from "lucide-react-native";
-import { councilOutcomes, councilProjectIdeas, type CouncilEntry } from "@future-os/remote-protocol";
-import { Suggestions, type useDiscovery } from "./Discovery";
-import { Examples, ProjectIdea, type ExampleState } from "./GettingStarted";
+import { councilOutcomes, councilProjectIdeas, councilProjectList, type CouncilEntry, type CouncilProject } from "@future-os/remote-protocol";
+import { IdeaList, Suggestions, type useDiscovery } from "./Discovery";
+import { Examples, type ExampleState } from "./GettingStarted";
 import { SelectionSheet } from "../../components/SelectionSheet";
-import { Action, Card, Content, Field, Pick, labels, time, useInk, useStyles, useWords } from "./ui";
+import { Action, Card, Content, Disclosure, Field, Pick, labels, time, useFleetOutline, useInk, useStyles, useWords } from "./ui";
 import { answerKey, isResult, projectFor, questions, useReminderClock, wakeAt, type ScreenProps, type Tab } from "./routes";
 import { DutyRow, needsAttention } from "./Duties";
 import { WorkCard } from "./WorkControl";
-import { ActivityLink, OutcomeRow } from "./Outcomes";
+import { OutcomeRow } from "./Outcomes";
+import { Running } from "./Running";
 import { DailyBriefing } from "./DailyBriefing";
 import { HistoryPages } from "./HistoryPages";
 import { useBriefReader } from "./useBriefReader";
 import { briefStatus, entryStatus, StatusCard } from "./StatusCard";
+
+type ProjectOrder = "recent" | "name" | "size";
+type ProjectRow = { key: string; project: CouncilProject; host?: string; open(): void };
+
+export function ProjectList({ sorted, create, empty }: {
+  sorted(order: ProjectOrder): ProjectRow[]; create?: ReactNode; empty: string;
+}) {
+  const s = useStyles(); const w = useWords(); const outline = useFleetOutline(); const ink = useInk();
+  const [order, sort] = useState<ProjectOrder>("recent");
+  const [limit, setLimit] = useState(10);
+  const rows = sorted(order);
+  const choices = { recent: w("最近活跃", "Recent"), name: w("名称", "Name"), size: w("会话最多", "Most chats") };
+  const divider = { backgroundColor: "transparent", borderColor: ink.line, borderRadius: 0, borderWidth: 0,
+    borderBottomWidth: StyleSheet.hairlineWidth, paddingHorizontal: 2, paddingVertical: 7 };
+  return <View testID="council-project-list">
+    <View style={s.row}>
+      <Text accessibilityRole="header" style={[s.title, s.fill]}>{w("项目", "Projects")} · {rows.length}</Text>
+      {create}
+    </View>
+    {!rows.length ? <Text style={s.hint}>{empty}</Text> : <>
+      <View style={s.wrap}>
+        <Text style={s.hint}>{w("排序", "Sort by")}</Text>
+        {(Object.keys(choices) as ProjectOrder[]).map(value => <Action key={value} compact testID={`council-sort-${value}`}
+          label={choices[value]} selected={order === value} onPress={() => sort(value)} />)}
+      </View>
+      {rows.slice(0, limit).map(({ key, project, host, open }) => {
+        const count = new Set(project.sessionIds).size;
+        const size = w(`${count} 段会话`, count === 1 ? "1 chat" : `${count} chats`);
+        const status = project.paused ? w("已暂停", "Paused") : undefined;
+        return <Card key={key} label={host ? `${host} · ${project.name}` : project.name} value={[status, size].filter(Boolean).join(" · ")}
+          surface={host ? { ...divider, ...outline } : divider} onPress={open}>
+          <View style={s.row}>
+            <View style={s.fill}>
+              <Text style={s.text} numberOfLines={2}>{project.name}</Text>
+              {!!host && <Text style={s.hint}>{host}</Text>}
+            </View>
+            {status && <Text style={s.hint}>{status}</Text>}
+            <Text style={s.hint}>{size}</Text><Text style={s.hint}>›</Text>
+          </View>
+        </Card>;
+      })}
+      {limit < rows.length && <Action label={w("更多项目", "Show more · Projects")} onPress={() => setLimit(limit + 12)} />}
+    </>}
+  </View>;
+}
 
 export function EntryRow({ entry, push }: Pick<ScreenProps, "push"> & { entry: CouncilEntry }) {
   const w = useWords(); const s = useStyles(); const l = labels(w);
@@ -49,12 +95,12 @@ export function Board({ c, push, tab, scan, reader, covered, setTab, examplesHid
   const manual = today.filter(x => !queued.includes(x));
   const invitations = manual.filter(x => x.invitation).length;
   const decisions = manual.length - invitations;
-  const live = data.sessions.filter(x => ["approval", "failed", "waiting", "running"].includes(x.status));
+  const live = data.sessions.filter(x => ["approval", "failed", "unknown", "waiting", "running"].includes(x.status));
   const approvals = live.filter(x => x.status === "approval");
   const unassigned = data.sessions.filter(x => !projectFor(data, x.id));
   const partial = !!(data.partial || data.moreHistory || data.historyPage || c.page || !data.agentAvailable || !c.online || !c.fresh || c.aging);
-  const { deliveries: results, excerpts, previews } = useMemo(() => councilOutcomes(data.entries), [data.entries]);
-  const exceptions = live.filter(x => x.status === "failed" || (x.status === "waiting" && !x.question?.id));
+  const { deliveries: results, excerpts, previews } = useMemo(() => councilOutcomes(data.entries.filter(entry => !entry.control?.active)), [data.entries]);
+  const exceptions = live.filter(x => x.status === "failed" || x.status === "unknown" || (x.status === "waiting" && !x.question?.id));
   const previous = new Set(data.entries.filter(e => e.kind === "work" && e.runId && e.sourceId).map(e => e.sourceId));
   const duties = data.duties.filter(d => d.state !== "ended");
   const gaps = duties.filter(needsAttention);
@@ -100,52 +146,46 @@ export function Board({ c, push, tab, scan, reader, covered, setTab, examplesHid
     <HistoryPages c={c} />
   </Content>;
   if (tab === "projects") return <Content covered={covered}>
-    <View style={s.row}>
-      <Text accessibilityRole="header" style={[s.title, s.fill]}>{w("项目", "Projects")}</Text>
-      {data.decider && <Action testID="council-new-project" label={w("新建项目", "New project")} disabled={c.blocked("saveProject")} onPress={() => push({ page: "newProject" })} />}
-    </View>
+    <ProjectList empty={w("从一次委托开始，无需先建项目。", "Start with an assignment. No project form required.")}
+      create={data.decider && <Action testID="council-new-project" label={w("新建项目", "New project")} disabled={c.blocked("saveProject")} onPress={() => push({ page: "newProject" })} />}
+      sorted={order => councilProjectList(data, order).map(project => ({ key: project.id, project, open: () => push({ page: "project", projectId: project.id }) }))} />
     {data.discovery && <Suggestions c={c} scan={scan} />}
-    <Action primary label={w("开始一件新工作", "Start new work")} onPress={() => push({ page: "compose", target: {} })} />
-    {!data.projects.length && <Text style={s.hint}>{w("从一次委托开始，无需先建项目。", "Start with an assignment. No project form required.")}</Text>}
-    {data.projects.map(p => {
-      const count = p.portrait?.delivered ?? results.filter(x => x.projectId === p.id).length;
-      const checks = duties.filter(d => d.projectId === p.id).length;
-      const info = [p.paused && w("已暂停", "Paused"), count && `${w("成果", "Results")} ${count}`, checks && `${w("照看", "Duties")} ${checks}`].filter(Boolean).join(" · ");
-      return <Card key={p.id} onPress={() => push({ page: "project", projectId: p.id })}>
-        <View style={s.row}><Text style={[s.title, s.fill]}>{p.name}</Text><Text style={s.hint}>›</Text></View>
-        {!!(p.goal || p.description) && <Text numberOfLines={2} style={s.text}>{p.goal || p.description}</Text>}
-        {!!info && <Text style={s.hint}>{info}</Text>}
-      </Card>;
-    })}
     {!!ideas.length && <View testID="council-project-ideas" style={s.group}>
       <Text style={s.title}>{w("建议创建的项目", "Suggested projects")}</Text>
       <Text style={s.hint}>{w("按标题和文件夹整理。确认后才会创建，不移动原会话。", "Grouped by title and folder. Confirm to create a project. History stays in place.")}</Text>
-      {ideas.map(idea => <ProjectIdea key={JSON.stringify([idea.name, idea.sessions.map(x => [x.id, x.submitStamp])])} c={c} {...idea} />)}
+      <IdeaList c={c} groups={ideas} />
     </View>}
-    {!!unassigned.length && <Text style={s.title}>{w("未归属的会话", "Unassigned conversations")}</Text>}
-    {unassigned.slice(0, limit).map(sessionRow)}
-    {unassigned.length > limit && <Action label={w("查看更多", "Show more")} onPress={() => setLimit(limit + 30)} />}
+    {!!unassigned.length && <Disclosure label={`${w("未归属的会话", "Unassigned conversations")} · ${unassigned.length}`}>
+      {unassigned.slice(0, limit).map(sessionRow)}
+      {unassigned.length > limit && <Action label={w("查看更多", "Show more")} onPress={() => setLimit(limit + 30)} />}
+    </Disclosure>}
+    <Action label={w("开始一件新工作", "Start new work")} onPress={() => push({ page: "compose", target: {} })} />
   </Content>;
   if (tab === "activity") {
-    const rank = ["approval", "failed", "waiting", "running"];
+    const rank = ["approval", "failed", "unknown", "waiting", "running"];
     const work = data.entries.filter(x => x.kind === "work" && !x.folded && !previous.has(x.id) && !isResult(x) && x.status !== "verified");
     const inWork = new Set(work.map(x => JSON.stringify([x.sessionId, x.runId])));
     const replies = data.reviewPolicy && data.briefReviews?.filter(r => r.status === "sent");
-    return <Content covered={covered}>
-      <View style={s.row}><Text accessibilityRole="header" style={[s.hero, s.fill]}>{w("运行中", "Activity")}</Text><Action label={w("发送记录", "Receipts")} onPress={() => push({ page: "receipts" })} /></View>
+    const details = () => <>
+      <Action label={w("发送记录", "Receipts")} onPress={() => push({ page: "receipts" })} />
       {!partial && !live.length && !work.length && <Text style={s.hint}>{w("暂无新进展", "No new progress")}</Text>}
       {work.map(entry => data.workControl && entry.control ? <WorkCard key={entry.id} entry={entry} host={c.host} project={data.projects.find(p => p.id === entry.projectId)?.name}
         open={view => push({ page: "work", entry, view })} /> : <EntryRow key={entry.id} entry={entry} push={push} />)}
       {!!replies?.length && <Action testID="council-replies" label={w(`最近自动答复 · ${replies.length} ›`, `Recent auto-replies · ${replies.length} ›`)} onPress={() => push({ page: "replies" })} />}
       {live.sort((a, b) => rank.indexOf(a.status) - rank.indexOf(b.status)).filter(x => x.status !== "running" || !x.runId || !inWork.has(JSON.stringify([x.id, x.runId]))).map(sessionRow)}
+    </>;
+    return <Content covered={covered}>
+      <Running partial={partial} covered={covered} details={details} refresh={c.online && !c.busy && !c.loading ? c.refresh : undefined}
+        sources={c.online && c.fresh && !c.aging && !data.historyPage ? [{ data, name: c.host, reader: data.scopeId, open: sessionId => push({ page: "session", sessionId }) }] : []} />
     </Content>;
   }
   const filters = { all: w("全部", "All"), questions: w("待决定", "Decisions"), invitations: w("共创邀请", "Invitations"), later: w("稍后", "Snoozed"), results: w("成果", "Results"), seen: w("已阅", "Read"), approval: w("授权", "Permissions") };
   const history = all && filter === "all" && data.moreHistory !== undefined ? data.sessions.filter(x => {
     const id = projectFor(data, x.id)?.id;
-    return x.status !== "approval" && !(x.status === "waiting" && x.question?.id) && include(id) && (matches(x.title, x.summary) || projectMatch(id));
+    return x.status !== "running" && x.status !== "approval" && !(x.status === "waiting" && x.question?.id) && include(id) && (matches(x.title, x.summary) || projectMatch(id));
   }) : [];
-  const entries = all ? data.entries.filter(x => !x.folded && include(x.projectId) && (filter === "all" || (filter === "seen" && x.seen) || (filter === "results" && results.includes(x))) && (matches(x.title, x.text, x.buildId, x.evidence) || projectMatch(x.projectId))).sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned)) : [];
+  const activeRuns = new Set(live.filter(x => x.status === "running" && x.runId).map(x => JSON.stringify([x.id, x.runId])));
+  const entries = all ? data.entries.filter(x => !x.folded && !x.control?.active && !activeRuns.has(JSON.stringify([x.sessionId, x.runId])) && include(x.projectId) && (filter === "all" || (filter === "seen" && x.seen) || (filter === "results" && results.includes(x))) && (matches(x.title, x.text, x.buildId, x.evidence) || projectMatch(x.projectId))).sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned)) : [];
   const permissions = all ? approvals.filter(x => ["all", "approval"].includes(filter) && include(projectFor(data, x.id)?.id) && matches(x.title, x.summary)) : approvals;
   const markAll = reading.available && <>
     <Action compact label={reading.marked ? w("已全部标为看过", "All briefs marked seen") : w("全部奏折标为看过", "Mark all briefs seen")}
@@ -163,11 +203,9 @@ export function Board({ c, push, tab, scan, reader, covered, setTab, examplesHid
       {c.journal.drafts[answerKey(item)] && <Text style={s.actionText}>{w("继续草稿 →", "Continue draft →")}</Text>}
     </StatusCard>
   </View>);
-  const activity = <ActivityLink snapshots={[data]} partial={partial} onPress={() => setTab("activity")} />;
   const latest = !all && <>
     {!!results.length && <View style={s.row}><PackageOpen size={18} color={ink.accent} /><Text style={s.title}>{w("最新成果", "Latest results")}</Text></View>}
     {results.slice(0, 2).map(outcome)}
-    {activity}
   </>;
   const clear = !partial && !c.locked && !c.journal.pending.length && !batch.length && !approvals.length && !exceptions.length && !gaps.length;
   const hasReplies = data.briefReviews?.some(row => row.status === "sent");
@@ -183,7 +221,6 @@ export function Board({ c, push, tab, scan, reader, covered, setTab, examplesHid
       {!!reviewBatch.length && <Action label={w("逐件看 →", "Review →")} onPress={() => push({ page: "focus", batch: reviewBatch })} />}
     </View>
     {all && <>
-      {activity}
       {markAll}
       <HistoryPages c={c} />
       <Field label={w("搜索目标、决定、成果或项目", "Search goals, decisions, results or projects")} value={query} onChangeText={setQuery} />
