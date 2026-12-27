@@ -1,5 +1,9 @@
 //! A presence batch is a wire limit, not the size of the Council inbox.
 use super::{
+    badge::{
+        inbox::{pending, Inbox},
+        ROW_LIMIT,
+    },
     catalog, client, execute, project, AgentClient, Result, Source, Summary, STALE, UNAVAILABLE,
 };
 use future_agent::rpc::council::ANSWER_V1;
@@ -8,6 +12,11 @@ use futures::{stream, StreamExt};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+use std::time::Duration;
+use tokio::time::{timeout, timeout_at, Instant};
+
+#[cfg(test)]
+mod tests;
 
 pub(super) const BATCH: usize = future_rpc::session_deletion::MAX_DELETE_SESSIONS;
 const CLASS_PAGE: usize = 2 * BATCH;
@@ -87,7 +96,12 @@ pub(super) async fn presence(
 
 // Independent budgets prevent even a very busy host from starving old
 // project decisions. Caller order prioritizes a focused project/session.
-pub(super) fn select(mut rows: Vec<Summary>, tracked: &[String], page: usize) -> Vec<Summary> {
+fn select(
+    mut rows: Vec<Summary>,
+    tracked: &[String],
+    page: usize,
+    extras: &mut HashSet<String>,
+) -> (Vec<Summary>, bool) {
     let mut rank = HashMap::new();
     for (i, id) in tracked.iter().enumerate() {
         rank.entry(id.as_str()).or_insert(i);
@@ -99,6 +113,7 @@ pub(super) fn select(mut rows: Vec<Summary>, tracked: &[String], page: usize) ->
             std::cmp::Reverse(r.updated_at_ms),
         )
     });
+    let mut more = false;
     let mut counts = [0_usize; 3];
     rows.retain(|r| {
         // A tracked run is still active even if its project has more than
@@ -113,45 +128,137 @@ pub(super) fn select(mut rows: Vec<Summary>, tracked: &[String], page: usize) ->
         let size = if class == 2 { BATCH } else { CLASS_PAGE };
         let index = counts[class];
         counts[class] += 1;
-        index / size == page
+        more |= index / size > page;
+        if index / size == page {
+            extras.remove(&r.id);
+            true
+        } else {
+            extras.contains(&r.id)
+        }
     });
-    rows
+    (rows, more)
 }
 
+// Direct mutation preflights and explicit paging must not absorb unrelated
+// pending rows or spend any of the inbox's rolling discovery budget.
 pub(crate) async fn sessions_page(tracked: &[String], page: usize) -> Result<Vec<Value>> {
-    Ok(discover(tracked, page).await?.0)
+    Ok(project_page(tracked, page, None).await?.0)
 }
 
+#[cfg(test)]
 pub(crate) async fn discover(tracked: &[String], page: usize) -> Result<(Vec<Value>, bool)> {
+    let inbox = Inbox::default();
+    let (rows, partial, _) = project_page(tracked, page, Some(&inbox)).await?;
+    Ok((rows, partial))
+}
+
+pub(super) async fn project_page(
+    tracked: &[String],
+    page: usize,
+    inbox: Option<&Inbox>,
+) -> Result<(Vec<Value>, bool, bool)> {
+    // The foreground snapshot has an outer 14 s budget. Direct mutation
+    // preflights (no inbox) retain their caller's all-or-timeout behaviour.
+    let deadline = Instant::now() + Duration::from_secs(12);
     let mut agent = client().await?;
     let catalog = catalog(&mut agent).await?;
     let total = catalog.len();
-    let rows = select(catalog, tracked, page);
-    let mut partial = rows.len() < total;
+    let plan = inbox
+        .filter(|_| page == 0)
+        .map(|inbox| (inbox, inbox.plan(&catalog, false)));
+    let mut extras = plan
+        .as_ref()
+        .map(|(_, plan)| plan.ids.clone())
+        .unwrap_or_default();
+    let (rows, more) = select(catalog, tracked, page, &mut extras);
+    let mut partial = rows.len() - extras.len() < total;
     let ids = rows.iter().map(|r| r.id.clone()).collect::<Vec<_>>();
     let sources = presence(&mut agent, &ids).await?;
     partial |= sources.len() != ids.len();
-    let mut reads = stream::iter(rows.into_iter().filter_map(|row| {
+    let order = match &plan {
+        Some((inbox, plan)) => inbox.execution(plan, rows),
+        None => rows.into_iter().enumerate().collect(),
+    };
+    let mut checked: Vec<_> = ids
+        .into_iter()
+        .filter(|id| !sources.contains_key(id))
+        .collect();
+    let mut started = Vec::new();
+    let mut reads = stream::iter(order.into_iter().filter_map(|(position, row)| {
         let source = sources.get(&row.id)?;
-        Some(project(agent.clone(), source, row))
+        let id = row.id.clone();
+        started.push(id.clone());
+        let read = project(agent.clone(), source, row);
+        Some(async move {
+            let result = if inbox.is_some() {
+                timeout(ROW_LIMIT, read)
+                    .await
+                    .unwrap_or_else(|_| Err(UNAVAILABLE.into()))
+            } else {
+                read.await
+            };
+            (position, id, result)
+        })
     }))
-    .buffered(4);
-    let mut sessions = Vec::new();
+    .buffer_unordered(4);
+    let mut completed = Vec::new();
     let mut failure = None;
-    while let Some(result) = reads.next().await {
+    loop {
+        let next = if inbox.is_some() {
+            if Instant::now() >= deadline {
+                failure = Some(UNAVAILABLE.into());
+                break;
+            }
+            match timeout_at(deadline, reads.next()).await {
+                Ok(next) => next,
+                Err(_) => {
+                    failure = Some(UNAVAILABLE.into());
+                    break;
+                }
+            }
+        } else {
+            reads.next().await
+        };
+        let Some((position, id, result)) = next else {
+            break;
+        };
         match result {
-            Ok(Some(session)) => sessions.push(session),
-            Ok(None) => (),
+            Ok(Some(session)) => {
+                if session["status"] != "unknown" {
+                    checked.push(id);
+                }
+                completed.push((position, session));
+            }
+            Ok(None) => checked.push(id),
             // A single corrupt or unavailable session must not take the
             // entire inbox down, nor may we publish it without verification.
             Err(e) => failure = Some(e),
         }
     }
+    drop(reads);
+    if let Some((inbox, plan)) = &plan {
+        inbox.attempted(plan, &started);
+    }
+    completed.sort_unstable_by_key(|(position, _)| *position);
+    let mut sessions: Vec<_> = completed.into_iter().map(|(_, row)| row).collect();
     if sessions.is_empty() {
         if let Some(error) = failure {
             return Err(error);
         }
     }
     partial |= failure.is_some() || sessions.iter().any(|s| s["status"] == "unknown");
-    Ok((sessions, partial))
+    if let Some((inbox, plan)) = plan {
+        let waiting = sessions
+            .iter()
+            .filter(|s| pending(s))
+            .filter_map(|s| s["id"].as_str().map(str::to_owned))
+            .collect::<HashSet<_>>();
+        inbox.record(&plan, &checked, &waiting);
+        sessions.retain(|row| {
+            row["id"]
+                .as_str()
+                .is_some_and(|id| !extras.contains(id) || waiting.contains(id))
+        });
+    }
+    Ok((sessions, partial, more))
 }

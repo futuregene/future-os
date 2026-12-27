@@ -238,7 +238,7 @@ test("opening a Council source keeps the workspace alive and gives chat a return
   } finally { act(() => tree.unmount()); }
 });
 
-test.each(["normal", "peer", "different pairing", "tap", "session", "draft", "reconnect", "share", "notification", "link", "apps", "no preference"])("cold launch respects the active pairing and prior intent: %s", async kind => {
+test.each(["normal", "all", "peer", "different pairing", "tap", "session", "draft", "reconnect", "share", "notification", "link", "apps", "no preference"])("cold launch respects the active pairing and prior intent: %s", async kind => {
   const initial = Object.getOwnPropertyDescriptor(AppState, "currentState")!;
   Object.defineProperty(AppState, "currentState", { configurable: true, value: "active" });
   const initialURL = Linking.getInitialURL;
@@ -275,8 +275,9 @@ test.each(["normal", "peer", "different pairing", "tap", "session", "draft", "re
     if (kind === "draft") { mockRemote.draft = true; render(); mockRemote.draft = false; render(); }
     if (kind === "reconnect") { mockRemote.phase = "reconnecting"; render(); mockRemote.phase = "ready"; render(); }
     if (kind === "link") expect(list().onCouncilStartup).toBeUndefined();
-    else act(() => list().onCouncilStartup(kind === "peer" ? "peer" : "desktop", kind === "different pairing" ? "another" : "pair", kind === "no preference" ? undefined : "account"));
-    if (kind === "normal") {
+    else act(() => list().onCouncilStartup(kind === "peer" ? "peer" : "desktop", kind === "different pairing" ? "another" : "pair", kind === "no preference" ? undefined : "account", kind === "all"));
+    if (kind === "normal" || kind === "all") {
+      expect(tree.root.findByType(CouncilScreen).props.all).toBe(kind === "all");
       const council = tree.root.findByType(CouncilScreen);
       expect(council.props).toMatchObject({ desktopId: "desktop", startup: { pairId: "pair", scopeId: "account" } });
       act(() => council.props.onBack());
@@ -345,4 +346,32 @@ test("opening and closing a chat retains the list instance and disables its back
     jest.useRealTimers();
     mockRemote.selectedSessionId = "";
   }
+});
+
+
+test("all-computer entry targets the selected source for chat and one settings surface only", async () => {
+  mockRemote.desktops.push({ desktopId: "peer", pairId: "other" });
+  let tree!: ReactTestRenderer;
+  await act(async () => { tree = create(createElement(App)); });
+  try {
+    act(() => tree.root.findByType(SessionsScreen).props.onOpenCouncil("desktop", true));
+    const page = tree.root.findByType(CouncilScreen).props;
+    expect(page.all).toBe(true);
+    const current = () => true;
+    await page.onOpenSession("same", { desktopId: "peer", pairId: "other" }, current);
+    expect(mockRemote.openSessionOnDesktop).toHaveBeenCalledWith("peer", "same", { pairId: "other", current });
+    await expect(page.onOpenSession("same", { desktopId: "peer", pairId: "old" }, current)).rejects.toThrow("stale_desktop");
+    const calls = mockRemote.openSessionOnDesktop.mock.calls.length;
+    await expect(page.onOpenSession("same")).rejects.toThrow("stale_desktop");
+    await expect(page.onOpenSession("same", { desktopId: "peer", pairId: "other" })).rejects.toThrow("stale_desktop");
+    expect(mockRemote.openSessionOnDesktop).toHaveBeenCalledTimes(calls);
+    act(() => page.onSettings());
+    expect(tree.root.findAllByType(SettingsScreen)).toHaveLength(0);
+    act(() => page.onSettings("peer", "old"));
+    expect(tree.root.findAllByType(SettingsScreen)).toHaveLength(0);
+    act(() => page.onSettings("peer", "other"));
+    expect(tree.root.findByType(SettingsScreen).props.deviceId).toBe("peer");
+    act(() => tree.root.findByType(SettingsScreen).props.onClose());
+    expect(tree.root.findByType(CouncilScreen).props.all).toBe(true);
+  } finally { act(() => tree.unmount()); mockRemote.desktops.pop(); }
 });

@@ -230,6 +230,11 @@ async fn discovery_proposes_then_periodic_filing_commits_with_the_same_planner()
     assert_eq!(ledger::membership(&db).unwrap()["projects"], json!([]));
     mutate(&mut db, |tx| organize::configure(tx, true)).unwrap();
     let configured = || Ok(Some(planner(&platform)));
+    let initial_calls = platform.requests().len();
+    organize::tick_with(&who, configured).await.unwrap();
+    assert_eq!(platform.requests().len(), initial_calls);
+    assert_eq!(ledger::membership(&db).unwrap()["projects"], json!([]));
+    db.execute_batch("DELETE FROM council_suggestions;UPDATE council_discovery SET generation='later',state='ready',counters='{}';UPDATE council_organizer SET started=0").unwrap();
     // A bare title without user text is not enough to file anything.
     mock.push_data(
         "get_session_entries",
@@ -365,7 +370,8 @@ async fn discovery_proposes_then_periodic_filing_commits_with_the_same_planner()
         ["封面", "印刷"]
     );
     assert_eq!(ledger::membership(&db).unwrap(), after);
-    let again = begin(&mut db, "restart", &generation).unwrap().unwrap();
+    assert!(begin(&mut db, "restart", &generation).unwrap().is_none());
+    let again = begin(&mut db, "restart", "later").unwrap().unwrap();
     scan_with(&who, &again, Some(planner(&platform)))
         .await
         .unwrap();
@@ -445,4 +451,94 @@ fn later_turn_is_addressable_even_after_a_long_first_message() {
         assert_eq!(names.len(), 1);
         assert_eq!(names[0].workstreams, ["Print", "Layout"]);
     }
+}
+
+#[tokio::test]
+async fn combined_local_and_decider_paths_discover_new_names_but_never_reassign_abstentions() {
+    use super::super::{begin, organize, page, scan_with};
+    use crate::council::{account, ledger, open, store_bound};
+    use crate::test_support::agent::{get_state_payload, mock_agent, TestHome};
+    let _home = TestHome::new("combined-council");
+    let server = MockPlatform::start().await;
+    crate::remote::test_support::sign_in(server.url());
+    server.push(
+        "/client/v1/account/profile",
+        200,
+        json!({"user_id":"planner","email":""}),
+    );
+    let who = account::verified().await.unwrap().unwrap();
+    who.prepare_directory().unwrap();
+    let mut db = open(&who.path).unwrap();
+    store_bound(
+        &mut db,
+        &json!({"op":"enable","enabled":true,"requestId":"enable","nowMs":1}),
+        true,
+        Some(&who),
+        &[],
+    )
+    .unwrap();
+    db.execute_batch("UPDATE council_decider SET enabled=1; INSERT INTO council_projects VALUES('p',1,'Atlas','','','','decisions',0)").unwrap();
+    let mock = mock_agent();
+    mock.default_data("list_sessions",json!({"sessions":[{"id":"s","cwd":".","model":"future/test","queryCount":1,"isStreaming":false,"updatedAtMs":123}]}));
+    mock.default_data("get_session_presence",json!({"databaseId":"db","restoreGeneration":"gen","sessions":[{"sessionId":"s","status":"present","revision":11}]}));
+    let mut state = get_state_payload("s", false);
+    state["permissionLevel"] = "none".into();
+    mock.default_data("get_state", state);
+    mock.default_data("get_session_entries",json!({"total":1,"nextOffset":1,"entries":[{"id":"u","kind":"user","role":"user","createdAtMs":1,"blocks":[{"kind":"text","text":"Prepare notes for the new issue"}],"run":{"status":"completed"}}]}));
+    let vote = |name: &str| {
+        server.push(
+            "/api/v1/systemone",
+            200,
+            json!({"answers":{"q0":{"probabilities":{"o0":0,"abstain":1}}}}),
+        );
+        server.push(
+            URL,
+            200,
+            response("finish", json!({"groups":[{"name":name,"sessions":[1]}]})),
+        );
+    };
+    vote("Spring");
+    let generation = begin(&mut db, "start", "").unwrap().unwrap();
+    scan_with(&who, &generation, Some(planner(&server)))
+        .await
+        .unwrap();
+    assert_eq!(page(&db, 0).unwrap().1[0].name, "Spring");
+    db.execute_batch("UPDATE council_organizer SET enabled=1")
+        .unwrap();
+    let initial_calls = server.requests().len();
+    organize::tick_with(&who, || Ok(Some(planner(&server))))
+        .await
+        .unwrap();
+    assert_eq!(server.requests().len(), initial_calls);
+    db.execute_batch("DELETE FROM council_suggestions;UPDATE council_discovery SET generation='later',state='ready',counters='{}';UPDATE council_organizer SET started=0").unwrap();
+    vote("Atlas");
+    organize::tick_with(&who, || Ok(Some(planner(&server))))
+        .await
+        .unwrap();
+    assert_eq!(
+        ledger::membership(&db).unwrap()["projects"][0]["sessionIds"],
+        json!([])
+    );
+    account::sign_out().await;
+}
+
+#[test]
+fn an_unnamed_chat_does_not_send_its_internal_key_as_the_title() {
+    let row = history::Read {
+        title: "fallback-id".into(),
+        cwd: "/home/person/Atlas".into(),
+        turns: vec!["Choose a cover".into()],
+        messages: 1,
+        partial: false,
+        stamp: None,
+        version: "private".into(),
+    };
+    let input = Input::from_history("fallback-id".into(), &row, None);
+    assert!(input.title.is_empty());
+    let transmitted = catalog(&[input], &[]).to_string();
+    assert!(
+        transmitted.contains("Atlas")
+            && !transmitted.contains("fallback-id")
+            && !transmitted.contains("person")
+    );
 }

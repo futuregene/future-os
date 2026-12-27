@@ -1,6 +1,7 @@
 //! Council proof is an exact, run-scoped byte sequence, not a filename, a
 //! display excerpt, a successful process exit or an assertion of verification.
 mod integrity;
+mod raster;
 mod source;
 pub(super) use integrity::observe_inline;
 #[cfg(test)]
@@ -91,6 +92,7 @@ struct Artifact {
     id: String,
     title: String,
     digest: String,
+    mime: &'static str,
     content: String,
 }
 
@@ -117,6 +119,26 @@ impl Artifact {
             return None;
         }
         let digest = format!("{:x}", Sha256::digest(content.as_bytes()));
+        Some(Self::from_parts(
+            work,
+            kind,
+            source,
+            title,
+            content,
+            digest,
+            "text/plain",
+        ))
+    }
+
+    fn from_parts(
+        work: &Work,
+        kind: &'static str,
+        source: &str,
+        title: String,
+        content: String,
+        digest: String,
+        mime: &'static str,
+    ) -> Self {
         // IDs change when the store folds a new write into the same row. They
         // cannot select another work or be interpreted as an internal row ID.
         let id = hash_fields(&[
@@ -129,13 +151,14 @@ impl Artifact {
             &title,
             &digest,
         ]);
-        Some(Self {
+        Self {
             kind,
             id,
             title,
             digest,
+            mime,
             content,
-        })
+        }
     }
 }
 
@@ -172,7 +195,7 @@ pub(super) fn project(db: &Connection, view: &mut Value) -> Result<()> {
             row["artifactId"] = json!(id);
             row["artifactDigest"] = json!(digest);
         }
-        let Some(output) = sources.get_or_insert_with(Sources::open).output(&work) else {
+        let Some(output) = sources.get_or_insert_with(Sources::open).projection(&work) else {
             continue;
         };
         let items: Vec<_> = output
@@ -213,7 +236,7 @@ pub(super) fn preview(db: &Connection, req: &Value) -> Result<Value> {
     let a = current(sources.output(&work).ok_or(CONFLICT)?, &work, id)?;
     Ok(
         json!({"id":a.id,"title":a.title,"workId":work.id,"revision":req["revision"],
-        "runId":work.run,"digest":a.digest,"mime":"text/plain","content":a.content}),
+        "runId":work.run,"digest":a.digest,"mime":a.mime,"content":a.content}),
     )
 }
 

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState } from "react-native";
 import type { CouncilMutation, CouncilReceipt, CouncilRequest, CouncilSnapshot } from "@future-os/remote-protocol";
+import { councilReadPage, councilResolvePage } from "@future-os/remote-protocol";
 import type { RemoteControls } from "../../remote/RemoteContext";
 import { randomId } from "../../remote/codec";
 import { dutySlot, readJournal, receiptPage, reconcile, reserved, storageKey, terminalReceipt, writeJournal, type Draft, type Journal } from "./journal";
@@ -27,9 +28,12 @@ export type Controller = ReturnType<typeof useCouncil> & { data: CouncilSnapshot
 
 /** One mounted instance per authority. A mutation supersedes any old read;
  * a refresh never races the receipt, and reconnects only perform reads. */
-export function useCouncil(desktopId: string, scopeId: string, online: boolean, request: RemoteControls["councilRequest"], projectId: string | undefined, recheck: () => Promise<void>) {
+export function useCouncil(desktopId: string, scopeId: string, online: boolean, request: RemoteControls["councilRequest"], projectId: string | undefined, recheck: () => Promise<void>, initial?: CouncilSnapshot) {
   const w = useWords();
   const key = storageKey(desktopId, scopeId);
+  const [position, setPosition] = useState<{ projectId?: string; page: number }>();
+  const page = position && position.projectId === projectId ? position.page : 0;
+  const setPage = (n: number) => setPosition({ projectId, page: n });
   const [journal, setJournal] = useState<Journal>();
   const local = useRef<Journal | undefined>(undefined);
   const [storageError, setStorageError] = useState(false);
@@ -44,6 +48,7 @@ export function useCouncil(desktopId: string, scopeId: string, online: boolean, 
   const writing = useRef(false);
   const inspecting = useRef(false);
   const currentData = useRef<CouncilSnapshot | undefined>(undefined);
+  const firstRead = useRef(initial);
   const generation = useRef(0);
   const alive = useRef(false);
   const connected = useRef(false);
@@ -99,21 +104,24 @@ export function useCouncil(desktopId: string, scopeId: string, online: boolean, 
   }, [scopeId, recheck, save, expired]);
   const refresh = useCallback(async () => {
     if (!online || !ready || !local.current || writing.current || !alive.current) return;
+    const cached = currentData.current ?? firstRead.current;
+    firstRead.current = undefined;
     currentData.current = undefined;
     inspecting.current = false;
     setBusy(false);
     const seq = ++generation.current;
     setLoading(true);
     try {
-      const page = receiptPage(local.current.pending, nextReceipt.current);
-      const reply = await request(desktopId, { op: "snapshot", scopeId, projectId, ...page.query });
-      if (seq === generation.current && apply(reply, projectId)) nextReceipt.current = page.next;
+      const receipts = receiptPage(local.current.pending, nextReceipt.current);
+      const input = { ...councilReadPage(scopeId, projectId, page, cached), ...receipts.query };
+      const reply = councilResolvePage(input, await request(desktopId, input), cached);
+      if (seq === generation.current && apply(reply, projectId)) nextReceipt.current = receipts.next;
     } catch (error) {
       if (seq !== generation.current) return;
       setFresh(false);
       if (errorCode(error)) { setData(undefined); void recheck(); }
     } finally { if (seq === generation.current) setLoading(false); }
-  }, [apply, desktopId, online, projectId, ready, recheck, request, scopeId]);
+  }, [apply, desktopId, online, page, projectId, ready, recheck, request, scopeId]);
   useEffect(() => {
     if (!synced) return;
     const timeout = setTimeout(() => setAging(true), 60_000);
@@ -226,7 +234,7 @@ export function useCouncil(desktopId: string, scopeId: string, online: boolean, 
       const code = errorCode(error);
       // A storage or projection error can happen *after* the effect. Keep
       // the reservation unless the host positively refused admission.
-      if (code && ((mutation.op === "snooze" && code === "COUNCIL_LIMIT") || (mutation.op === "controlDuty" && code === "COUNCIL_EXPIRED") || /^(CONFLICT|INVALID|STALE|NOT_FOUND|AUTH_REQUIRED|FORBIDDEN|MODEL_UNAVAILABLE|PAUSED|TRIAL_BLOCKED|DUTY_BLOCKED|MEMORY_BLOCKED)$/.test(code.slice("COUNCIL_".length)))) {
+      if (code && ((mutation.op === "setReviewPolicy" && mutation.mode !== "off" && code === "COUNCIL_AGENT_UNAVAILABLE") || (mutation.op === "snooze" && code === "COUNCIL_LIMIT") || (mutation.op === "controlDuty" && code === "COUNCIL_EXPIRED") || /^(CONFLICT|INVALID|STALE|NOT_FOUND|AUTH_REQUIRED|FORBIDDEN|MODEL_UNAVAILABLE|PAUSED|TRIAL_BLOCKED|DUTY_BLOCKED|MEMORY_BLOCKED)$/.test(code.slice("COUNCIL_".length)))) {
         release();
         setNotice(problem(w, code, mutation));
         checkAfter = /CONFLICT|STALE|NOT_FOUND|EXPIRED/.test(code);
@@ -238,10 +246,10 @@ export function useCouncil(desktopId: string, scopeId: string, online: boolean, 
       if (alive.current && seq === generation.current) {
         writing.current = false;
         setBusy(false);
-        if (projectId || checkAfter) void refresh();
+        if (projectId || page || checkAfter) void refresh();
       }
     }
   }
-  return { data, journal, send, inspect, live, edit, moveDraft, preference, refresh, fresh, aging, locked, blocked, busy, loading, synced, notice, memoryProject,
+  return { data, page, setPage, journal, send, inspect, live, edit, moveDraft, preference, refresh, fresh, aging, locked, blocked, busy, loading, synced, notice, memoryProject,
     dismiss: () => setNotice(""), storageError, restore, online };
 }

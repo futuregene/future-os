@@ -47,7 +47,12 @@ export function lockKey(change: CouncilMutation) {
   switch (change.op) {
     case "saveMemory": return JSON.stringify([change.op, change.memory.projectId, change.memory.id]);
     case "saveDuty": return JSON.stringify([change.op, change.duty.projectId, change.duty.id]);
+    case "reviewFeedback":
+    case "stopReview":
     case "controlDuty": return JSON.stringify([change.op, change.id]);
+    case "resumeLocalFiling": return JSON.stringify(["setAutoOrganize"]);
+    case "setReviewPolicy":
+    case "setDecider":
     case "setAutoOrganize":
     case "createFromSessions": return JSON.stringify([change.op]);
     case "workstream": return JSON.stringify([change.op, change.projectId]);
@@ -104,6 +109,7 @@ export class Book {
   private readonly changed: () => void;
   private last: string | null;
   private nextReceipt?: string;
+  briefList = false; // Shared by Today and All for this visit, never sent or persisted.
   examplesHidden = false; // Device view preference for this visit, never sent or written to the journal.
   storageError = false;
 

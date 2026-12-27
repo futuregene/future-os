@@ -32,7 +32,8 @@ import { ErrorBanner } from "../components/ErrorBanner";
 import { DialogSurface } from "../components/DialogSurface";
 import { useAppDialog } from "../components/useAppDialog";
 import { RenameModal } from "../features/chat/components/RenameModal";
-import { CouncilEntryPoint, type CouncilStartup } from "../features/council/Gate";
+import type { CouncilStartup } from "../features/council/Gate";
+import { CouncilHomeEntry } from "../features/council/HomeEntry";
 import { DesktopScope, useRemoteControls as useRemote } from "../remote/RemoteContext";
 import { useDesktopResource } from "../features/settings/useDesktopResource";
 import { machineStatusKey, machinesConnected, pairedMachines, type MachineSummary } from "../remote/desktopStatus";
@@ -98,7 +99,7 @@ function deferPresentation(action: () => void): void {
 }
 
 export function SessionsScreen({ onManageDesktops, onOpenApps = () => {}, onOpenCouncil, onCouncilStartup, onInteract, active = true }: {
-  onOpenCouncil?(desktopId: string): void;
+  onOpenCouncil?(desktopId: string, all?: boolean): void;
   onCouncilStartup?: CouncilStartup;
   onInteract?(): void;
   onManageDesktops(): void;
@@ -1221,9 +1222,11 @@ export function SessionsScreen({ onManageDesktops, onOpenApps = () => {}, onOpen
             </Pressable>
           </View>
         </View>
-        {active && onOpenCouncil && councilTarget ? (
+        {active && !settingsOpen && onOpenCouncil && councilTarget ? (
           <DesktopScope desktopId={councilTarget} key={councilTarget}>
-            <CouncilEntryPoint desktopId={councilTarget} onOpen={onOpenCouncil} onStartup={onCouncilStartup} />
+            <CouncilHomeEntry desktopId={councilTarget} onOpen={onOpenCouncil} onInteract={onInteract}
+              all={scopedFilter.kind === "all" && remote.desktops.length > 1}
+              onStartup={scopedPeerId ? undefined : onCouncilStartup} />
           </DesktopScope>
         ) : null}
         {remote.error && connection.level === "connected" && (

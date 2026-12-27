@@ -147,12 +147,121 @@ export function exampleCouncil(host: string, en: boolean): CouncilSnapshot {
   };
 }
 
+// ?council=1&review=1: exact presentation templates, never a priced decision.
+function reviewExample(state: CouncilSnapshot, en: boolean) {
+  const session = state.sessions[0]!;
+  state.projects[0]!.participation = "delegate";
+  const model = "future/gpt-6.3-astra";
+  state.models.push("future/gpt-6.3", model);
+  state.reviewPolicy = { revision: 2, mode: "auto", projectId: "issue", model, dailyLimit: 5, learn: true, today: 2, examples: 4 };
+  const title = en ? "How long should the report be?" : "报告要写多详细？";
+  const label = en ? "Short" : "简短";
+  session.question = {
+    id: "length",
+    mode: "single",
+    kind: "decision",
+    phase: "implement",
+    title,
+    context: en ? "Only the level of detail changes." : "只调整详略程度。",
+    options: [{ id: "short", label }, { id: "detailed", label: en ? "Detailed" : "详细" }],
+  };
+  const common = { projectId: "issue", model, sessionId: session.id };
+  state.briefReviews = [
+    { ...common, id: "length-review", questionId: "length", title, status: "queued", selectedId: "short", label, reason: en ? "A short summary matches your recent choices for this project." : "你最近几次都为这个项目选了简短摘要。", updatedAtMs: session.updatedAtMs },
+    { ...common, id: "layout-review", questionId: "layout", title: en ? "How should the report be formatted?" : "报告用哪种排版？", status: "sent", selectedId: "bullets", label: en ? "Bullets" : "项目符号列表", reason: en ? "Bullets make the key points easier to scan." : "分条列出，方便快速浏览要点。", updatedAtMs: session.updatedAtMs - 3600000 },
+  ];
+}
+
+// Add &execute=1 for a separately delegated implementation choice and handoff.
+function executeExample(state: CouncilSnapshot, en: boolean) {
+  const session = state.sessions[1]!;
+  const project = state.projects[1]!;
+  project.participation = "delegate";
+  const model = "future/gpt-6.3-astra";
+  state.models.push("future/gpt-6.3", model);
+  state.reviewPolicy = { revision: 3, mode: "execute", projectId: project.id, model, dailyLimit: 5, learn: true, today: 2, examples: 3 };
+  const title = en ? "Which should I write first?" : "先写测试还是先写实现代码？";
+  const label = en ? "Tests first" : "先写测试";
+  session.question = {
+    id: "order",
+    mode: "single",
+    kind: "decision",
+    phase: "implement",
+    title,
+    context: en ? "Only the order changes. Both tests and implementation are required." : "只调整顺序，测试和实现代码都要写。",
+    options: [{ id: "tests-first", label }, { id: "implementation-first", label: en ? "Implementation first" : "先写实现代码" }],
+  };
+  session.runId = "search-fix";
+  const common = { projectId: project.id, sessionId: session.id };
+  state.entries.unshift({
+    ...common,
+    id: "search-work",
+    runId: session.runId,
+    kind: "work",
+    status: "accepted",
+    revision: 1,
+    title: session.title,
+    text: en ? "Fix duplicate orders in local search results." : "修复本地搜索结果中订单重复显示的问题。",
+    accept: en ? "Each order appears once. Existing search tests still pass." : "同一订单只显示一次，已有搜索测试全部通过。",
+    updatedAtMs: session.updatedAtMs,
+  });
+  state.briefReviews = [
+    { ...common, model, execute: true, id: "order-review", questionId: "order", title, status: "queued", selectedId: "tests-first", label, reason: en ? "A failing test can reproduce the duplicate before the fix." : "先用测试复现订单重复，修复后就能验证结果。", updatedAtMs: session.updatedAtMs },
+    { ...common, model, execute: true, id: "format-review", questionId: "format", title: en ? "Which format should I use for the local draft?" : "本地草稿用哪种格式？", status: "sent", selectedId: "markdown", label: "Markdown", reason: en ? "Headings keep the test cases easy to scan." : "用标题分组，方便查看测试用例。", updatedAtMs: session.updatedAtMs - 3600000 },
+  ];
+}
+
+// &next=1 adds the new host capabilities without changing legacy demos.
+function nextExample(state: CouncilSnapshot, en: boolean) {
+  const model = "future/gpt-6.3-astra";
+  if (!state.models.includes(model))
+    state.models.push(model);
+  state.reviewPolicy ??= { revision: 1, mode: "off", model, projectId: "", dailyLimit: 5, today: 0, examples: 0, learn: false };
+  state.reviewPolicy = { ...state.reviewPolicy, supportsGlobal: true, global: true, projectId: "", shadow: { agreed: 7, compared: 9 } };
+  state.briefReviews ??= [];
+  state.autoOrganize = true;
+  state.organizeLocalOnly = true;
+  state.runHealth = true;
+  state.modelStats = [
+    { model, phase: "implement", attempts: 12, failed: 1, rework: 2, verified: 8, knownCosts: 10, totalCostMicros: 1840000 },
+    { model: "studio/editor", phase: "review", attempts: 4, failed: 0, rework: 1, verified: 2, knownCosts: 0, totalCostMicros: 0 },
+  ];
+  // The live portrait counts original work, not standalone results.
+  const lake = state.entries.find(entry => entry.id === "lake")!;
+  lake.kind = "work";
+  lake.runId = "lake-proof";
+  const topics = en ? ["Spring cover proofs", "Ridge trail map", "Lakeside photo credits"] : ["春刊封面打样", "山脊步道地图", "湖畔路线照片署名"];
+  state.entries.filter(entry => entry.kind === "idea").slice(0, topics.length).forEach((entry, i) => {
+    entry.title = topics[i]!;
+  });
+  for (const project of state.projects) {
+    const entries = state.entries.filter(entry => entry.projectId === project.id && (entry.kind === "work" || entry.kind === "idea"));
+    const work = entries.filter(entry => entry.kind === "work");
+    project.portrait = {
+      focus: (project.workstreams ?? []).slice().sort((a, b) => b.sessionIds.length - a.sessionIds.length).map(stream => stream.name),
+      recent: entries.slice(0, 3).map(({ id, title }) => ({ id, title })),
+      workCount: work.length,
+      delivered: work.filter(entry => entry.status === "verified" || entry.status === "delivered").length,
+    };
+  }
+}
+
 export function councilShot(input: CouncilRequest, host = "local"): CouncilSnapshot {
   const params = new URLSearchParams(window.location.search);
-  const state = hosts.get(host) ?? exampleCouncil(host, params.get("lang") === "en");
-  if (!hosts.has(host)) {
+  const next = params.get("next") === "1";
+  const key = JSON.stringify([host, next]);
+  const state = hosts.get(key) ?? exampleCouncil(host, params.get("lang") === "en");
+  if (!hosts.has(key)) {
     state.enabled = params.has("council");
-    if (params.has("suggestions")) {
+    if (params.has("review")) {
+      const example = params.has("execute") ? executeExample : reviewExample;
+      example(state, params.get("lang") === "en");
+    }
+    if (params.has("decider")) {
+      state.decider = { enabled: false, revision: 0 };
+      state.autoOrganize = false;
+    }
+    if (params.has("suggestions") || state.decider) {
       const project = state.projects[0]!;
       const session = { id: "map", title: params.get("lang") === "en" ? "Trail map annotations" : "步道地图标注", cwd: "studio", updatedAtMs: state.sessions[0]!.updatedAtMs, status: "idle" as const, submitStamp: "map-v1" };
       state.discovery = {
@@ -171,10 +280,67 @@ export function councilShot(input: CouncilRequest, host = "local"): CouncilSnaps
         groups: [{ name: project.name, projectId: project.id, projectRevision: project.revision, generation: "spring", workstreams: project.workstreams!.map(s => s.name), sessions: [session] }],
       };
     }
+    if (next)
+      nextExample(state, params.get("lang") === "en");
   }
-  hosts.set(host, state);
+  hosts.set(key, state);
   if (input.op === "enable")
     state.enabled = input.enabled;
+  if (state.reviewPolicy && state.briefReviews) {
+    const policy = state.reviewPolicy;
+    const revision = policy.revision;
+    if (input.op === "setReviewPolicy") {
+      const { mode, projectId, model, dailyLimit, learn } = input;
+      if (policy.supportsGlobal)
+        policy.global = input.global === true && !projectId;
+      Object.assign(policy, { mode, projectId, model, dailyLimit, learn, revision: revision + 1, examples: learn ? policy.examples : 0 });
+    }
+    if (input.op === "stopReview" || input.op === "reviewFeedback") {
+      const item = state.briefReviews.find(r => r.id === input.id)!;
+      if (input.op === "stopReview") {
+        item.status = "stopped";
+      }
+      else {
+        item.feedback = input.feedback;
+        if (input.feedback === "bad" && (policy.mode === "auto" || policy.mode === "execute") && (policy.global || policy.projectId === item.projectId)) {
+          policy.mode = "draft";
+          policy.revision++;
+        }
+      }
+    }
+    for (const row of state.briefReviews) {
+      if (policy.revision !== revision && row.status === "queued")
+        row.status = "stopped";
+      if (input.op === "answer" && row.sessionId === input.sessionId && row.questionId === input.questionId && row.status === "queued")
+        row.status = "answered";
+    }
+  }
+  if (input.op === "setDecider")
+    state.decider = { enabled: input.enabled, revision: input.revision + 1 };
+  if (input.op === "setAutoOrganize")
+    state.autoOrganize = input.enabled;
+  if (input.op === "saveProject" && !input.id) {
+    const { name, description, goal, brief, paused } = input;
+    state.projects.unshift({ id: `project-${state.projects.length}`, name, goal, description, brief, paused, sessionIds: [], revision: 1, participation: "decisions", workstreamRevision: 0 });
+  }
+  if (input.op === "discoverProjects" && input.action === "restart") {
+    const scan = state.discovery!;
+    const project = state.projects.find(p => p.id === input.projectId) ?? state.projects[0]!;
+    scan.generation = `${scan.generation}-next`;
+    scan.targetId = input.projectId;
+    scan.groups = scan.groups.map(group => ({ ...group, generation: scan.generation, name: project.name, projectId: project.id, projectRevision: project.revision, workstreams: project.workstreams?.map(s => s.name) }));
+  }
+  if (input.op === "createFromSessions" && input.projectId) {
+    const project = state.projects.find(p => p.id === input.projectId)!;
+    const scan = state.discovery!;
+    for (const session of scan.groups[0]!.sessions) {
+      project.sessionIds.push(session.id);
+      state.sessions.push(session);
+    }
+    project.revision++;
+    scan.count = 0;
+    scan.groups = [];
+  }
   if (input.op === "improvement") {
     const item = state.improvements?.find(i => i.id === input.id && i.revision === input.revision);
     if (item) {
@@ -209,6 +375,22 @@ export function councilShot(input: CouncilRequest, host = "local"): CouncilSnaps
       duty.state = input.action === "pause" ? "paused" : input.action === "end" ? "ended" : "active";
   }
   const result = structuredClone(state);
+  if (next && state.enabled) {
+    result.briefKeys = [];
+    for (const [i, session] of result.sessions.entries()) {
+      if (session.status !== "waiting" || !session.question)
+        continue;
+      session.runId ??= `demo-run-${i}`;
+      session.briefKey = `demo-${host}-${i}`;
+      if (!state.attention?.some(item => item.sessionId === session.id && item.questionId === session.question?.id && item.untilMs))
+        result.briefKeys.push(session.briefKey);
+    }
+    if (input.op === "snapshot") {
+      result.historyPage = input.historyPage ?? 0;
+      result.moreHistory = !result.historyPage && (!input.projectId || input.projectId === "issue");
+      result.entries = result.entries.filter(entry => entry.kind !== "idea" || (result.historyPage ? entry.id === "note-11" : entry.id !== "note-11"));
+    }
+  }
   if (input.op === "preview") {
     const item = state.entries.find(row => row.id === input.id && row.revision === input.revision);
     const selected = reportVersions(params.get("lang") === "en").find(row => row.id === input.artifactId);
@@ -217,11 +399,15 @@ export function councilShot(input: CouncilRequest, host = "local"): CouncilSnaps
   }
   if (input.op === "suggest") {
     const projectId = input.projectId ?? state.projects.find(p => input.text.includes(p.name))?.id;
-    result.suggestion = { projectId, reason: input.projectId ? "explicit" : projectId ? "name" : "none", alternatives: [], model: state.models[0] };
+    result.suggestion = { projectId, reason: input.projectId ? "explicit" : projectId ? "name" : "none", alternatives: [], model: state.models[0], decider: state.decider?.enabled };
   }
-  if (input.op === "status" || !state.enabled)
+  if (input.op === "status" || !state.enabled) {
+    delete result.reviewPolicy;
+    delete result.briefReviews;
+    delete result.modelStats;
     Object.assign(result, { projects: [], sessions: [], entries: [], receipts: [], duties: [], memories: [], models: [], improvements: [] });
+  }
   if ("requestId" in input)
-    result.receipt = { requestId: input.requestId, status: input.op === "answer" ? "accepted" : "saved" };
+    result.receipt = { requestId: input.requestId, status: input.op === "answer" ? "accepted" : "saved", entryId: input.op === "saveProject" ? state.projects[0]!.id : undefined };
   return result;
 }

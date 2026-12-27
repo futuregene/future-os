@@ -577,7 +577,7 @@ pub(in crate::council) fn clean_label(raw: &str) -> String {
     label.to_owned()
 }
 
-fn clean_turn(raw: &str) -> String {
+pub(in crate::council) fn clean_turn(raw: &str) -> String {
     // `future run @file` prepends the file itself to the first text block.
     // Never scan the contents, even if a file includes prompt-like lines.
     let mut text = raw.trim();

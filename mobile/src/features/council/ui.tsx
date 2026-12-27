@@ -18,11 +18,16 @@ const paper = {
   dark: { page: "#141E20", card: "#1D2B2D", ink: "#ECF1E9", muted: "#B0C3BB", accent: "#A0DECA", line: "#3E514D", wash: "#27443D", warning: "#FFBD89" },
 };
 export const useInk = () => paper[useTheme().scheme];
+// The combined view uses the app list's surface. Cards only draw an outline.
+export function useFleetOutline() {
+  return { backgroundColor: "transparent", borderColor: useTheme().colors.line };
+}
 export const useStyles = createThemedStyles(theme => {
   const c = paper[theme.scheme];
   const serif = Platform.select({ ios: "Georgia", default: "serif" });
   return StyleSheet.create({
     screen: { flex: 1, backgroundColor: c.page },
+    fleetScreen: { flex: 1, backgroundColor: theme.colors.surface },
     overlay: { ...StyleSheet.absoluteFill, backgroundColor: c.page },
     inset: { backgroundColor: c.wash, borderRadius: 14, padding: 13, gap: 6 },
     rule: { height: StyleSheet.hairlineWidth, backgroundColor: c.line },
@@ -55,12 +60,15 @@ export const useStyles = createThemedStyles(theme => {
     flat: { borderWidth: 0, paddingHorizontal: 4, flex: 1 },
     tiles: { flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", gap: 10 },
     tile: { width: "48%" },
+    boardTile: { width: "48%", flexGrow: 1 }, // A lone card fills the last row.
     touch: { minHeight: 48, minWidth: 48, justifyContent: "center", alignItems: "center" },
     pressed: { opacity: 0.65 },
   });
 });
 
-export function Content({ children, covered, testID }: PropsWithChildren<{ covered?: boolean; testID?: string }>) {
+export function Content({ children, covered, testID, onViewport }: PropsWithChildren<{
+  covered?: boolean; testID?: string; onViewport?(top: number, height: number): void;
+}>) {
   const { width } = useWindowDimensions();
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
   const offset = useRef(0);
@@ -72,17 +80,23 @@ export function Content({ children, covered, testID }: PropsWithChildren<{ cover
     paused.current = !!covered;
   }, [covered]);
   return <ScrollView ref={scroll} testID={testID} scrollEventThrottle={16}
-    onScroll={covered === undefined ? undefined : e => { if (!paused.current) offset.current = Math.max(0, e.nativeEvent.contentOffset.y); }}
+    onLayout={onViewport && (e => onViewport(offset.current, e.nativeEvent.layout.height))}
+    onScroll={covered === undefined && !onViewport ? undefined : e => {
+      if (paused.current) return;
+      const { contentOffset, layoutMeasurement } = e.nativeEvent;
+      offset.current = Math.max(0, contentOffset.y);
+      onViewport?.(contentOffset.y, layoutMeasurement.height);
+    }}
     keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={{ padding: width < 360 ? 12 : 17, gap: 14, width: "100%", maxWidth: 760, alignSelf: "center" }}>{children}</ScrollView>;
 }
-export function Disclosure({ label, children }: PropsWithChildren<{ label: string }>) {
+export function Disclosure({ label, children, summary }: PropsWithChildren<{ label: string; summary?: ReactNode }>) {
   const [open, setOpen] = useState(false);
   const s = useStyles(); const ink = useInk();
   return <View style={s.group}>
     <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ expanded: open }} onPress={() => setOpen(!open)} style={[s.control, s.row]}>
       <Text style={[s.actionText, s.fill]}>{label}</Text><ChevronDown color={ink.accent} size={18} style={{ transform: [{ rotate: open ? "180deg" : "0deg" }] }} />
     </Pressable>
-    {open && children}
+    {open ? children : summary}
   </View>;
 }
 export function Brand({ ref, onLayout, heading }: { ref?: Ref<ComponentRef<typeof View>>; onLayout?: () => void; heading?: "unfold" | "still" }) {
@@ -92,13 +106,13 @@ export function Brand({ ref, onLayout, heading }: { ref?: Ref<ComponentRef<typeo
     <Text numberOfLines={1} style={s.brand}>{w("军机处", "Council")}</Text>
   </View>;
 }
-export function Action({ label, onPress, disabled, primary, selected, icon, danger, testID }: {
-  label: string; onPress(): void; disabled?: boolean; primary?: boolean; selected?: boolean; icon?: ReactNode; danger?: boolean; testID?: string;
+export function Action({ label, onPress, disabled, primary, selected, icon, danger, testID, compact }: {
+  label: string; onPress(): void; disabled?: boolean; primary?: boolean; selected?: boolean; icon?: ReactNode; danger?: boolean; testID?: string; compact?: boolean;
 }) {
   const s = useStyles();
   return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ selected, disabled }} testID={testID}
-    disabled={disabled} onPress={onPress} style={({ pressed }) => [s.action, selected && s.picked, primary && s.primary, disabled && s.disabled, pressed && s.pressed]}>
-    {icon}<Text style={[s.actionText, primary && s.onPrimary, danger && s.warn]}>{label}</Text>
+    disabled={disabled} onPress={onPress} style={({ pressed }) => [s.action, compact && { paddingHorizontal: 6, flexShrink: 0 }, selected && s.picked, primary && s.primary, disabled && s.disabled, pressed && s.pressed]}>
+    {icon}<Text style={[compact ? s.accent : s.actionText, primary && s.onPrimary, danger && s.warn]}>{label}</Text>
   </Pressable>;
 }
 export function Field({ label, ...props }: TextInputProps & { label: string }) {
@@ -106,22 +120,25 @@ export function Field({ label, ...props }: TextInputProps & { label: string }) {
   return <View><Text style={s.hint}>{label}</Text><TextInput accessibilityLabel={label} placeholderTextColor={c.muted}
     style={[s.field, props.multiline && { minHeight: 86, textAlignVertical: "top" }]} {...props} /></View>;
 }
-export function Card({ children, onPress, label }: PropsWithChildren<{ onPress?(): void; label?: string }>) {
+export function Card({ children, onPress, label, value, surface }: PropsWithChildren<{
+  onPress?(): void; label?: string; value?: string; surface?: { backgroundColor: string; borderColor: string };
+}>) {
   const s = useStyles();
-  return onPress ? <Pressable accessibilityLabel={label} accessibilityRole="button" onPress={onPress} style={({ pressed }) => [s.panel, pressed && s.pressed]}>{children}</Pressable>
+  return onPress ? <Pressable accessibilityLabel={label} accessibilityValue={value ? { text: value } : undefined} accessibilityRole="button" onPress={onPress} style={({ pressed }) => [s.panel, surface, pressed && s.pressed]}>{children}</Pressable>
     : <View style={s.panel}>{children}</View>;
 }
-export function Pick({ title, value, options, onSelect, disabled }: {
-  title: string; value: string; options: SelectionSheetOption[]; onSelect(value: string): void; disabled?: boolean;
+export function Pick({ title, value, options, onSelect, disabled, onOpenChange }: {
+  title: string; value: string; options: SelectionSheetOption[]; onSelect(value: string): void; disabled?: boolean; onOpenChange?(open: boolean): void;
 }) {
   const w = useWords(); const s = useStyles(); const c = useInk();
   const [open, setOpen] = useState(false);
+  const setVisible = (next: boolean) => { setOpen(next); onOpenChange?.(next); };
   const label = options.find(o => o.value === value)?.label ?? (value || w("请选择", "Choose"));
   return <View><Text style={s.hint}>{title}</Text>
-    <Pressable accessibilityRole="button" accessibilityLabel={`${title} · ${label}`} disabled={disabled} onPress={() => setOpen(true)} style={[s.field, s.row, disabled && s.disabled]}>
+    <Pressable accessibilityRole="button" accessibilityLabel={`${title} · ${label}`} disabled={disabled} onPress={() => setVisible(true)} style={[s.field, s.row, disabled && s.disabled]}>
       <Text style={[s.text, s.fill]}>{label}</Text><ChevronDown size={18} color={c.accent} />
     </Pressable>
-    {open && <SelectionSheet visible title={title} options={options} selectedValue={value} onSelect={onSelect} onClose={() => setOpen(false)}
+    {open && <SelectionSheet visible title={title} options={options} selectedValue={value} onSelect={onSelect} onClose={() => setVisible(false)}
       closeLabel={w("关闭", "Close")} emptyLabel={w("暂无可用选项", "No available options")} searchPlaceholder={options.length > 7 ? w("搜索", "Search") : undefined} />}
   </View>;
 }

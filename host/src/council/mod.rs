@@ -1,6 +1,10 @@
 //! Council's authority is the executing host, not the window or the currently
 //! selected conversation. Local and paired readers enter through the same gate.
 mod account;
+mod advisor;
+mod decider;
+mod decisions;
+use decisions::{consent, reserve_decision};
 mod artifacts;
 mod attention;
 mod binding;
@@ -16,7 +20,9 @@ mod learning;
 mod ledger;
 mod memory;
 mod policy;
+mod reader;
 mod results;
+mod reviewer;
 mod routing;
 mod watch;
 mod workstreams;
@@ -29,7 +35,7 @@ use rusqlite::{Connection, Transaction, TransactionBehavior};
 use serde_json::{json, Value};
 
 pub(crate) use account::sign_out;
-pub(crate) use watch::start;
+pub(crate) use watch::{start, terminal_event};
 
 const INVALID: &str = "COUNCIL_INVALID";
 const STORAGE: &str = "COUNCIL_STORAGE";
@@ -134,6 +140,7 @@ fn open(path: &Path) -> Result<Connection> {
     binding::init(&db)?;
     workstreams::init(&db)?;
     discovery::organize::init(&db)?;
+    decisions::init(&db)?;
     policy::init(&db)?;
     attention::init(&db)?;
     watch::init(&db)?;
@@ -166,6 +173,8 @@ fn open(path: &Path) -> Result<Connection> {
             BEGIN UPDATE council_page_epoch SET token=hex(randomblob(16)); END;",
     )
     .map_err(storage)?;
+    reader::init(&db)?;
+    reviewer::init(&db)?;
     Ok(db)
 }
 
@@ -211,17 +220,41 @@ fn snapshot_view(
     scope: &str,
     local: bool,
     project: &str,
+    sessions: Vec<Value>,
+    pending: &[String],
+) -> Result<Value> {
+    history_view(db, scope, local, project, sessions, pending, (0, None))
+}
+
+fn history_view(
+    db: &mut Connection,
+    scope: &str,
+    local: bool,
+    project: &str,
     mut sessions: Vec<Value>,
     pending: &[String],
+    (page, expected_epoch): (usize, Option<&str>),
 ) -> Result<Value> {
     let tx = db.transaction().map_err(storage)?;
     require_enabled(&tx)?;
+    let epoch = page_epoch(&tx)?;
+    if expected_epoch.is_some_and(|expected| expected != epoch) {
+        return Err("COUNCIL_STALE".into());
+    }
     let mut view = status(scope, true);
-    merge(&mut view, ledger::snapshot(&tx)?)?;
+    merge(&mut view, reader::project(&tx, project, page, &sessions)?)?;
     workstreams::enrich(&tx, &mut view)?;
+    reader::portraits(&tx, &mut view)?;
+    view["runHealth"] = true.into();
+    view["organizeLocalOnly"] = discovery::organize::local_only(&tx)?.into();
+    view["filingSuggestions"] =
+        Value::Array(discovery::organize::visible_suggestions(&tx, &sessions)?);
     view["discovery"] = discovery::summary(&tx)?;
+    view["decider"] = decisions::snapshot(&tx)?;
+    merge(&mut view, reviewer::snapshot(&tx, now())?)?;
     view["autoOrganize"] = discovery::organize::enabled(&tx)?.into();
     binding::project(&tx, &mut sessions)?;
+    gateway::badge::attach_keys(scope, &mut sessions);
     briefs::enrich(&tx, &mut sessions)?;
     view["sessions"] = Value::Array(sessions);
     let receipts = view["receipts"].as_array_mut().ok_or(STORAGE)?;
@@ -236,6 +269,7 @@ fn snapshot_view(
     artifacts::project(&tx, &mut view)?;
     merge(&mut view, care::snapshot(&tx)?)?;
     merge(&mut view, policy::snapshot(&tx)?)?;
+    view["modelStats"] = Value::Array(policy::profiles(&tx)?);
     merge(&mut view, learning::snapshot(&tx)?)?;
     let reminders = attention::for_reader(&tx, &view["sessions"], now())?;
     merge(&mut view, reminders)?;
@@ -323,6 +357,12 @@ fn apply(tx: &Transaction<'_>, req: &Value, local: bool, probed: &[Value]) -> Re
             }
             ledger::apply(tx, req)
         }
+        "setReviewPolicy" | "reviewFeedback" | "stopReview" => reviewer::apply(tx, req),
+        "setDecider" => decisions::configure(tx, req),
+        "resumeLocalFiling" => {
+            discovery::organize::resume_local(tx)?;
+            Ok(json!({"requestId":req["requestId"],"status":"saved"}))
+        }
         "setAutoOrganize" => {
             discovery::organize::configure(tx, req["enabled"].as_bool().ok_or(INVALID)?)?;
             Ok(json!({"requestId":req["requestId"],"status":"saved"}))
@@ -336,6 +376,10 @@ fn apply(tx: &Transaction<'_>, req: &Value, local: bool, probed: &[Value]) -> Re
         }
         "workstream" => workstreams::apply(tx, req),
         "createFromSessions" => create::apply(tx, req, probed),
+        "confirmFiling" => {
+            check_duty(&care::snapshot(tx)?, field(req, "sessionId")?)?;
+            discovery::organize::confirm(tx, req, probed)
+        }
         "assign" => {
             let sid = field(req, "sessionId")?;
             if req["projectId"] != req["previousProjectId"] {
@@ -456,9 +500,16 @@ fn store_bound(
     })
 }
 
-async fn catalogue(tracked: &[String]) -> (Result<(Vec<Value>, bool)>, Vec<String>) {
+async fn catalogue(
+    who: &Account,
+    tracked: &[String],
+    page: usize,
+) -> (Result<(Vec<Value>, bool, bool)>, Vec<String>) {
     let (sessions, models) = tokio::join!(
-        tokio::time::timeout(Duration::from_secs(14), gateway::discover(tracked, 0)),
+        tokio::time::timeout(
+            Duration::from_secs(14),
+            gateway::badge::discover(who, tracked, page)
+        ),
         tokio::time::timeout(
             Duration::from_secs(6),
             crate::agent_bridge::list_agent_models()
@@ -478,7 +529,11 @@ async fn catalogue(tracked: &[String]) -> (Result<(Vec<Value>, bool)>, Vec<Strin
 
 fn tracked(db: &Connection, focus: &str) -> Result<Vec<String>> {
     require_enabled(db)?;
-    let mut query = db.prepare("SELECT session_id FROM council_memberships ORDER BY project_id=?1 DESC, rowid DESC LIMIT 512").map_err(storage)?;
+    let mut query = db
+        .prepare(
+            "SELECT session_id FROM council_memberships ORDER BY project_id=?1 DESC, rowid DESC",
+        )
+        .map_err(storage)?;
     let rows = query
         .query_map([focus], |r| r.get::<_, String>(0))
         .map_err(storage)?;
@@ -491,22 +546,36 @@ async fn snapshot(
     project: String,
     receipt: Option<Value>,
     pending: Vec<String>,
+    page: usize,
 ) -> Result<Value> {
     let focus = project.clone();
     let observed = std::time::Instant::now();
-    let tracked = database(who, move |db| tracked(db, &focus)).await?;
-    let ((sessions, models), captured) = tokio::join!(catalogue(&tracked), results::refresh(who));
+    let (tracked, epoch) =
+        database(who, move |db| Ok((tracked(db, &focus)?, page_epoch(db)?))).await?;
+    let ((sessions, models), captured) =
+        tokio::join!(catalogue(who, &tracked, page), results::refresh(who));
     captured?;
     let scope = who.scope.clone();
     let available = sessions.is_ok();
-    let (sessions, partial) = sessions.unwrap_or_else(|_| (Vec::new(), true));
+    let (sessions, partial, more) = sessions.unwrap_or_else(|_| (Vec::new(), true, false));
     let mut view = database(who, move |db| {
         watch::refresh(db)?;
-        let mut view = snapshot_view(db, &scope, local, &project, sessions, &pending)?;
+        let mut view = history_view(
+            db,
+            &scope,
+            local,
+            &project,
+            sessions,
+            &pending,
+            (page, Some(&epoch)),
+        )?;
+        if more {
+            view["moreHistory"] = true.into();
+        }
         if available {
             let keys = gateway::badge::keys(&scope, items(&view, "sessions")?, &view)?;
-            if project.is_empty() {
-                gateway::badge::publish(&scope, page_epoch(db)?, observed, keys.clone());
+            if project.is_empty() && page == 0 {
+                gateway::badge::publish(&scope, epoch, observed, keys.clone());
             }
             view["briefKeys"] = json!(keys);
         }
@@ -515,7 +584,7 @@ async fn snapshot(
     .await?;
     who.check()?;
     view["agentAvailable"] = available.into();
-    view["partial"] = partial.into();
+    view["partial"] = (partial || more || page > 0 || view["moreHistory"] == true).into();
     view["models"] = json!(models);
     if let Some(receipt) = receipt {
         view["receipt"] = receipt;
@@ -529,7 +598,7 @@ async fn snapshot(
 fn decline_probe(db: &mut Connection, req: &Value) -> Result<Value> {
     if !matches!(
         req["op"].as_str(),
-        Some("snooze" | "assign" | "createFromSessions")
+        Some("snooze" | "assign" | "confirmFiling" | "createFromSessions")
     ) {
         return Err(INVALID.into());
     }
@@ -622,11 +691,12 @@ async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
     if op == "suggest" {
         // Recommendations are read only. Do not let an input carry a permit,
         // an acceptance contract, or a request id into shadow accounting.
-        let mut view = snapshot(&who, local, String::new(), None, Vec::new()).await?;
+        let mut view = snapshot(&who, local, String::new(), None, Vec::new(), 0).await?;
         let models = items(&view, "models")?
             .iter()
             .filter_map(|s| s.as_str().map(str::to_owned))
             .collect::<Vec<_>>();
+        let question = req.clone();
         let mut suggestion = database(&who, move |db| {
             let tx = db.transaction().map_err(storage)?;
             require_enabled(&tx)?;
@@ -650,6 +720,20 @@ async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
                     .as_object_mut()
                     .ok_or(STORAGE)?
                     .remove("sessionId");
+            }
+        }
+        if view["decider"]["enabled"] == true {
+            let revision = view["decider"]["revision"].as_i64().ok_or(STORAGE)?;
+            let mut proposed = suggestion.clone();
+            // A partial or failed remote answer must not change the local suggestion.
+            if advisor::refine(&who, revision, &question, &view, &mut proposed)
+                .await
+                .is_ok()
+            {
+                let valid = database(&who, move |db| Ok(consent(db)? == Some(revision))).await?;
+                if valid {
+                    suggestion = proposed;
+                }
             }
         }
         who.check()?;
@@ -678,7 +762,9 @@ async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
                 .collect::<std::result::Result<Vec<_>, _>>()?,
             None => Vec::new(),
         };
-        return snapshot(&who, local, pid, None, pending).await;
+        let page = reader::page(&req)?;
+        let view = snapshot(&who, local, pid, None, pending, page).await?;
+        return reader::conditional(view, &who.scope, req["ifSnapshot"].as_str());
     }
     let request_id = field(&req, "requestId")?.to_owned();
     req["nowMs"] = now().into();
@@ -704,13 +790,17 @@ async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
     } else if matches!(op.as_str(), "submit" | "answer") {
         dispatch::execute(&who, req).await?
     } else {
+        if op == "setReviewPolicy" && req["mode"] != "off" {
+            let model = field(&req, "model")?;
+            Box::pin(gateway::review_model(model)).await?;
+        }
         let ids = match op.as_str() {
             "createFromSessions" => create::selection(&req)?
                 .into_iter()
                 .map(|(id, _)| id.to_owned())
                 .collect(),
             "assign" if req["projectId"].is_null() => Vec::new(),
-            "snooze" | "assign" => vec![field(&req, "sessionId")?.to_owned()],
+            "snooze" | "assign" | "confirmFiling" => vec![field(&req, "sessionId")?.to_owned()],
             _ => Vec::new(),
         };
         let probed = if ids.is_empty() {
@@ -729,7 +819,7 @@ async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
                 view["receipt"] = refusal;
                 return Ok(view);
             };
-            if op == "createFromSessions" {
+            if matches!(op.as_str(), "createFromSessions" | "confirmFiling") {
                 sessions
             } else {
                 let session = by_id(&sessions, &ids[0])?;
@@ -759,7 +849,11 @@ async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
         view["receipt"] = receipt;
         return Ok(view);
     }
-    snapshot(&who, local, String::new(), Some(receipt), Vec::new()).await
+    // From here the write is committed. A stale read is never evidence of a
+    // rejection: keep the device's original ID for explicit reconciliation.
+    snapshot(&who, local, String::new(), Some(receipt), Vec::new(), 0)
+        .await
+        .map_err(|_| "COUNCIL_UNKNOWN".into())
 }
 
 pub async fn local(input: Value) -> std::result::Result<Value, crate::Error> {

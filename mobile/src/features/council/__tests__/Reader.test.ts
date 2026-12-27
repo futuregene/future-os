@@ -61,7 +61,7 @@ test("only status drives the accessible dot; a covered guide doesn't acknowledge
 test("no acknowledgement from settings, background, or a generating board", async () => {
   response.briefKeys = ["a"];
   delete response.autoOrganize;
-  await mount(settings()); expect(organize()).toBeUndefined(); leave();
+  await mount(settings()); await press("Advanced settings"); expect(organize()).toBeUndefined(); leave();
   foreground(false); await mount(screen()); leave();
   foreground(true);
   response.discovery = { state: "new", generation: "", total: 5, processed: 0, messages: 0, failed: 0, partial: 0, excluded: 0, page: 0, pages: 0, count: 0, stale: 0, groups: [] };
@@ -109,14 +109,14 @@ test("a delayed startup read cannot navigate after leaving; unreadable local set
 
 test("startup preference is local and opt-in; automatic grouping uses only the scoped host mutation and locks pending sends", async () => {
   response.autoOrganize = false;
-  await mount(settings()); await flush();
+  await mount(settings()); await flush(); await press("Advanced settings");
   expect(startup().value).toBe(false); expect(organize()!.value).toBe(false);
   await act(async () => startup().onValueChange(true));
   expect(startup().value).toBe(true); expect(mutations()).toEqual([]);
   jest.spyOn(AsyncStorage, "setItem").mockRejectedValueOnce(new Error("disk"));
   await act(async () => startup().onValueChange(false));
   expect(messages()).toContain("Couldn’t access startup"); expect(startup().value).toBe(true);
-  leave(); await mount(settings());
+  leave(); await mount(settings()); await press("Advanced settings");
   expect(startup().value).toBe(true);
   await act(async () => startup().onValueChange(false));
   expect(await readStartup(key)).toBe(false);
@@ -124,7 +124,7 @@ test("startup preference is local and opt-in; automatic grouping uses only the s
   await act(async () => organize()!.onValueChange(true));
   expect(mutations()).toEqual([{ op: "setAutoOrganize", scopeId: "shot", enabled: true, requestId: expect.any(String) }]);
   expect(organize()!.disabled).toBe(true);
-  leave(); setLanguage("zh"); await mount(settings());
+  leave(); setLanguage("zh"); await mount(settings()); await press("高级设置");
   expect(control("自动整理会话")!.props.disabled).toBe(true);
   expect(control("启动时打开军机处")!.props.value).toBe(false);
   expect(messages()).toContain("15 分钟");

@@ -5,6 +5,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { councilError } from "./client";
 import { reference, sameReference } from "./navigation";
+import { Confirm } from "./Shared";
 
 export function Routing({ board, invalid, projectId, text, phase, intent, refs, onChange, crossProject, onShare, onChoose, onModel }: {
   board: Board;
@@ -21,12 +22,13 @@ export function Routing({ board, invalid, projectId, text, phase, intent, refs, 
   onChoose?: (projectId: string, sessionId: string) => boolean;
 }) {
   const { t } = useTranslation("council");
-  const { projects, sessions, entries } = board.snapshot;
+  const { projects, sessions, entries, decider } = board.snapshot;
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<{ suggestion: CouncilSuggestion; query: string }>();
   const references: CouncilReference[] = refs.map(({ id, title }) => ({ id, title }));
-  const query = JSON.stringify([projectId, text, phase, intent, refs, board.snapshot.policy.revision]);
+  const query = JSON.stringify([projectId, text, phase, intent, refs, board.snapshot.policy.revision, decider?.revision]);
+  const disabled = busy || invalid || !board.writable || !text.trim();
   const suggestion = !invalid && result?.query === query ? result.suggestion : undefined;
   const model = suggestion?.model;
   const candidates = suggestion?.projectId ? [suggestion.projectId] : suggestion?.alternatives ?? [];
@@ -38,8 +40,11 @@ export function Routing({ board, invalid, projectId, text, phase, intent, refs, 
     try {
       const response = await board.inspect({ op: "suggest", projectId, text, phase, intent, references }, (view) => {
         const route = view.suggestion;
+        const profile = view.policy.profiles.find(p => p.model === route?.model);
         if (!route || !Array.isArray(route.alternatives) || (route.model && !view.models.includes(route.model))
-          || view.policy.revision !== board.snapshot.policy.revision || refs.some(ref => !view.entries.some(item => sameReference(ref, item)))) {
+          || (profile && (profile.localOnly || !profile.phases.includes(phase)))
+          || view.decider?.revision !== decider?.revision || view.policy.revision !== board.snapshot.policy.revision
+          || refs.some(ref => !view.entries.some(item => sameReference(ref, item)))) {
           throw new Error("COUNCIL_STALE");
         }
         const ids = route.projectId ? [route.projectId] : route.alternatives;
@@ -79,7 +84,9 @@ export function Routing({ board, invalid, projectId, text, phase, intent, refs, 
             <option key={item.id} value={item.id}>{[projects.find(p => p.id === item.projectId)?.name, item.title, item.buildId].filter(Boolean).join(" · ")}</option>
           ))}
         </select>
-        <button type="button" className="cc-sub" disabled={busy || invalid || !board.writable || !text.trim()} onClick={() => void suggest()}>{t(busy ? "checking" : "suggest")}</button>
+        {decider?.enabled
+          ? <Confirm key={query} label={t("suggest")} detail={t("decider.routing", { host: board.host })} disabled={disabled} onConfirm={() => void suggest()} />
+          : <button type="button" className="cc-sub" disabled={disabled} onClick={() => void suggest()}>{t(busy ? "checking" : "suggest")}</button>}
       </div>
       {!!refs.length && (
         <div className="cc-row">
@@ -96,7 +103,7 @@ export function Routing({ board, invalid, projectId, text, phase, intent, refs, 
       {error && <small role="alert">{t(error)}</small>}
       {suggestion && (
         <div className="cc-row">
-          <small>{t(`suggestion.${suggestion.reason}`)}</small>
+          <small>{t(suggestion.decider ? "decider.improved" : `suggestion.${suggestion.reason}`)}</small>
           {model && onModel && (
             <button type="button" className="cc-sub" disabled={!board.writable || !board.snapshot.models.includes(model)} onClick={() => onModel(model)}>
               {t("useModel", { model })}

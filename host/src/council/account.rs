@@ -16,6 +16,7 @@ static VERIFIED: LazyLock<Mutex<Option<Account>>> = LazyLock::new(|| Mutex::new(
 
 #[derive(Clone)]
 pub(super) struct Account {
+    pub(super) inbox: super::gateway::badge::Inbox,
     pub path: PathBuf,
     pub scope: String,
     stamp: [u8; 32],
@@ -58,6 +59,22 @@ fn root() -> Result<PathBuf> {
 }
 
 impl Account {
+    // Bind the exact URL and key sent over the wire, not a later reread.
+    pub(super) fn platform_auth(&self) -> Result<(String, String)> {
+        let platform = checked_platform_url().map_err(|_| super::SCOPE)?;
+        let key = future_api_key().map_err(|_| super::SCOPE)?;
+        let stamp: [u8; 32] = Sha256::new()
+            .chain_update(platform.as_bytes())
+            .chain_update([0])
+            .chain_update(key.as_bytes())
+            .finalize()
+            .into();
+        if self.stamp != stamp || self.path.parent() != Some(&root()?) {
+            return Err(super::SCOPE.into());
+        }
+        Ok((platform, key))
+    }
+
     pub(super) fn check(&self) -> Result<()> {
         match identity()? {
             Some((_, current)) if current == self.stamp && self.path.parent() == Some(&root()?) => {
@@ -197,6 +214,11 @@ pub(super) async fn verified() -> Result<Option<Account>> {
             .unwrap_or_else(|| Uuid::new_v4().to_string())
     };
     let account = Account {
+        inbox: cache
+            .as_ref()
+            .filter(|old| old.scope == scope && old.path == path)
+            .map(|old| old.inbox.clone())
+            .unwrap_or_default(),
         scope,
         path,
         stamp,
@@ -224,6 +246,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("db");
         let who = Account {
+            inbox: Default::default(),
             path: path.clone(),
             scope: Uuid::new_v4().to_string(),
             stamp: [1; 32],

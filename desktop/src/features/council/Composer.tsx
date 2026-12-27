@@ -1,6 +1,6 @@
 import type { CouncilEntry, CouncilMutation, CouncilPhase } from "@future-os/remote-protocol";
 import type { Desk, Reference } from "./navigation";
-import { ArrowUp, Minus, Plus } from "lucide-react";
+import { Minus, Plus } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { owner, reference, sameReference } from "./navigation";
@@ -40,7 +40,7 @@ export function Composer({ desk, projectId = "", sessionId = "", entry }: { desk
             </select>
           </label>
           <label>
-            {t("conversation")}
+            {t("sessionLabel")}
             <select disabled={!!sessionId} value={target.sessionId} onChange={e => select({ ...target, sessionId: e.target.value, cwd: "" })}>
               <option value="">{t("newSession")}</option>
               {available.map(item => <option key={item.id} value={item.id}>{item.title}</option>)}
@@ -88,7 +88,7 @@ function Input({ desk, target, invalid, draftKey, expanded, expand, initialInten
 }) {
   const { t } = useTranslation("council");
   const { board } = desk;
-  const { projects, sessions, models } = board.snapshot;
+  const { projects, sessions, models, policy, decider } = board.snapshot;
   const project = projects.find(item => item.id === target.projectId);
   const session = sessions.find(item => item.id === target.sessionId);
   const empty = { text: "", accept: "", model: "", phase: "implement" as CouncilPhase, intent: initialIntent, refs: (entry ? [reference(entry)] : []) as Reference[] };
@@ -102,6 +102,8 @@ function Input({ desk, target, invalid, draftKey, expanded, expand, initialInten
   const crossing = refs.some(ref => !project || ref.projectId !== project.id);
   const references = refs.length ? refs.map(({ id, title }) => ({ id, title })) : undefined;
   const work = intent === "delegate" || intent === "explore";
+  const mayChooseModel = decider?.enabled && policy.mode === "auto" && work && !session && !model
+    && policy.profiles.filter(p => !p.localOnly && p.phases.includes(phase) && models.includes(p.model)).length > 1;
   const mutation: CouncilMutation | null = work
     ? { op: "submit", projectId: project?.id, sessionId: session?.id, sessionStamp: session?.submitStamp, cwd: target.cwd || undefined, intent, text, accept, phase, model: model || undefined, references, crossProject: (crossing && crossProject) || undefined }
     : intent === "idea" ? { op: "saveEntry", kind: "idea", text, projectId: project?.id } : null;
@@ -194,12 +196,15 @@ function Input({ desk, target, invalid, draftKey, expanded, expand, initialInten
         />
       )}
       <div className="cc-compose">
-        <button type="button" aria-label={t("options")} aria-expanded={expanded} className="cc-circle" onClick={() => expand(!expanded)}>{expanded ? <Minus size={18} /> : <Plus size={18} />}</button>
+        <button type="button" aria-expanded={expanded} className="cc-toggle" onClick={() => expand(!expanded)}>
+          {expanded ? <Minus size={16} /> : <Plus size={16} />}
+          {t("options")}
+        </button>
         <textarea
           rows={1}
           value={text}
           aria-label={t("input")}
-          placeholder={t(board.problem ? "draftOnly" : "input")}
+          placeholder={t(board.problem ? "draftOnly" : `prompt.${intent}`)}
           disabled={board.busy}
           onChange={e => update({ ...draft, text: e.target.value })}
           onKeyDown={(e) => {
@@ -209,22 +214,27 @@ function Input({ desk, target, invalid, draftKey, expanded, expand, initialInten
             }
           }}
         />
-        <select
-          aria-label={t("intentLabel")}
-          value={intent}
-          onChange={(e) => {
-            setConsent(undefined);
-            setIntent(e.target.value as Intent);
-            update({ ...draft, intent: e.target.value as Intent });
-            if (e.target.value === "duty" && !project)
-              expand(true);
-          }}
-        >
-          {["delegate", "explore", "idea", "duty"].map(value => <option key={value} value={value}>{t(`intent.${value}`)}</option>)}
-        </select>
-        <button type="button" aria-label={t("submit")} className="cc-circle cc-primary" disabled={!!disabled} onClick={() => void send()}><ArrowUp size={20} /></button>
+        {expanded && (
+          <select
+            aria-label={t("intentLabel")}
+            value={intent}
+            onChange={(e) => {
+              setConsent(undefined);
+              setIntent(e.target.value as Intent);
+              update({ ...draft, intent: e.target.value as Intent });
+              if (e.target.value === "duty" && !project)
+                expand(true);
+            }}
+          >
+            {["delegate", "explore", "idea", "duty"].map(value => <option key={value} value={value}>{t(`intent.${value}`)}</option>)}
+          </select>
+        )}
+        <button type="button" className="cc-primary" disabled={!!disabled} onClick={() => void send()}>
+          {t(intent === "duty" && !project ? "chooseProject" : `submit.${intent}`)}
+        </button>
       </div>
       <div className="cc-footnote">
+        {mayChooseModel && <small>{t("decider.dispatch")}</small>}
         {[board.host, ...(invalid ? [t("conflict")] : destination), work && blocked && t("blocked"), work && stale && t("conflict"), work && refs.length > 0 && refs.map(ref => ref.title).join(" / "), intent === "duty" && !project && t("chooseProject"), board.problem && t("draftOnly")].filter(Boolean).join(" · ")}
       </div>
     </>

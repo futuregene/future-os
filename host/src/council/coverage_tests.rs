@@ -7,8 +7,10 @@ use crate::test_support::agent::{get_state_payload, mock_agent, MockAgentGuard, 
 
 mod badge;
 mod create;
+mod decider;
 mod discovery;
 mod handoff;
+mod reviewer_flow;
 mod transitions;
 
 #[tokio::test]

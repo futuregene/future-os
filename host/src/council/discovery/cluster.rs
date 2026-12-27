@@ -363,7 +363,7 @@ pub(super) struct Topic {
     pub strong: bool,
 }
 
-fn mentions(text: &str, name: &str) -> bool {
+pub(super) fn mentions(text: &str, name: &str) -> bool {
     let word = |c: char| c.is_ascii_alphanumeric() || c == '-';
     text.match_indices(name).any(|(i, _)| {
         (!name.starts_with(word) || !text[..i].ends_with(word))

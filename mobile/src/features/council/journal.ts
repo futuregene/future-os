@@ -43,6 +43,7 @@ function validDraft(key: string, draft: Draft) {
   return Array.isArray(parts) && parts.every(x => x === null || typeof x === "string" || typeof x === "number")
     && ["compose", "answer", "duty", "feedback", "outcome"].includes(parts[0])
     && typeof draft?.text === "string"
+    && (draft.intent === undefined || ["delegate", "explore", "idea", "duty"].includes(draft.intent))
     && (!draft.references || (Array.isArray(draft.references) && draft.references.every(r => typeof r?.id === "string" && typeof r.title === "string")))
     && (!draft.selected || (Array.isArray(draft.selected) && draft.selected.every(x => typeof x === "string")));
 }

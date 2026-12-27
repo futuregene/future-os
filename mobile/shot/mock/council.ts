@@ -34,12 +34,151 @@ export function councilScene(zh: boolean): CouncilSnapshot {
     models: [], incidents: [], receipts: [], trials: [], memories: [],
   };
 }
-export function councilShotRequest(zh: boolean, search = typeof window !== "undefined" ? window.location?.search : "") {
-  const scene = councilScene(zh);
-  if (new URLSearchParams(search).get("councilDiscovery") === "1") {
-    scene.discovery = { state: "ready", generation: "sample", total: 1, processed: 1, messages: 2,
-      failed: 0, partial: 0, excluded: 0, count: 1, page: 0, pages: 1, stale: 0, groups: [] };
+
+/** Two independent editions. Deliberately reuse even the brief and receipt IDs:
+ * the phone must never de-duplicate them or answer on the other computer. */
+export function councilFleetHost(zh: boolean, desktopId: string, edition: "spring" | "summer") {
+  let scene = councilScene(zh);
+  scene.scopeId = `shot-${desktopId}`;
+  const project = scene.projects[0]!;
+  const cover = scene.sessions[0]!;
+  const press = scene.sessions[1]!;
+  const proof = scene.entries[0]!;
+  const duty = scene.duties[0]!;
+  const updated = Date.now() - (edition === "summer" ? 4 : 2) * 60_000;
+  press.updatedAtMs = updated;
+  proof.updatedAtMs = updated - 60_000;
+  cover.updatedAtMs = updated - 8 * 60_000;
+  duty.expiresAtMs = updated + 30 * 86_400_000;
+  if (edition === "summer") {
+    project.participation = "decisions";
+    project.goal = zh ? "完成夏刊摄影特辑的选片和配色" : "Select photos and colors for the summer issue";
+    project.brief = zh ? "保留原片，先做低分辨率预览。" : "Keep the originals and preview at low resolution.";
+    project.workstreams![1]!.name = zh ? "调色" : "Color";
+    cover.title = zh ? "夏刊选片" : "Summer photo selection";
+    cover.question = {
+      id: "cover-1", mode: "single", phase: "plan", title: zh ? "夏刊头图用哪张照片？" : "Which photo should lead the summer issue?",
+      context: zh ? "两张都已获授权，横版裁切后仍能看清步道。" : "Both photos are licensed and keep the trail visible in a wide crop.",
+      options: [
+        { id: "lake", label: zh ? "湖边栈道" : "Lakeside path", note: zh ? "右侧可以留给标题。" : "Room for a headline on the right." },
+        { id: "forest", label: zh ? "林中小径" : "Forest walk", note: zh ? "光影更鲜明。" : "Stronger light and shadow." },
+      ],
+    };
+    press.title = zh ? "校准照片色彩" : "Calibrate photo colors";
+    proof.title = zh ? "夏刊跨页预览" : "Summer spread preview";
+    proof.text = zh ? "已按跨页尺寸裁切六张样图。" : "Cropped six sample photos to fit the spread.";
+    proof.evidence = zh ? "六张预览均已导出，原片未改动。" : "Six previews exported. Originals unchanged.";
+    duty.title = zh ? "图片授权检查" : "Photo licensing check";
+    duty.check = zh ? "核对新增照片的署名与使用范围" : "Check credits and usage rights for each new photo";
+    duty.health = "healthy";
+    duty.coverage = "fresh";
+    duty.lastCheckMs = proof.updatedAtMs;
   }
+  cover.runId = "cover-run";
+  cover.briefKey = "cover-brief";
+  scene.briefKeys = [cover.briefKey];
+  scene.receipts = [{ requestId: "proof-request", status: "accepted", sessionId: press.id, entryId: proof.id, runId: proof.runId }];
+  const request = async (target: string, input: CouncilRequest): Promise<CouncilSnapshot> => {
+    if (target !== desktopId) throw new Error("COUNCIL_SCOPE");
+    if (input.op === "status") return { ...scene, projects: [], sessions: [], entries: [], duties: [], receipts: [] };
+    if (input.scopeId !== scene.scopeId) throw new Error("COUNCIL_SCOPE");
+    if (input.op === "snapshot") return scene;
+    if (input.op !== "answer") throw new Error("COUNCIL_READ_ONLY");
+    const session = scene.sessions.find(item => item.id === input.sessionId);
+    if (!session?.question || session.question.id !== input.questionId) throw new Error("COUNCIL_STALE");
+    const receipt = { requestId: input.requestId, status: "accepted" as const, sessionId: session.id, runId: "layout-run" };
+    scene = { ...scene, briefKeys: [], receipts: [receipt, ...scene.receipts], sessions: scene.sessions.map(item => item !== session ? item : {
+      ...item, status: "running", question: undefined, briefKey: undefined, runId: receipt.runId,
+    }) };
+    return { ...scene, receipt };
+  };
+  return { request, edition, history: scene, get sessions() { return scene.sessions; } };
+}
+
+// &next=1 runs after the review/execute demo so the portrait links to the
+// actual work shown in that scene. Do not add capabilities to legacy hosts.
+function nextExample(scene: CouncilSnapshot) {
+  const model = "future/gpt-6.3-astra";
+  if (!scene.models.includes(model)) scene.models.push(model);
+  scene.reviewPolicy ??= { revision: 1, mode: "off", model, projectId: "", dailyLimit: 5, today: 0, examples: 0, learn: false };
+  scene.reviewPolicy = { ...scene.reviewPolicy, supportsGlobal: true, global: true, projectId: "", shadow: { agreed: 7, compared: 9 } };
+  scene.autoOrganize = true;
+  scene.organizeLocalOnly = true;
+  scene.runHealth = true;
+  scene.modelStats = [
+    { model, phase: "implement", attempts: 12, failed: 1, rework: 2, verified: 8, knownCosts: 10, totalCostMicros: 1840000 },
+    { model, phase: "review", attempts: 4, failed: 0, rework: 1, verified: 2, knownCosts: 0, totalCostMicros: 0 },
+  ];
+  scene.briefKeys = [];
+  for (const [i, session] of scene.sessions.entries()) {
+    if (session.status !== "waiting" || !session.question) continue;
+    session.runId ??= `demo-run-${i}`;
+    session.briefKey = `demo-mobile-${i}`;
+    scene.briefKeys.push(session.briefKey);
+  }
+  for (const project of scene.projects) {
+    const work = scene.entries.filter(entry => entry.projectId === project.id && entry.kind === "work");
+    project.portrait = {
+      focus: (project.workstreams ?? []).slice().sort((a, b) => b.sessionIds.length - a.sessionIds.length).map(stream => stream.name),
+      recent: work.slice(0, 3).map(({ id, title }) => ({ id, title })),
+      workCount: work.length,
+      delivered: work.filter(entry => entry.status === "verified" || entry.status === "delivered").length,
+    };
+  }
+  scene.historyPage = 0;
+  scene.moreHistory = true;
+}
+
+export function councilShotRequest(zh: boolean, search = globalThis.window?.location?.search) {
+  const scene = councilScene(zh);
+  const params = new URLSearchParams(search);
+  const ready = params.get("councilDiscovery") === "1";
+  if (params.get("review") === "1") {
+    const model = "future/gpt-6.3-astra";
+    const session = scene.sessions[0]!;
+    const project = scene.projects[0]!;
+    project.participation = "delegate";
+    session.question = { id: "length", mode: "single", phase: "review", title: zh ? "报告要写多详细？" : "How long should the report be?",
+      context: zh ? "只调整详略程度。" : "Only the level of detail changes.",
+      options: [{ id: "short", label: zh ? "简短" : "Short" }, { id: "detailed", label: zh ? "详细" : "Detailed" }] };
+    scene.models = [model];
+    scene.reviewPolicy = { revision: 2, mode: "auto", projectId: project.id, model, dailyLimit: 5, learn: true, today: 2, examples: 4 };
+    scene.briefReviews = [
+      { id: "report-length", projectId: project.id, sessionId: session.id, questionId: session.question.id, title: session.question.title,
+        model, status: "queued", selectedId: "short", label: session.question.options[0]!.label, updatedAtMs: session.updatedAtMs,
+        reason: zh ? "你之前多次选了简短版，方便快速核对。" : "You’ve often preferred a short report for a quick check." },
+      { id: "report-layout", projectId: project.id, sessionId: "press", questionId: "layout", title: zh ? "报告用哪种排版？" : "How should the report be formatted?",
+        model, status: "sent", selectedId: "bullets", label: zh ? "项目符号列表" : "Bullets", updatedAtMs: session.updatedAtMs - 180000,
+        reason: zh ? "逐条列出，方便对照校样。" : "A list makes it easy to check the proof item by item." },
+    ];
+    if (params.get("execute") === "1") {
+      scene.reviewPolicy.mode = "execute";
+      session.title = zh ? "校样检查工具" : "Proof checker";
+      session.runId = "proof-checker-run";
+      session.question = { id: "order", mode: "single", phase: "implement", title: zh ? "先写测试还是先写实现代码？" : "Which should I write first?",
+        context: zh ? "只调整顺序，测试和实现代码都要写。" : "Only the order changes. Both tests and implementation are required.",
+        options: [{ id: "tests-first", label: zh ? "先写测试" : "Tests first" }, { id: "implementation-first", label: zh ? "先写实现代码" : "Implementation first" }] };
+      scene.entries.push({ id: "checker", revision: 1, kind: "work", status: "accepted", projectId: project.id, sessionId: session.id, runId: session.runId,
+        title: session.title, updatedAtMs: session.updatedAtMs, text: zh ? "给本地校样工具加上页码检查。" : "Add a page number check to the local proofing tool.",
+        accept: zh ? "能检出缺页和重号，相关测试全部通过。" : "Detect missing and duplicate pages. All related tests must pass." });
+      scene.briefReviews = [
+        { id: "checker-order", execute: true, projectId: project.id, sessionId: session.id, questionId: session.question.id, title: session.question.title,
+          model, status: "queued", selectedId: "tests-first", label: session.question.options[0]!.label, updatedAtMs: session.updatedAtMs,
+          reason: zh ? "先用缺页和重号的样例写测试，再核对实现。" : "Start with tests for missing and duplicate pages to check the implementation." },
+        { ...scene.briefReviews[1]!, execute: true },
+      ];
+    }
+  }
+  if (params.get("decider") === "1") {
+    scene.decider = { enabled: params.get("enabled") === "1", revision: 1 };
+    scene.autoOrganize = false;
+  }
+  if (ready || scene.decider) {
+    scene.discovery = { state: ready ? "ready" : "skipped", generation: "sample", total: 1, processed: 1, messages: 2,
+      failed: 0, partial: 0, excluded: 0, count: ready ? 1 : 0, page: 0, pages: 1, stale: 0, groups: [] };
+  }
+  const next = params.get("next") === "1";
+  if (next) nextExample(scene);
   scene.improvements = [{ id: "proof-review", revision: 3, projectId: "atlas", phase: "review", kind: "verification", sampleCount: 8, problemCount: 3, state: "suggested" }];
   scene.policy.learning = "propose";
   const proof = scene.entries[0]!;
@@ -53,13 +192,21 @@ export function councilShotRequest(zh: boolean, search = typeof window !== "unde
   proof.artifacts = versions.map(({ id, title }) => ({ id, title }));
   proof.artifactId = versions[0]!.id; proof.artifactDigest = versions[0]!.digest;
   return async (_desktopId: string, request: CouncilRequest): Promise<CouncilSnapshot> => {
-    if (request.op === "status") return { ...scene, projects: [], sessions: [], entries: [], duties: [] };
+    if (request.op === "status") return { ...scene, projects: [], sessions: [], entries: [], duties: [], reviewPolicy: undefined, briefReviews: undefined,
+      ...(next && { modelStats: undefined, historyPage: undefined, moreHistory: undefined, models: [], improvements: [] }) };
     if (request.scopeId !== scene.scopeId) throw new Error("COUNCIL_SCOPE");
+    if (request.op === "snapshot" && next && request.historyPage) {
+      return { ...scene, historyPage: request.historyPage, moreHistory: false, entries: [{
+        id: "stock", projectId: "atlas", revision: 1, kind: "idea", status: "saved", updatedAtMs: proof.updatedAtMs - 86400000,
+        title: zh ? "春刊纸张选择" : "Spring paper stock", text: zh ? "先比较两种纸张的打样效果。" : "Compare proofs on two paper stocks first.",
+      }] };
+    }
     if (request.op === "snapshot") return scene;
-    if (request.op === "discoverProjects" && request.action === "poll" && scene.discovery) {
+    if (request.op === "discoverProjects" && scene.discovery && (request.action === "poll" || (scene.decider && request.action === "restart"))) {
       const project = scene.projects[0]!;
-      return { ...scene, discovery: { ...scene.discovery, groups: [{ name: project.name, projectId: project.id,
-        projectRevision: project.revision, generation: scene.discovery.generation, workstreams: [zh ? "印刷" : "Print"],
+      const discovery = request.action === "restart" ? { ...scene.discovery, generation: "rescan", targetId: request.projectId, state: "ready" as const, count: 1 } : scene.discovery;
+      return { ...scene, discovery: { ...discovery, groups: [{ name: project.name, projectId: project.id,
+        projectRevision: project.revision, generation: discovery.generation, workstreams: [zh ? "印刷" : "Print"],
         sessions: [{ id: "paper", cwd: "Editorial", status: "idle", title: zh ? "春刊纸张选择" : "Spring paper stock",
           submitStamp: "sample-paper", updatedAtMs: scene.sessions[0]!.updatedAtMs }] }] } };
     }
@@ -67,7 +214,7 @@ export function councilShotRequest(zh: boolean, search = typeof window !== "unde
       const item = versions.find(v => v.id === request.artifactId);
       if (item) return { ...scene, preview: { ...item, workId: proof.id, revision: proof.revision, runId: proof.runId!, mime: "text/plain" } };
     }
-    if (request.op === "suggest") return { ...scene, suggestion: { reason: "name", projectId: "atlas", alternatives: [] } };
+    if (request.op === "suggest") return { ...scene, suggestion: { reason: "name", decider: scene.decider?.enabled, projectId: "atlas", alternatives: [] } };
     throw new Error("COUNCIL_READ_ONLY");
   };
 }

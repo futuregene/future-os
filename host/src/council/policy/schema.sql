@@ -25,6 +25,14 @@ CREATE TABLE IF NOT EXISTS council_policy_samples (
 CREATE INDEX IF NOT EXISTS council_policy_cohort
     ON council_policy_samples(project,phase,policy_revision,model,observed DESC);
 
+-- Cache only the committed terminal identity and optional bill, not a copy
+-- of a verdict. Forgetting or moving a consenting root deletes its cache.
+-- A NULL model is a retry marker, not a sample or a zero-price execution.
+CREATE TABLE IF NOT EXISTS council_model_usage (
+    work TEXT PRIMARY KEY NOT NULL REFERENCES council_learning_roots(root) ON DELETE CASCADE,
+    run TEXT NOT NULL, model TEXT, cost INTEGER, checked_ms INTEGER NOT NULL
+);
+
 -- Immutable assignments, including shadows. A root cannot change arms, move
 -- to a different trial, or be counted in both discovery and the holdout.
 CREATE TABLE IF NOT EXISTS council_policy_assignments (

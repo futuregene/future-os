@@ -33,3 +33,13 @@ export function readableDeviceName(value: string | null | undefined): string | u
   if (!name) return undefined;
   return ILLEGIBLE.test(name) ? undefined : name;
 }
+
+// Keep the same, truncation-safe prefix on the picker, destination and settings.
+// This is only a display label; routing always uses the original pairing.
+type NamedComputer = { desktopId: string; name?: string | null };
+export function computerLabel(desktops: readonly NamedComputer[], desktopId: string): string {
+  const index = desktops.findIndex(d => d.desktopId === desktopId);
+  const name = readableDeviceName(desktops[index]?.name) ?? desktopId;
+  return index >= 0 && desktops.some((d, i) => i !== index && (readableDeviceName(d.name) ?? d.desktopId) === name)
+    ? `${index + 1} · ${name}` : name;
+}

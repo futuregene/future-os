@@ -1,0 +1,54 @@
+import type { CouncilSnapshot } from "@future-os/remote-protocol";
+import { useLayoutEffect, useRef } from "react";
+import { useAppDialog } from "../../components/useAppDialog";
+import { SettingsSwitch } from "../settings/SettingsPrimitives";
+import type { Controller } from "./useCouncil";
+import { confirmAction, useWords, type Words } from "./ui";
+
+// A native dialog can outlive its draft, project or page. A late confirmation
+// must not send excerpts or replace results after the user navigates away.
+export function useCouncilConfirm(c: Controller, disabled: boolean) {
+  const w = useWords();
+  const confirmation = useRef(0);
+  useLayoutEffect(() => () => { confirmation.current++; }, [disabled]);
+  return (title: string, detail: string, proceed: () => void) => {
+    if (disabled) return;
+    const ticket = ++confirmation.current;
+    confirmAction(w, title, `${c.host}\n${detail}`, () => {
+      if (ticket !== confirmation.current || !c.live()) return;
+      confirmation.current++;
+      proceed();
+    });
+  };
+}
+
+export function deciderHistory(w: Words) {
+  return w("Decider 会将清理后的工作区名称、会话标题、你的需求片段，以及项目名称、目标、描述和工作方向名称发给 Future 平台，消耗账号额度。",
+    "Decider sends cleaned workspace names, titles and excerpts from your requests, plus project names, goals, descriptions and workstream names, to the Future platform. This uses account credits.");
+}
+
+export function DeciderSwitch({ c, host, checking, setting }: {
+  c: Pick<Controller, "blocked" | "send">; host: string; checking: boolean; setting: NonNullable<CouncilSnapshot["decider"]>;
+}) {
+  const w = useWords();
+  const { alert, dialog } = useAppDialog();
+  const disabled = checking || c.blocked("setDecider");
+  const dispatch = w(
+    "在「自动分工」模式下，Decider 可从符合条件的模型中为新工作自动选派模型，无需先请求建议。推荐和自动选派都会将工作阶段、草稿片段和候选模型名称发给 Future 平台。不改变默认模型、固定模型和已有会话的模型。",
+    "In Automatic mode, Decider can choose among eligible models for new work without a suggestion request. For suggestions and automatic selection, it sends the work stage, draft excerpts and candidate model names to the Future platform. Default and fixed models stay unchanged. Existing conversations keep their models.");
+  function change(enabled: boolean) {
+    if (disabled || enabled === setting.enabled) return;
+    const save = () => void c.send({ op: "setDecider", enabled, revision: setting.revision });
+    if (!enabled) { save(); return; }
+    const message = [host, w("整理历史会话或自动整理新会话时：", "For history scans and automatic filing:"), deciderHistory(w), dispatch];
+    alert(w("开启 Decider？", "Enable Decider?"), message.join("\n"), [
+      { text: w("取消", "Cancel"), style: "cancel" }, { text: w("开启", "Enable"), onPress: save },
+    ]);
+  }
+  return <>
+    {dialog}
+    <SettingsSwitch label="Decider" value={setting.enabled} disabled={disabled} onChange={change}
+      description={w("协助整理会话、建议项目和模型。默认关闭，使用时消耗账号额度。",
+        "Helps file conversations and suggest projects and models. Off by default. Uses account credits. ") + dispatch} />
+  </>;
+}

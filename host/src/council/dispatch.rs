@@ -13,6 +13,7 @@ struct Plan {
     project: Option<String>,
     model: Option<String>,
     policy_revision: i64,
+    automatic: Option<reviewer::Reply>,
     read_only: bool,
     project_rev: Option<i64>,
     new_workspace: Option<PathBuf>,
@@ -236,6 +237,7 @@ fn admit_request(
     ledger::settle(tx, &receipt)?;
     Ok(Admission::New(Plan {
         policy_revision,
+        automatic: None,
         read_only,
         receipt,
         session,
@@ -314,6 +316,7 @@ fn prepare(tx: &Transaction<'_>, plan: &Plan, sid: &str, req: &Value) -> Result<
         if req["op"] == "submit" {
             message.push_str(&context(tx, pid, req, field(&plan.receipt, "entryId")?)?);
             message.push_str(&learning::guidance(tx, pid, field(req, "phase")?)?);
+            message.push_str(&reviewer::guidance(tx, pid)?);
         }
     } else if items(&state, "projects")?
         .iter()
@@ -428,8 +431,8 @@ async fn send(who: &Account, req: &Value, mut plan: Plan) -> Result<String> {
         &message,
         (req["op"] == "answer").then_some(&decoded),
         stamp.as_deref(),
-        plan.read_only,
-        move |parent| async move {
+        plan.read_only || plan.automatic==Some(reviewer::Reply::Display),
+        move |(parent,template,environment)| async move {
             database(who, move |db| {
                 mutate(db, |tx| {
                     let session = plan.session.as_deref().ok_or(SCOPE)?;
@@ -440,20 +443,28 @@ async fn send(who: &Account, req: &Value, mut plan: Plan) -> Result<String> {
                     binding::history(tx, session, plan.project.as_deref())?;
                     if input["op"] == "submit" {
                         if let Some(project) = &plan.project {
-                            learning::link(tx, field(&plan.receipt, "entryId")?, project, field(&input, "phase")?)?;
+                            let work=field(&plan.receipt,"entryId")?;
+                            learning::link(tx, work, project, field(&input, "phase")?)?;
+                            reviewer::enroll(tx,work,project,session,&input,environment.as_deref())?;
                         }
                     }
                     let key = field(&input,"requestId")?;
                     if let Some(run) = parent {
+                        if let Some(reply)=plan.automatic {
+                            reviewer::authorize(tx,&input,&run,template,reply,environment.as_deref())?;
+                        } else {
+                            reviewer::manual(tx,&input,&run,template)?;
+                        }
+                        let no_tools=plan.read_only || plan.automatic==Some(reviewer::Reply::Display);
                         let previous=tx.query_row("SELECT t.phase,t.read_only FROM council_receipts r JOIN council_turn_limits t ON r.request_id=t.request WHERE r.session_id=? AND r.run_id=? AND r.status='accepted'",rusqlite::params![session,run],|r|Ok((r.get::<_,String>(0)?,r.get::<_,bool>(1)?))).optional().map_err(storage)?;
                         if let Some((phase,limited))=previous {
                             let preference = plan.project.as_deref().map(|pid|attention::preference(tx,pid,&phase)).transpose()?.flatten();
                             if !plan.read_only && (limited || matches!(preference.as_deref(),Some("lead"|"explore"))) {return Err(CONFLICT.into());}
-                            tx.execute("INSERT INTO council_turn_limits(request,phase,read_only) VALUES(?,?,?)",rusqlite::params![key,phase,plan.read_only]).map_err(storage)?;
+                            tx.execute("INSERT INTO council_turn_limits(request,phase,read_only) VALUES(?,?,?)",rusqlite::params![key,phase,no_tools]).map_err(storage)?;
                         } else if run.starts_with("council_") {
                             return Err(CONFLICT.into());
                         } else {
-                            tx.execute("INSERT INTO council_turn_limits(request,phase,read_only) VALUES(?,'review',?)",rusqlite::params![key,plan.read_only]).map_err(storage)?;
+                            tx.execute("INSERT INTO council_turn_limits(request,phase,read_only) VALUES(?,'review',?)",rusqlite::params![key,no_tools]).map_err(storage)?;
                         }
                         continuation(tx, &input, &run)?;
                     } else {
@@ -470,6 +481,20 @@ async fn send(who: &Account, req: &Value, mut plan: Plan) -> Result<String> {
 }
 
 pub(super) async fn execute(who: &Account, req: Value) -> Result<Value> {
+    execute_inner(who, req, None).await
+}
+
+// Only the monitor can request an automatic answer. A wire field,
+// even one carrying the same name, must never change the provenance.
+pub(super) async fn automatic(who: &Account, req: Value, reply: reviewer::Reply) -> Result<Value> {
+    execute_inner(who, req, Some(reply)).await
+}
+
+async fn execute_inner(
+    who: &Account,
+    req: Value,
+    automatic: Option<reviewer::Reply>,
+) -> Result<Value> {
     let id = field(&req, "requestId")?.to_owned();
     let models = if req["op"] == "submit" && req.get("sessionId").is_none() {
         crate::agent_bridge::list_agent_models()
@@ -488,7 +513,8 @@ pub(super) async fn execute(who: &Account, req: Value) -> Result<Value> {
             None
         };
     let input = req.clone();
-    let plan = match database(who, move |db| {
+    let pool = models.clone();
+    let mut plan = match database(who, move |db| {
         mutate(db, |tx| {
             binding::submit_stamp(tx, &input)?;
             admit_request(tx, &input, &models, default.as_deref())
@@ -499,7 +525,17 @@ pub(super) async fn execute(who: &Account, req: Value) -> Result<Value> {
         Admission::Existing(receipt) => return Ok(receipt),
         Admission::New(plan) => plan,
     };
-    let result = send(who, &req, plan).await;
+    plan.automatic = automatic;
+    // The reservation above deduplicates simultaneous submissions before any
+    // paid selection. Never reroute an explicit model, a reply or a continuation.
+    let result = async {
+        if plan.session.is_none() && req.get("model").is_none() {
+            select_for_new_session(who, &req, &mut plan, pool).await?;
+        }
+        send(who, &req, plan).await
+    }
+    .await;
+
     database(who, move |db| {
         mutate(db, |tx| {
             let mut receipt = ledger::lookup(tx, &id)?.ok_or(STORAGE)?;
@@ -526,8 +562,52 @@ pub(super) async fn execute(who: &Account, req: Value) -> Result<Value> {
                 }
             }
             ledger::settle(tx, &receipt)?;
+            reviewer::settle(tx, &receipt)?;
             Ok(receipt)
         })
     })
     .await
+}
+
+// An unavailable adviser falls back to the user's configured automatic order.
+// A stale policy or revoked consent, however, invalidates the pending choice.
+async fn select_for_new_session(
+    who: &Account,
+    req: &Value,
+    plan: &mut Plan,
+    pool: Vec<String>,
+) -> Result<()> {
+    let phase = field(req, "phase")?.to_owned();
+    let read_only = plan.read_only;
+    let expected = plan.policy_revision;
+    let Some((revision, options)) = database(who, move |db| {
+        let Some(revision) = consent(db)? else {
+            return Ok(None);
+        };
+        if policy::revision(db)? != expected {
+            return Err(CONFLICT.into());
+        }
+        let options = policy::automatic(db, &phase, &pool, read_only)?;
+        Ok((options.len() > 1).then_some((revision, options)))
+    })
+    .await?
+    else {
+        return Ok(());
+    };
+    let choice = advisor::choose_model(who, revision, req, &options)
+        .await
+        .ok()
+        .flatten();
+    database(who, move |db| recheck_choice(db, revision, expected)).await?;
+    if let Some(choice) = choice.filter(|m| options.contains(m)) {
+        plan.model = Some(choice);
+    }
+    Ok(())
+}
+
+fn recheck_choice(db: &Connection, revision: i64, expected: i64) -> Result<()> {
+    if consent(db)? != Some(revision) || policy::revision(db)? != expected {
+        return Err(CONFLICT.into());
+    }
+    Ok(())
 }

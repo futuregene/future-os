@@ -1,6 +1,6 @@
 import type { CouncilMutation, CouncilReceipt, CouncilRequest, CouncilSnapshot } from "@future-os/remote-protocol";
 import type { RemotePeer } from "../remote-peer/remotePeerClient";
-import { councilNewBriefs } from "@future-os/remote-protocol";
+import { councilNewBriefs, councilReadPage, councilResolvePage } from "@future-os/remote-protocol";
 import { useCallback, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAsyncResource } from "../../lib/useAsyncResource";
@@ -36,6 +36,7 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
   const [selection, setSelection] = useState<{ account: Map<string, Book>; target: string }>();
   const [settings, setSettings] = useState(false);
   const [project, setProject] = useState<string>();
+  const [position, setPosition] = useState<{ project?: string; page: number; book?: Book }>();
   const [projection, setProjection] = useState<Projection>();
   const [notice, setNotice] = useState<string>();
   const [failure, setFailure] = useState<string>();
@@ -68,6 +69,8 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
   const active = open || settings;
   const host = target ? t("remote", { name: peer ? peerBadgeText(peer, peer.desktopId) : t("revoked") }) : t("local");
   const current = signedIn && projection?.account === account && projection.target === target && issue !== "revoked" && issue !== "unsupported" ? projection : undefined;
+  const page = position && position.project === project && position.book === current?.book ? position.page : 0;
+  const setPage = (n: number) => setPosition({ project, page: n, book: current?.book });
   const epochRef = useRef(0);
   const sendingRef = useRef(false);
   const readingRef = useRef(false);
@@ -107,7 +110,7 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
       epochRef.current++;
       readingRef.current = false;
     }
-  }, [active, project, reload]);
+  }, [active, project, page, reload]);
 
   usePolling(async () => {
     if (readingRef.current || sendingRef.current)
@@ -146,7 +149,9 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
         setProjection(base);
       if (enabled && active) {
         const memoryProject = current?.scopeId === scopeId ? project : undefined;
-        const snapshot = await councilRequest(target, peer, { op: "snapshot", scopeId, projectId: memoryProject, ...book.receiptPage() });
+        const cached = current?.memoryProject === memoryProject ? current?.snapshot : undefined;
+        const input = { ...councilReadPage(scopeId, memoryProject, page, cached), ...book.receiptPage() };
+        const snapshot = councilResolvePage(input, await councilRequest(target, peer, input), cached);
         if (token !== epochRef.current)
           return;
         const settled = book.reconcile(snapshot.receipts);
@@ -172,7 +177,7 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
     }
   }, active ? 15_000 : 60_000, {
     enabled: signedIn && !issue && !!(preference || preferenceError),
-    deps: [account, target, peer?.bridgeInstanceId, project, active, reload],
+    deps: [account, target, peer?.bridgeInstanceId, project, page, active, reload],
   });
 
   const snapshot = current?.snapshot;
@@ -262,7 +267,9 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
       // Scope/transport/projection failures are possible after admission.
       // Only explicit pre-admission refusals can release without a receipt.
       const reason = /\bCOUNCIL_[A-Z_]+\b/.exec(String(error))?.[0].slice("COUNCIL_".length);
-      if (reason && (/^(?:CONFLICT|INVALID|STALE|NOT_FOUND|AUTH_REQUIRED|FORBIDDEN|MODEL_UNAVAILABLE|PAUSED|TRIAL_BLOCKED|DUTY_BLOCKED|MEMORY_BLOCKED)$/.test(reason) || (change.op === "snooze" && reason === "LIMIT") || (change.op === "controlDuty" && reason === "EXPIRED")))
+      // Enabling review probes the model catalog before the host reserves a receipt.
+      const catalogOffline = change.op === "setReviewPolicy" && change.mode !== "off" && reason === "AGENT_UNAVAILABLE";
+      if (reason && (catalogOffline || /^(?:CONFLICT|INVALID|STALE|NOT_FOUND|AUTH_REQUIRED|FORBIDDEN|MODEL_UNAVAILABLE|PAUSED|TRIAL_BLOCKED|DUTY_BLOCKED|MEMORY_BLOCKED)$/.test(reason) || (change.op === "snooze" && reason === "LIMIT") || (change.op === "controlDuty" && reason === "EXPIRED")))
         book.reconcile([{ requestId, status: "rejected" }]);
       if (code === "access")
         setProjection(undefined);
@@ -328,6 +335,8 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
     at: current?.at,
     locked,
     setProject,
+    page,
+    setPage,
     memoryProject: current?.memoryProject,
     binding: JSON.stringify([target, current?.scopeId]),
     book: current?.book,

@@ -4,6 +4,8 @@ use crate::test_support::agent::TestHome;
 use future_agent::{Manager, Session, SessionEntry};
 use uuid::Uuid;
 
+mod pictures;
+
 const ANSWER: &str = "结果：42\nReviewed totals.";
 const INLINE: &str = "Report: totals by region";
 
@@ -14,6 +16,14 @@ fn fixture() -> Connection {
 }
 
 fn with_reply(reply: &str, continuation: bool) -> Connection {
+    with_blocks(text_blocks(reply), continuation)
+}
+
+fn text_blocks(text: &str) -> Value {
+    json!([{"type":"reasoning","text":"private"},{"type":"text","text":text}])
+}
+
+fn with_blocks(blocks: Value, continuation: bool) -> Connection {
     // Exercise real Agent encoding, including native UUIDs, segmented text and
     // a newer, unrelated run. No live Agent or model calls.
     let manager = Manager::new(crate::future_home_root().join("agent/sessions"));
@@ -36,16 +46,13 @@ fn with_reply(reply: &str, continuation: bool) -> Connection {
         String::new(),
     ));
     let next = format!("council_{}", hash_fields(&[&source, sid, "followup"]));
-    let mut runs = vec![(run.as_str(), reply), ("newer", "unrelated")];
+    let mut runs = vec![(run.as_str(), blocks), ("newer", text_blocks("unrelated"))];
     if continuation {
-        runs.push((&next, ANSWER));
+        runs.push((&next, text_blocks(ANSWER)));
     }
-    for (key, text) in runs {
+    for (key, content) in runs {
         session.entries.push(SessionEntry::run_started(key, 1));
-        let mut answer = SessionEntry::new_assistant(
-            json!([{"type":"reasoning","text":"private"},{"type":"text","text":text}]),
-            vec![],
-        );
+        let mut answer = SessionEntry::new_assistant(content, vec![]);
         answer.meta = Some(json!({"run_id":key}));
         session.entries.push(answer);
         session

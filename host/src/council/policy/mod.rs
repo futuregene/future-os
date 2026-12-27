@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 
 mod experiments;
+mod history;
 mod reflection;
 #[cfg(test)]
 mod tests;
@@ -143,6 +144,38 @@ fn load(db: &Connection) -> Result<Policy, String> {
     let policy: Policy = serde_json::from_str(&payload).map_err(storage)?;
     policy.validate().map_err(storage)?;
     Ok(policy)
+}
+
+pub(super) fn refresh_profiles(db: &mut Connection, at: i64) -> Result<(), String> {
+    history::refresh(db, at)
+}
+
+pub(super) fn profiles(db: &Connection) -> Result<Vec<Value>, String> {
+    history::profiles(db, super::now())
+}
+
+// This list can leave the host. Never encode local evidence in its order.
+pub(super) fn automatic(
+    db: &Connection,
+    phase: &str,
+    models: &[String],
+    read_only: bool,
+) -> Result<Vec<String>, String> {
+    let policy = load(db)?;
+    if policy.mode != "auto" {
+        return Ok(Vec::new());
+    }
+    Ok(policy
+        .profiles
+        .into_iter()
+        .filter(|p| {
+            !p.local_only
+                && models.contains(&p.model)
+                && p.phases.iter().any(|s| s == phase)
+                && (!read_only || future_agent::rpc::council::tool_free_model(&p.model))
+        })
+        .map(|p| p.model)
+        .collect())
 }
 
 pub(super) fn revision(db: &Connection) -> Result<i64, String> {
@@ -321,7 +354,9 @@ pub(crate) fn select_scoped(
             experiments::reserve(db, &policy, &trial, grant)?
         } else {
             experiments::shadow(db, &policy, request, base, allowed)?;
-            base.clone()
+            // Only the local fallback changes. A separately authorized Decider
+            // retains its ordinary pool and can still return a definite choice.
+            history::preferred(db, &policy, request, base, allowed)?.unwrap_or_else(|| base.clone())
         });
     } else {
         if permit.is_some() {

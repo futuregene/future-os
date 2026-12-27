@@ -136,7 +136,7 @@ test("Council settings expose defaults and phase picks before the advanced pool,
   expect(props.onSettings).toHaveBeenCalled();
   act(() => tree.unmount()); await mount(settings());
   expect(messages()).toContain("Existing ones keep their model");
-  await pick("Default model · Computer default", "provider/main"); await press("Suggest");
+  await pick("Coordinator model · Computer default", "provider/main"); await press("Advanced settings"); await press("Suggest");
   expect(messages()).toContain("Suggest a model by phase");
   await pick("Plan · Unassigned", "local/check");
   expect(action("Automatic").props.selected).toBe(true);

@@ -1,8 +1,9 @@
-import type { CouncilDiscovery, CouncilRequest, CouncilSnapshot } from "@future-os/remote-protocol";
+import type { CouncilDiscovery, CouncilProject, CouncilRequest, CouncilSnapshot } from "@future-os/remote-protocol";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AppState, Text, View } from "react-native";
 import type { RemoteControls } from "../../remote/RemoteContext";
 import { ProjectIdea } from "./GettingStarted";
+import { deciderHistory, useCouncilConfirm } from "./Decider";
 import type { Tab } from "./routes";
 import type { Controller } from "./useCouncil";
 import { Action, Card, Content, useInk, useStyles, useWords } from "./ui";
@@ -23,15 +24,18 @@ export function useDiscovery({ desktopId, board, visible, projects, synced, requ
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const [skipping, skip] = useState(false);
+  const [pending, setPending] = useState<{ board?: CouncilSnapshot; project: CouncilProject }>();
+  const decider = !!board?.decider?.enabled;
   const fence = useRef(0);
   const inFlight = useRef(false);
   const enabled = active && visible;
   const current = page?.board === board ? page : undefined;
   const status = current?.value ?? board?.discovery;
   const loaded = current?.loaded;
+  if (pending && (!enabled || board !== pending.board)) setPending(undefined);
   if (page && !current) setPage(undefined);
   if (current && loaded && !projects) setPage({ ...current, loaded: false, value: { ...current.value, groups: [] } });
-  const generating = !!status && (following ?? (status.state !== "ready" && status.state !== "skipped"));
+  const generating = !!status && (!!pending || (following ?? (status.state !== "ready" && status.state !== "skipped")));
   if (status && following === undefined) follow(generating);
   useEffect(() => {
     const sub = AppState.addEventListener("change", state => setActive(state === "active"));
@@ -39,20 +43,25 @@ export function useDiscovery({ desktopId, board, visible, projects, synced, requ
   }, []);
   useLayoutEffect(() => () => { fence.current++; }, [board, enabled, projects]);
 
-  const run = useCallback(async (action: Command, index = 0) => {
+  const run = useCallback(async (action: Command, index = 0, project?: CouncilProject) => {
     if (!enabled || !board || !status || inFlight.current) return;
     const ticket = fence.current;
     inFlight.current = true;
     setBusy(true); setFailed(false);
     if (action === "restart") follow(true);
     try {
-      const reply = await request(desktopId, { op: "discoverProjects", action, scopeId: board.scopeId, generation: status.generation, page: index });
+      const reply = await request(desktopId, { op: "discoverProjects", action, scopeId: board.scopeId, generation: status.generation, page: index,
+        ...(project && { projectId: project.id, projectRevision: project.revision }) });
       if (ticket !== fence.current) return;
       if (!reply.signedIn || !reply.enabled || reply.scopeId !== board.scopeId) {
         setFailed(true); void refresh(); return;
       }
       const value = reply.discovery;
-      if (!value || value.state === "new") { setFailed(true); return; }
+      const expected = action === "poll" ? status.targetId : project?.id;
+      if (!value || value.state === "new" || (expected && value.targetId !== expected && value.state !== "skipped")
+          || (value.targetId && value.groups.some(g => g.projectId !== value.targetId || g.generation !== value.generation))) {
+        setFailed(true); return;
+      }
       setPage({ board, value, loaded: value.state === "ready" });
       if (value.state === "skipped") { follow(false); setTab("today"); }
       else if (value.state === "ready") {
@@ -64,7 +73,8 @@ export function useDiscovery({ desktopId, board, visible, projects, synced, requ
     } catch (error) {
       if (ticket === fence.current) {
         setFailed(true);
-        if (error instanceof Error && /COUNCIL_(SCOPE|AUTH|SIGN_IN|DISABLED|FORBIDDEN|ACCESS)/.test(error.message)) void refresh();
+        if (project) follow(false);
+        if (project || (error instanceof Error && /COUNCIL_(SCOPE|AUTH|SIGN_IN|DISABLED|FORBIDDEN|ACCESS)/.test(error.message))) void refresh();
       }
     } finally {
       inFlight.current = false;
@@ -74,10 +84,16 @@ export function useDiscovery({ desktopId, board, visible, projects, synced, requ
   }, [synced, board, desktopId, enabled, refresh, request, setTab, status]);
 
   useEffect(() => {
+    // Wait for navigation out of detail before starting. A new snapshot or
+    // loss of visibility invalidates the confirmation instead of replaying it.
+    if (pending) {
+      const timer = setTimeout(() => { setPending(undefined); void run("restart", 0, pending.project); }, 0);
+      return () => clearTimeout(timer);
+    }
     if (!enabled || busy || !status) return;
     if (failed && !skipping) return;
     const running = generating && status.state === "running";
-    const start = generating && status.state === "new";
+    const start = generating && status.state === "new" && !decider;
     const load = (generating || projects) && !loaded && status.state === "ready";
     // A summary cannot finish an in-progress visit. Ask for the current
     // generation explicitly, even if another device skipped the scan.
@@ -85,9 +101,12 @@ export function useDiscovery({ desktopId, board, visible, projects, synced, requ
     if (!skipping && !start && !running && !load && !skipped) return;
     const timer = setTimeout(() => void run(skipping ? "skip" : start ? "start" : "poll"), running && !skipping ? 1000 : 0);
     return () => clearTimeout(timer);
-  }, [enabled, busy, failed, generating, loaded, projects, run, skipping, status]);
+  }, [enabled, busy, failed, generating, loaded, projects, run, skipping, status, decider, pending]);
 
-  return { status, generating, busy, failed, enabled, skipping, run, skip: () => skip(true),
+  const target = board?.projects.find(p => p.id === status?.targetId);
+  return { status, generating, busy, failed, enabled, skipping, decider, target, run, skip: () => skip(true),
+    canFind: active && !busy && !!status && status.state !== "running",
+    find: (project: CouncilProject) => setPending({ project, board }),
     leave: () => { follow(false); setTab("today"); },
     results: enabled && !busy && !failed && loaded ? status : undefined };
 }
@@ -108,9 +127,12 @@ export function Generating({ scan }: { scan: Scan }) {
   const status = scan.status!;
   const { state, total, processed } = status;
   const error = state === "error" || scan.failed;
+  const prompt = scan.decider && state === "new" && !error;
+  const cannotRetry = !!status.targetId && (!scan.target || scan.target.paused);
   return <Content testID="council-generating">
     <View style={[s.group, { paddingTop: 36 }]}>
-      <Text accessibilityRole="header" style={s.hero}>{w("正在整理历史会话", "Organizing conversation history")}</Text>
+      <Text accessibilityRole="header" style={s.hero}>{prompt ? w("整理历史会话？", "Organize conversation history?") : w("正在整理历史会话", "Organizing conversation history")}</Text>
+      {scan.target && <Text style={s.title}>{scan.target.name}</Text>}
       <Text style={s.text}>{w("工作电脑先看工作区、会话标题和你最早说明需求的两条消息，不足两条也可以。需要时再看你后续的消息，不读助手回复。", "Your work computer starts with the workspace, title and up to two of your earliest messages that describe the task. It can read more of your messages if needed, never assistant replies.")}</Text>
       <Card>
         <Counts status={status} />
@@ -118,10 +140,13 @@ export function Generating({ scan }: { scan: Scan }) {
           style={{ height: 6, borderRadius: 3, backgroundColor: ink.wash }}>
           <View style={{ flex: 1, width: `${total ? 100 * processed / total : 0}%`, borderRadius: 3, backgroundColor: ink.accent }} />
         </View>
-        <Text style={s.hint}>{w("在工作电脑上整理。你确认后才会创建项目或加入会话。已有会话不会换项目。", "Your computer organizes suggestions locally. You confirm before creating projects or adding conversations. Conversations already in a project stay there.")}</Text>
+        {scan.decider ? <Text style={s.warn}>{deciderHistory(w)}</Text> : <Text style={s.hint}>{w("在工作电脑上整理。", "Your computer organizes suggestions locally.")}</Text>}
+        <Text style={s.hint}>{w("你确认后才会创建项目或加入会话。已有会话不会换项目。", "You confirm before creating projects or adding conversations. Conversations already in a project stay there.")}</Text>
       </Card>
       {error && <Text accessibilityRole="alert" style={s.warn}>{scan.failed ? w("暂时无法获取进度，请重试。", "Could not check progress. Please retry.") : w("整理未完成，可以重新开始。", "The scan stopped before it finished.")}</Text>}
-      {error && <Action primary label={w("重试", "Retry")} disabled={scan.busy || !scan.enabled} onPress={() => void scan.run(state === "error" ? "restart" : state === "new" ? "start" : "poll")} />}
+      {prompt && <Action primary label={w("开始整理", "Start scan")} disabled={scan.busy || !scan.enabled} onPress={() => void scan.run("start")} />}
+      {error && <Action primary label={w("重试", "Retry")} disabled={scan.busy || !scan.enabled || cannotRetry}
+        onPress={() => void (state === "error" ? scan.run("restart", 0, scan.target) : scan.run(state === "new" ? "start" : "poll"))} />}
       <Action testID="council-discovery-skip" label={w("跳过", "Skip")} disabled={!scan.enabled || scan.skipping} onPress={scan.skip} />
       {(!scan.enabled || scan.failed) && <Action label={w("先看奏折", "Go to Today")} onPress={scan.leave} />}
     </View>
@@ -131,16 +156,29 @@ export function Generating({ scan }: { scan: Scan }) {
 export function Suggestions({ c, scan }: { c: Controller; scan: Scan }) {
   const s = useStyles(); const w = useWords();
   const { results, run, busy, enabled, failed } = scan;
+  const rescan = scan.status?.targetId ? w("整理全部", "Rescan all") : w("重新整理", "Rescan");
+  const ask = useCouncilConfirm(c, busy || !enabled);
+  function restart() {
+    if (!scan.decider && !scan.status?.targetId) { void run("restart"); return; }
+    const detail = w("将重新整理所有项目，替换上次的建议。", "Rescan all projects and replace previous suggestions?");
+    ask(rescan, scan.decider ? `${detail}\n${deciderHistory(w)}` : detail, () => void run("restart"));
+  }
   return <View testID="council-project-ideas" style={s.group}>
     <View style={s.row}>
-      <Text style={[s.title, s.fill]}>{w("项目整理建议", "Project suggestions")}{results && ` · ${results.count}`}</Text>
-      <Action testID="council-discovery-restart" label={w("重新整理", "Rescan")} disabled={busy || !enabled} onPress={() => void run("restart")} />
+      <Text style={[s.title, s.fill]}>{scan.status?.targetId ? w("相关会话", "Related conversations") : w("项目整理建议", "Project suggestions")}{results && ` · ${results.count}`}</Text>
+      <Action testID="council-discovery-restart" label={rescan} disabled={busy || !enabled} onPress={restart} />
     </View>
-    {failed && <Action label={w("重试", "Retry")} disabled={!enabled} onPress={() => void run("poll")} />}
+    {scan.target && <Text style={s.accent} numberOfLines={1}>{scan.target.name}</Text>}
+    {scan.decider && <Text style={s.hint}>{w("重新整理会消耗账号额度，并将会话和项目信息片段发给 Future 平台的 Decider。", "Rescanning sends conversation excerpts and project details to Decider on the Future platform and uses account credits.")}</Text>}
+    {failed && <>
+      <Text style={s.warn}>{w("未能更新建议。请重新核对项目后再查找。", "Couldn’t update suggestions. Check the project before searching again.")}</Text>
+      <Action label={w("重试", "Retry")} disabled={!enabled} onPress={() => void run("poll")} />
+    </>}
     {busy && <Text style={s.hint}>{w("正在获取项目建议…", "Loading suggestions…")}</Text>}
     {results && <>
       <Counts status={results} />
-      <Text style={s.hint}>{results.count ? w("请核对要加入项目的会话。确认后才生效，原会话保留。", "Review and confirm which conversations to include. History stays in place.") : w("没有找到新的项目。", "No new projects found.")}</Text>
+      <Text style={s.hint}>{results.targetId && !results.groups.length ? w("暂无可加入的相关会话。", "No related conversations to add.")
+        : results.count ? w("请核对要加入项目的会话。确认后才生效，原会话保留。", "Review and confirm which conversations to include. History stays in place.") : w("没有找到新的项目。", "No new projects found.")}</Text>
       {results.stale > 0 && <Text style={s.warn}>{w(`本页有 ${results.stale} 组会话已变更或隐藏，请重新整理。`, `${results.stale} groups on this page changed or were hidden. Rescan to update them.`)}</Text>}
       {results.pages > 1 && <View style={s.wrap}>
         <Action label={w("上一页", "Previous")} disabled={!results.page} onPress={() => void run("poll", results.page - 1)} />

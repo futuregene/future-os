@@ -5,7 +5,9 @@ pub(super) mod badge;
 mod catalog;
 mod choice;
 pub(super) mod history;
-pub(crate) use catalog::{discover, sessions_page};
+#[cfg(test)]
+use catalog::discover;
+pub(crate) use catalog::sessions_page;
 #[cfg(test)]
 mod tests;
 
@@ -198,7 +200,16 @@ fn question(source: &Source, state: &State, entry: &Entry, text: &str) -> Option
     choice::parse(text, id)
 }
 
-async fn project(mut agent: AgentClient, source: &Source, row: Summary) -> Result<Option<Value>> {
+async fn project(agent: AgentClient, source: &Source, row: Summary) -> Result<Option<Value>> {
+    Box::pin(project_with_template(agent, source, row, &mut None)).await
+}
+
+async fn project_with_template(
+    mut agent: AgentClient,
+    source: &Source,
+    row: Summary,
+    format: &mut Option<&'static str>,
+) -> Result<Option<Value>> {
     if !visible(&row.id, source).map_err(|_| UNAVAILABLE)? {
         return Ok(None);
     }
@@ -259,6 +270,7 @@ async fn project(mut agent: AgentClient, source: &Source, row: Summary) -> Resul
                 value.as_object_mut().unwrap().remove("submitStamp");
             }
             if let Some(q) = question(source, &current, &entry, &text) {
+                *format = super::reviewer::template(&text);
                 value["summary"] = json!(q.title.chars().take(320).collect::<String>());
                 value["question"] = json!(q);
                 value["status"] = json!("waiting");
@@ -339,6 +351,33 @@ async fn submit(
     .await
 }
 
+// Bind a tool-using continuation to the actual workspace, account database,
+// model and permission boundary at submission. A settings change, CLI adapter,
+// read-only turn or changed workspace cannot produce an equivalent grant.
+fn environment(source: &Source, state: &State, read_only: bool) -> Option<String> {
+    if read_only
+        || state.permission_level != "workspace"
+        || !tool_free_model(&state.model)
+        || state.cwd.is_empty()
+    {
+        return None;
+    }
+    Some(identity(
+        "review-workspace-v1",
+        &[
+            &source.database,
+            &source.generation,
+            &state.agent_instance_id,
+            &state.cwd,
+            &state.model,
+            &state.permission_level,
+            state.sandbox_tier.as_deref()?,
+            &state.created_by,
+            &state.source_meta.to_string(),
+        ],
+    ))
+}
+
 /// Run the host's final scope check after all discovery RPCs. The source run
 /// comes from the same Agent entry used to reconstruct the accepted choice.
 pub(super) async fn submit_checked<F, Fut>(
@@ -351,7 +390,7 @@ pub(super) async fn submit_checked<F, Fut>(
     check: F,
 ) -> Result<String>
 where
-    F: FnOnce(Option<String>) -> Fut,
+    F: FnOnce((Option<String>, Option<&'static str>, Option<String>)) -> Fut,
     Fut: std::future::Future<Output = Result<()>>,
 {
     if !key_ok(session_id)
@@ -414,10 +453,12 @@ where
         return Err(UNAVAILABLE.into());
     }
     let parent = entry.as_ref().and_then(|e| e.run_id.clone());
+    let mut template = None;
     let (message, choice, policy, expectation) = if let Some(input) = answer {
         let entry = entry.ok_or(STALE)?;
         let reply = reply_text(&entry).ok_or(STALE)?;
         let q = question(&source, &current, &entry, &reply).ok_or(STALE)?;
+        template = super::reviewer::template(&reply);
         let expected = q.id.clone();
         let (message, choice) = q.answer(input, text)?;
         (message, Some(choice), ANSWER_V2, expected)
@@ -458,7 +499,7 @@ where
     );
     prompt.client_request_id = run.clone();
     prompt.entry_id = expectation;
-    check(parent).await?;
+    check((parent, template, environment(&source, &current, read_only))).await?;
     let receipt = execute(&mut agent, prompt).await?;
     decode::decode_prompt_ack(&receipt)
         .filter(|ack| {
@@ -483,6 +524,12 @@ async fn catalog_model(agent: &mut AgentClient, model: Option<&str>) -> Result<S
         return Err(MODEL.into());
     }
     Ok(selected.to_owned())
+}
+
+pub(super) async fn review_model(model: &str) -> Result<()> {
+    catalog_model(&mut client().await?, Some(model))
+        .await
+        .map(|_| ())
 }
 
 pub(crate) async fn default_model() -> Result<String> {

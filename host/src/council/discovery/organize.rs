@@ -1,14 +1,15 @@
-//! Optional, account-local filing, not a second discovery job. A claim charges
+//! Account-local filing, not a second discovery job. A claim charges
 //! the interval up front (even on failure); its write authority expires much
 //! sooner. Only ids, history versions and opaque topic hints survive a miss.
-use super::planner;
 use super::{
     cluster, database, history, mutate, now, require_enabled, storage, Account, Result, STORAGE,
 };
-use crate::council::{ledger, workstreams};
+use super::{matching, planner};
+use crate::council::decisions;
+use crate::council::{binding, field, ledger, workstreams, INVALID};
 use futures::{stream, StreamExt};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
-use serde_json::json;
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, time::Duration};
 use tokio::time::timeout;
@@ -21,14 +22,31 @@ const LEASE: i64 = 60_000;
 const WINDOW: usize = 12;
 const STALE: &str = "COUNCIL_STALE";
 
+// Keep 0 (off) and 1 (explicit opt-in) wire-compatible with old ledgers.
+// Older workers only claim enabled=1; they must never interpret the new
+// text-only default (2) as permission to start model automation.
 pub(in crate::council) fn init(db: &Connection) -> Result<()> {
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS council_organizer(
            id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL,
            token TEXT NOT NULL, started INTEGER NOT NULL, cursor TEXT NOT NULL);
-         INSERT OR IGNORE INTO council_organizer VALUES(1,0,'',0,'');
+         INSERT OR IGNORE INTO council_organizer
+           SELECT 1,CASE WHEN EXISTS(SELECT 1 FROM council_settings WHERE enabled=1)
+                          OR EXISTS(SELECT 1 FROM council_receipts)
+                          OR EXISTS(SELECT 1 FROM council_projects)
+                         THEN 0 ELSE 2 END,'',0,'';
          CREATE TABLE IF NOT EXISTS council_organizer_seen(
            session TEXT PRIMARY KEY NOT NULL, version TEXT NOT NULL, hint BLOB);
+         CREATE TABLE IF NOT EXISTS council_filing_suggestions(
+           session TEXT PRIMARY KEY NOT NULL REFERENCES council_organizer_seen(session) ON DELETE CASCADE,
+           project TEXT NOT NULL REFERENCES council_projects(id) ON DELETE CASCADE,
+           generation TEXT NOT NULL, scope TEXT NOT NULL, stamp BLOB NOT NULL);
+         CREATE INDEX IF NOT EXISTS council_filing_project ON council_filing_suggestions(project);
+         CREATE TRIGGER IF NOT EXISTS council_filing_edit AFTER UPDATE OF name,goal,description,paused ON council_projects
+           BEGIN DELETE FROM council_organizer_seen WHERE session IN (
+             SELECT session FROM council_filing_suggestions WHERE project=NEW.id); END;
+         CREATE TRIGGER IF NOT EXISTS council_filing_member AFTER INSERT ON council_memberships
+           BEGIN DELETE FROM council_organizer_seen WHERE session=NEW.session_id; END;
          CREATE TABLE IF NOT EXISTS council_direction_seen(
            session TEXT PRIMARY KEY REFERENCES council_memberships(session_id) ON DELETE CASCADE,
            version TEXT NOT NULL);
@@ -58,14 +76,37 @@ pub(in crate::council) fn configure(tx: &Transaction<'_>, enabled: bool) -> Resu
     if enabled {
         require_enabled(tx)?;
     }
-    tx.execute("UPDATE council_organizer SET enabled=?", [enabled])
-        .map_err(storage)?;
+    tx.execute(
+        "UPDATE council_organizer SET enabled=?1,token=CASE WHEN enabled=?1 THEN token ELSE '' END",
+        [enabled],
+    )
+    .map_err(storage)?;
+    Ok(())
+}
+
+// A separate operation fails closed on hosts that only understand a boolean.
+pub(in crate::council) fn resume_local(tx: &Transaction<'_>) -> Result<()> {
+    require_enabled(tx)?;
+    tx.execute(
+        "UPDATE council_organizer SET enabled=2,token='',started=0,cursor='' WHERE enabled<>2",
+        [],
+    )
+    .map_err(storage)?;
     Ok(())
 }
 
 pub(in crate::council) fn enabled(db: &Connection) -> Result<bool> {
     db.query_row(
-        "SELECT enabled FROM council_organizer WHERE id=1",
+        "SELECT enabled IN (1,2) FROM council_organizer WHERE id=1",
+        [],
+        |r| r.get(0),
+    )
+    .map_err(storage)
+}
+
+pub(in crate::council) fn local_only(db: &Connection) -> Result<bool> {
+    db.query_row(
+        "SELECT enabled=2 FROM council_organizer WHERE id=1",
         [],
         |r| r.get(0),
     )
@@ -74,23 +115,27 @@ pub(in crate::council) fn enabled(db: &Connection) -> Result<bool> {
 
 #[derive(Clone)]
 struct Claim {
+    local_only: bool,
     token: String,
     cursor: String,
+    revision: Option<i64>,
 }
 
 fn claim(db: &Connection, scope: &str, at: i64) -> Result<Option<Claim>> {
     db.query_row(
         "UPDATE council_organizer SET token=hex(randomblob(16)),started=?1
-         WHERE enabled=1 AND (started<=?1-?2 OR started>?1)
+         WHERE enabled IN (1,2) AND (started<=?1-?2 OR started>?1)
            AND EXISTS(SELECT 1 FROM council_settings WHERE enabled=1)
            AND EXISTS(SELECT 1 FROM council_login WHERE scope=?3)
            AND EXISTS(SELECT 1 FROM council_discovery WHERE state='ready')
-         RETURNING token,cursor",
+         RETURNING token,cursor,CASE WHEN enabled=1 THEN (SELECT revision FROM council_decider WHERE enabled=1) END,enabled=2",
         params![at, INTERVAL, scope],
         |r| {
             Ok(Claim {
                 token: r.get(0)?,
                 cursor: r.get(1)?,
+                revision: r.get(2)?,
+                local_only: r.get(3)?,
             })
         },
     )
@@ -102,12 +147,18 @@ impl Claim {
     fn check(&self, db: &Connection, scope: &str, at: i64) -> Result<()> {
         let valid: bool = db
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM council_organizer WHERE enabled=1 AND token=?1
+                "SELECT EXISTS(SELECT 1 FROM council_organizer WHERE enabled=?5 AND token=?1
              AND started<=?2 AND started>?2-?3
              AND EXISTS(SELECT 1 FROM council_login WHERE scope=?4)
              AND EXISTS(SELECT 1 FROM council_settings WHERE enabled=1)
              AND EXISTS(SELECT 1 FROM council_discovery WHERE state='ready'))",
-                params![self.token, at, LEASE, scope],
+                params![
+                    self.token,
+                    at,
+                    LEASE,
+                    scope,
+                    if self.local_only { 2 } else { 1 }
+                ],
                 |r| r.get(0),
             )
             .map_err(storage)?;
@@ -140,17 +191,179 @@ impl Claim {
 }
 
 // No inference from a missing current membership: a tombstone, a previous
-// send (including pending/unknown), or a duty is a durable veto.
+// send (including pending/unknown), or a duty is a durable veto. Both
+// general and targeted review lists own their candidates until replaced.
+// Older generations predate the per-session stream index; check their JSON.
 fn untouched(db: &Connection, id: &str) -> Result<bool> {
-    db.query_row(
+    db.prepare_cached(
         "SELECT NOT EXISTS(SELECT 1 FROM council_memberships WHERE session_id=?1)
+            AND NOT EXISTS(SELECT 1 FROM council_suggested_streams WHERE session=?1)
+            AND (EXISTS(SELECT 1 FROM council_suggested_streams) OR NOT EXISTS(
+                SELECT 1 FROM council_suggestions g,json_each(g.members) member
+                WHERE json_extract(member.value,'$[0]')=?1))
             AND NOT EXISTS(SELECT 1 FROM council_binding_epochs WHERE session=?1 AND epoch<>0)
             AND NOT EXISTS(SELECT 1 FROM council_binding_context WHERE session=?1)
             AND NOT EXISTS(SELECT 1 FROM council_receipts WHERE session_id=?1)
             AND NOT EXISTS(SELECT 1 FROM council_attention_snoozes WHERE session_id=?1)
             AND NOT EXISTS(SELECT 1 FROM council_care_duties WHERE json_extract(record,'$.duty.sourceId')=?1)",
-        [id], |r| r.get(0),
-    ).map_err(storage)
+    ).map_err(storage)?.query_row([id], |r| r.get(0)).map_err(storage)
+}
+
+// Only IDs leave this module. No joins to memory bodies, bindings, or
+// workstreams are needed to index a possible destination. Recheck the same
+// ledger vetoes as filing; a suggestion is never a source of membership.
+pub(in crate::council) fn suggestions(db: &Connection) -> Result<Vec<Value>> {
+    let mut query = db
+        .prepare(
+            "SELECT f.session,f.project,p.name FROM council_filing_suggestions f
+         JOIN council_discovery d ON d.generation=f.generation AND d.state='ready'
+         JOIN council_login l ON l.scope=f.scope
+         JOIN council_projects p ON p.id=f.project AND p.paused=0
+         JOIN council_memory_projects m ON m.project_id=f.project AND m.removed=0
+         WHERE EXISTS(SELECT 1 FROM council_organizer WHERE enabled IN (1,2))
+           AND EXISTS(SELECT 1 FROM council_settings WHERE enabled=1)
+         ORDER BY f.session",
+        )
+        .map_err(storage)?;
+    let mut rows = query.query([]).map_err(storage)?;
+    let mut names = BTreeMap::new();
+    let mut result = Vec::new();
+    while let Some(row) = rows.next().map_err(storage)? {
+        // Include paused projects and spelling aliases in the ambiguity veto.
+        if names.is_empty() {
+            let mut all = db
+                .prepare("SELECT name FROM council_projects")
+                .map_err(storage)?;
+            let labels = all
+                .query_map([], |r| r.get::<_, String>(0))
+                .map_err(storage)?;
+            for label in labels {
+                let key = cluster::product_key(&label.map_err(storage)?.trim().to_lowercase());
+                *names.entry(key).or_insert(0usize) += 1;
+            }
+        }
+        let session: String = row.get(0).map_err(storage)?;
+        let project: String = row.get(1).map_err(storage)?;
+        let name: String = row.get(2).map_err(storage)?;
+        let key = cluster::product_key(&name.trim().to_lowercase());
+        if names.get(&key) == Some(&1) && untouched(db, &session)? {
+            result.push(json!({"sessionId":session,"projectId":project}));
+        }
+    }
+    Ok(result)
+}
+
+// Match against the same visible Agent snapshot, before binding wraps its
+// stamps. Never reveal the ID of an archived, unavailable or changed session.
+pub(in crate::council) fn visible_suggestions(
+    db: &Connection,
+    sessions: &[Value],
+) -> Result<Vec<Value>> {
+    let candidates = suggestions(db)?;
+    if candidates.is_empty() {
+        return Ok(candidates);
+    }
+    let mut stamps = BTreeMap::new();
+    for session in sessions {
+        let Some(id) = session["id"].as_str() else {
+            continue;
+        };
+        let stamp = session["submitStamp"].as_str().filter(|s| {
+            !s.is_empty()
+                && session["question"].is_null()
+                && matches!(
+                    session["status"].as_str(),
+                    Some("idle" | "completed" | "failed")
+                )
+        });
+        // Ambiguous probes are not evidence, even if one row is eligible.
+        stamps
+            .entry(id)
+            .and_modify(|prior| *prior = None)
+            .or_insert(stamp);
+    }
+    let mut result = Vec::new();
+    // Older cache entries hold only the 32-byte Agent digest. New ones
+    // also bind the 16-byte identity of this particular proposal.
+    let mut check = db
+        .prepare(
+            "SELECT json_array(f.scope,f.generation,hex(f.stamp),s.version,p.name,p.revision,m.revision)
+             FROM council_filing_suggestions f
+             JOIN council_organizer_seen s ON s.session=f.session AND s.version<>''
+             JOIN council_projects p ON p.id=f.project
+             JOIN council_memory_projects m ON m.project_id=f.project
+             WHERE f.session=? AND f.project=? AND length(f.stamp) IN (32,48)
+               AND substr(f.stamp,-32)=?",
+        )
+        .map_err(storage)?;
+    for mut candidate in candidates {
+        let id = field(&candidate, "sessionId")?;
+        let project = field(&candidate, "projectId")?;
+        let Some(Some(raw)) = stamps.get(id) else {
+            continue;
+        };
+        let Some(versions) = check
+            .query_row(params![id, project, Sha256::digest(raw).as_slice()], |r| {
+                r.get::<_, String>(0)
+            })
+            .optional()
+            .map_err(storage)?
+        else {
+            continue;
+        };
+        // Bind only the submit stamp, never a question or memory body. This
+        // includes the ledger's private salt and the current membership epoch.
+        let mut bound = json!({"id":id,"submitStamp":raw});
+        binding::project(db, std::slice::from_mut(&mut bound))?;
+        let input = json!([
+            "council-filing-v1",
+            id,
+            project,
+            versions,
+            bound["submitStamp"]
+        ]);
+        candidate["stamp"] = format!("{:x}", Sha256::digest(input.to_string())).into();
+        result.push(candidate);
+    }
+    Ok(result)
+}
+
+// The caller has reserved this request and checked the duty under the same
+// immediate transaction. Never fall back to a plain assignment on a miss.
+pub(in crate::council) fn confirm(
+    tx: &Transaction<'_>,
+    req: &Value,
+    probed: &[Value],
+) -> Result<Value> {
+    if req["op"] != "confirmFiling" {
+        return Err(INVALID.into());
+    }
+    let session = field(req, "sessionId")?;
+    let project = field(req, "projectId")?;
+    let stamp = field(req, "stamp")?;
+    let request = field(req, "requestId")?;
+    if let Some(scope) = req.get("scopeId") {
+        let current: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM council_login WHERE scope=?)",
+                [scope.as_str().ok_or(INVALID)?],
+                |r| r.get(0),
+            )
+            .map_err(storage)?;
+        if !current {
+            return Err(STALE.into());
+        }
+    }
+    if !visible_suggestions(tx, probed)?.iter().any(|row| {
+        row["sessionId"] == session && row["projectId"] == project && row["stamp"] == stamp
+    }) {
+        return Err(STALE.into());
+    }
+    ledger::apply(
+        tx,
+        &json!({"op":"assign","requestId":request,"sessionId":session,
+        "projectId":project,"previousProjectId":null}),
+    )
 }
 
 #[derive(PartialEq)]
@@ -158,8 +371,10 @@ struct Project {
     id: String,
     name: String,
     key: String,
-    blocked: bool,
+    paused: bool,
+    memory_revision: Option<i64>,
     goal: String,
+    description: String,
     revision: i64,
     stream_revision: i64,
     streams: Vec<String>,
@@ -167,8 +382,8 @@ struct Project {
 
 fn projects(db: &Connection) -> Result<Vec<Project>> {
     let mut q = db.prepare(
-        "SELECT id,name,paused OR EXISTS(SELECT 1 FROM council_memory_projects WHERE project_id=p.id), goal, revision
-         FROM council_projects p ORDER BY id",
+        "SELECT p.id,p.name,p.paused OR coalesce(m.removed,0),p.goal,p.revision,p.description,m.revision
+         FROM council_projects p LEFT JOIN council_memory_projects m ON m.project_id=p.id ORDER BY p.id",
     ).map_err(storage)?;
     let rows = q
         .query_map([], |r| {
@@ -176,9 +391,11 @@ fn projects(db: &Connection) -> Result<Vec<Project>> {
                 id: r.get(0)?,
                 name: r.get(1)?,
                 key: r.get::<_, String>(1)?.trim().to_lowercase(),
-                blocked: r.get(2)?,
+                paused: r.get(2)?,
+                memory_revision: r.get(6)?,
                 goal: r.get(3)?,
                 revision: r.get(4)?,
+                description: r.get(5)?,
                 stream_revision: 0,
                 streams: vec![],
             })
@@ -194,13 +411,21 @@ fn projects(db: &Connection) -> Result<Vec<Project>> {
     Ok(result)
 }
 
+fn summary(value: &str) -> String {
+    let text: String = history::clean_turn(value).chars().take(120).collect();
+    history::clean_label(&text)
+}
+
 fn available(projects: &[Project]) -> Vec<planner::Target> {
     projects
         .iter()
-        .filter(|p| !p.blocked && !history::clean_label(&p.name).is_empty())
+        .filter(|p| {
+            !p.paused && p.memory_revision.is_none() && !history::clean_label(&p.name).is_empty()
+        })
         .map(|p| planner::Target {
             name: p.name.clone(),
-            goal: history::clean_label(&p.goal),
+            goal: summary(&p.goal),
+            description: summary(&p.description),
             workstreams: p
                 .streams
                 .iter()
@@ -210,13 +435,24 @@ fn available(projects: &[Project]) -> Vec<planner::Target> {
         })
         .collect()
 }
-pub(super) fn targets(db: &Connection) -> Result<Vec<planner::Target>> {
-    Ok(available(&projects(db)?))
+pub(super) fn targets(db: &Connection, manual: Option<&str>) -> Result<Vec<planner::Target>> {
+    let mut catalog = projects(db)?;
+    // An explicit review is not unattended filing. The target was checked
+    // active in this transaction; expose only its public description, not
+    // memory contents. Do not relax the veto for the background organizer.
+    if let Some(name) = manual {
+        catalog.retain(|p| p.name == name);
+        for p in &mut catalog {
+            p.memory_revision = None;
+        }
+    }
+    Ok(available(&catalog))
 }
 
 struct Evidence {
     id: String,
     version: String,
+    cache_prefix: String,
     stamp: Option<String>,
     title: String,
     topic: Option<cluster::Topic>,
@@ -270,6 +506,7 @@ async fn read(inputs: Vec<Input>, projects: &[Project]) -> Vec<Evidence> {
             Some(Evidence {
                 id,
                 version: row.version,
+                cache_prefix: String::new(),
                 stamp: row.stamp,
                 title: row.title,
                 topic,
@@ -329,7 +566,11 @@ fn file(
         }
         tx.execute(
             "INSERT OR REPLACE INTO council_organizer_seen VALUES(?,?,?)",
-            params![row.id, row.version, row.hint()],
+            params![
+                row.id,
+                format!("{}{}", row.cache_prefix, row.version),
+                row.hint()
+            ],
         )
         .map_err(storage)?;
         if let Some(topic) = &row.topic {
@@ -342,8 +583,30 @@ fn file(
     for (key, members) in groups {
         let request = uuid::Uuid::new_v4().to_string();
         let first = members[0].topic.as_ref().unwrap();
-        let project = match catalog.iter().find(|p| p.key == key) {
-            Some(p) if p.blocked => continue,
+        let product = cluster::product_key(&key);
+        let mut matches = catalog
+            .iter()
+            .filter(|p| cluster::product_key(&p.key) == product);
+        let project = match matches.next() {
+            Some(p) if p.paused || p.key != key || matches.next().is_some() => continue,
+            Some(p) if p.memory_revision.is_some() => {
+                // A match is an index hint only. Do not call ledger::apply,
+                // write directions, or mint any authority to use memory.
+                for row in members {
+                    if let Some(stamp) = row.stamp {
+                        // Prefix the Agent digest with a fresh suggestion identity.
+                        // Removing and reissuing the same match must not revive an
+                        // old confirmation, even within one discovery generation.
+                        tx.execute(
+                            "INSERT INTO council_filing_suggestions(session,project,generation,scope,stamp)
+                             SELECT ?1,?2,generation,scope,CAST(randomblob(16)||?3 AS BLOB)
+                             FROM council_discovery,council_login WHERE state='ready'",
+                            params![row.id, p.id, Sha256::digest(stamp).as_slice()],
+                        ).map_err(storage)?;
+                    }
+                }
+                continue;
+            }
             Some(p) => p.id.clone(),
             None if members.len() < 2 && !first.strong => continue,
             None => {
@@ -387,6 +650,28 @@ fn file(
     Ok(())
 }
 
+// A closed-set miss can be a new project, but is not itself evidence of one.
+// Without a generative planner only strong local evidence may name new work.
+fn explicit_projects(novel: &[planner::Input], catalog: &[Project]) -> planner::Plan {
+    let all = catalog.iter().map(|p| p.name.clone()).collect::<Vec<_>>();
+    let mut plan = planner::Plan::default();
+    for item in novel {
+        let doc = matching::offline(item);
+        if let Some(topic) = cluster::local_topic(&doc, &all).filter(|t| t.strong) {
+            plan.streams
+                .insert(item.id.clone(), cluster::local_streams(&doc, &topic.name));
+            planner::merge(
+                &mut plan.groups,
+                vec![cluster::Group {
+                    name: topic.name,
+                    ids: vec![item.id.clone()],
+                }],
+            );
+        }
+    }
+    plan
+}
+
 // Read with the same eligibility checks as the offline worker. Only the model
 // sees the excerpts; never use the model's output as a session or project ID.
 async fn propose(
@@ -394,10 +679,16 @@ async fn propose(
     job: &Claim,
     catalog: &[Project],
     inputs: Vec<Input>,
-    model: &super::planner::Planner,
+    model: Option<&planner::Planner>,
 ) -> Result<Vec<Evidence>> {
     let names = available(catalog);
-    let key = model.cache_key(&names);
+    let key = match job.revision {
+        Some(rev) => format!(
+            "choice:{rev}:{:x}:",
+            Sha256::digest(json!(names).to_string())
+        ),
+        None => model.ok_or(STALE)?.cache_key(&names),
+    };
     let prefix = key.as_str();
     let rows = stream::iter(inputs)
         .map(|(id, seen)| async move {
@@ -416,6 +707,7 @@ async fn propose(
                 id: id.clone(),
                 title: row.title.clone(),
                 version: row.version,
+                cache_prefix: prefix.to_owned(),
                 stamp: row.stamp,
                 topic: None,
                 directions: Vec::new(),
@@ -427,20 +719,31 @@ async fn propose(
         .collect::<Vec<_>>()
         .await;
     let (mut evidence, docs): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
-    let groups = model
-        .plan(&docs, &names, || {
-            let scope = who.scope.clone();
-            let claim = job.clone();
-            database(who, move |db| claim.check(db, &scope, now()))
-        })
-        .await?;
+    let guard = || {
+        let scope = who.scope.clone();
+        let claim = job.clone();
+        database(who, move |db| claim.check(db, &scope, now()))
+    };
+    let groups = if let Some(rev) = job.revision {
+        let mut plan = matching::choose(who, rev, &docs, &names).await?;
+        let novel = matching::novel(&docs, &plan);
+        let local = if let Some(local) = model {
+            local.plan(&novel, &names, guard).await?
+        } else {
+            explicit_projects(&novel, catalog)
+        };
+        matching::add_new(&mut plan, local, &names);
+        plan
+    } else {
+        model.ok_or(STALE)?.plan(&docs, &names, guard).await?
+    };
     for g in groups.groups {
         let key = cluster::product_key(&g.name);
         let mut matches = catalog
             .iter()
             .filter(|p| cluster::product_key(&p.name) == key);
         let destination = matches.next();
-        if destination.is_some_and(|p| p.blocked) || matches.next().is_some() {
+        if destination.is_some_and(|p| p.paused) || matches.next().is_some() {
             continue;
         }
         for row in evidence.iter_mut().filter(|r| g.ids.contains(&r.id)) {
@@ -449,11 +752,6 @@ async fn propose(
                 name: destination.map_or(&g.name, |p| &p.name).clone(),
                 strong: true,
             });
-        }
-    }
-    for row in &mut evidence {
-        if row.topic.is_none() {
-            row.version.insert_str(0, prefix);
         }
     }
     Ok(evidence)
@@ -469,7 +767,10 @@ struct Update {
 // Suggested directions change as other sessions arrive. They must not cause
 // the whole project to be reclassified on every tick. A manual reset clears
 // the individual marker; a model change invalidates it via the prefix.
-fn member_prefix(model: Option<&planner::Planner>) -> String {
+fn member_prefix(model: Option<&planner::Planner>, revision: Option<i64>) -> String {
+    if let Some(r) = revision {
+        return format!("direction:{r}:");
+    }
     model
         .map(|m| m.cache_key(&[]))
         .unwrap_or_else(|| "offline:".into())
@@ -485,8 +786,11 @@ async fn refresh_members(
     model: Option<&planner::Planner>,
 ) -> Result<Vec<Update>> {
     let mut result = Vec::new();
-    let key = member_prefix(model);
-    for project in catalog.iter().filter(|p| !p.blocked) {
+    let key = member_prefix(model, job.revision);
+    for project in catalog
+        .iter()
+        .filter(|p| !p.paused && p.memory_revision.is_none())
+    {
         let names = available(std::slice::from_ref(project));
         if names.is_empty() {
             continue;
@@ -510,7 +814,9 @@ async fn refresh_members(
             ));
             rows.push(row);
         }
-        let mut tags = if let Some(model) = model {
+        let mut tags = if let Some(rev) = job.revision.filter(|_| !project.streams.is_empty()) {
+            matching::choose(who, rev, &docs, &names).await?.streams
+        } else if let Some(model) = model {
             model
                 .plan(&docs, &names, || {
                     let scope = who.scope.clone();
@@ -530,12 +836,13 @@ async fn refresh_members(
             {
                 continue;
             }
-            let labels = if model.is_some() {
-                tags.remove(&doc.id)
-            } else {
-                let input = super::local_document(doc.id.clone(), &row, true);
-                Some(cluster::local_streams(&input, &project.name))
-            };
+            let labels =
+                if model.is_some() || (job.revision.is_some() && !project.streams.is_empty()) {
+                    tags.remove(&doc.id)
+                } else {
+                    let input = super::local_document(doc.id.clone(), &row, true);
+                    Some(cluster::local_streams(&input, &project.name))
+                };
             result.push(Update {
                 session: doc.id,
                 project: project.id.clone(),
@@ -593,7 +900,7 @@ async fn scan(
         })
     })
     .await?;
-    let (job, rows) = if let Some(model) = model {
+    let (job, rows) = if model.is_some() || job.revision.is_some() {
         let rows = propose(who, &job, &catalog, inputs, model).await?;
         (job, rows)
     } else {
@@ -614,7 +921,7 @@ async fn scan(
         .collect()
         .await;
     let refreshed = Box::pin(refresh_members(who, &job, &catalog, members, model)).await?;
-    let prefix = member_prefix(model);
+    let prefix = member_prefix(model, job.revision);
     let login = who.clone();
     database(who, move |db| {
         mutate(db, |tx| {
@@ -649,12 +956,19 @@ pub(super) async fn tick_with(
 ) -> Result<()> {
     let scope = who.scope.clone();
     match database(who, move |db| claim(db, &scope, now())).await {
-        Ok(Some(job)) => timeout(
-            Duration::from_secs(35),
-            Box::pin(scan(who, job, configure()?.as_ref())),
-        )
-        .await
-        .map_err(|_| STORAGE)?,
+        Ok(Some(job)) => {
+            // Don't even resolve a host-configured planner for a default claim.
+            let model = if job.local_only { None } else { configure()? };
+            timeout(
+                Duration::from_secs(35),
+                Box::pin(decisions::JOB.scope(
+                    decisions::Job::Organize(job.token.clone()),
+                    scan(who, job, model.as_ref()),
+                )),
+            )
+            .await
+            .map_err(|_| STORAGE)?
+        }
         Ok(None) => Ok(()),
         Err(e) if e == crate::council::DISABLED => Ok(()),
         Err(e) => Err(e),

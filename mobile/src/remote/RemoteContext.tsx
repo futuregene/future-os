@@ -202,7 +202,7 @@ interface RemoteContextValue extends ReturnType<typeof useDesktopManagement> {
    * open the conversation in it, which is why the row appears as fast as a row
    * on the desktop already being read.
    */
-  openSessionOnDesktop(desktopId: string, sessionId: string): Promise<void>;
+  openSessionOnDesktop(desktopId: string, sessionId: string, guard?: { pairId: string; current(): boolean }): Promise<void>;
   retryTimeline(): Promise<void>;
   loadOlderTimeline(): Promise<false | string[]>;
   /** Pull-to-refresh: rebuild the visible timeline from durable history. */
@@ -983,16 +983,20 @@ export function RemoteProvider({ children }: PropsWithChildren) {
   }, []);
 
   const { selectDesktop } = pairing;
+  // A notification can supersede a Council visit before React unmounts it.
+  const navigation = useRef<{ target: string } | null>(null);
   const switchDesktop = useCallback(
     async (desktopId: string) => {
+      navigation.current = { target: desktopId };
       await selectDesktop(desktopId);
     },
     [selectDesktop],
   );
 
-  const openSessionOnDesktop = useCallback(
-    async (desktopId: string, sessionId: string) => {
+  const openSessionOnDesktop = useCallback<RemoteControls["openSessionOnDesktop"]>(
+    async (desktopId, sessionId, guard) => {
       const target = desktopId || activeDesktopId;
+      if (guard && (!desktopId || !guard.pairId)) throw new Error("desktop_unavailable");
       if (!target) return;
       // A machine that is no longer paired has no runtime to wait for: the
       // caller gets the same answer an unreachable machine gives, without the
@@ -1000,15 +1004,46 @@ export function RemoteProvider({ children }: PropsWithChildren) {
       // its runtime is about to appear — so the check waits for the pairing to
       // have been read.
       if (!pairing.booting && !pairedIds.has(target)) throw new Error("desktop_unavailable");
+      const intent = { target };
+      // A guarded visit originates on a live machine. Pin its client, not the
+      // entry object: every render republishes the latter, even a heartbeat.
+      const client = guard && registryRef.current.get(target)?.connection.clientRef.current;
+      const authorized = () => {
+        if (!guard) return true;
+        const connection = registryRef.current.get(target)?.connection;
+        return guard.current() && !!client
+          && connection?.clientRef.current === client && connection.phase === "ready" && connection.desktopOnline
+          && connection.credentials?.expectedDesktopId === target && connection.credentials.pairId === guard.pairId
+          && connection.presence?.pairId === guard.pairId && connection.presence.control !== "standby"
+          && desktopsLatest.current.desktops.some(d => d.desktopId === target && d.pairId === guard.pairId);
+      };
+      if (!authorized()) throw new Error("desktop_unavailable");
+      navigation.current = intent;
+      const live = () => !guard || (navigation.current === intent && authorized());
       const entry = await waitForRuntime(target);
-      // A machine that cannot be reached must say so: the caller reports it,
-      // rather than the row appearing to open onto an empty conversation.
-      if (!entry) throw new Error("desktop_unavailable");
-      // Moved only once the conversation has somewhere to open: a tap naming a
-      // machine that never answers must not leave the screens reading a machine
-      // with nothing on it.
-      if (target !== activeDesktopId) await selectDesktop(target);
-      await entry.conversation.selectSession(sessionId);
+      if (!entry || !live()) throw new Error("desktop_unavailable");
+      if (target !== activeDesktopId) {
+        const previous = guard && desktopsLatest.current.desktops.find(d => d.desktopId === activeDesktopId);
+        await selectDesktop(target);
+        if (!live()) {
+          // selectDesktop persists before changing focus. Undo a late switch
+          // only if the original pairing still exists and no other target won.
+          if (previous && (navigation.current === intent || navigation.current.target === previous.desktopId)
+            && desktopsLatest.current.desktops.some(d => d.desktopId === previous.desktopId && d.pairId === previous.pairId))
+            await selectDesktop(previous.desktopId);
+          throw new Error("desktop_unavailable");
+        }
+      }
+      const owner = guard ? registryRef.current.get(target)! : entry;
+      const opening = owner.conversation.selectSession(sessionId);
+      // selectSession advances the conversation epoch synchronously, before
+      // loading history. Never close a later selection, even of the same ID.
+      const ownsSelection = guard && owner.captureConversationOperation();
+      await opening;
+      if (!live()) {
+        if (ownsSelection?.()) owner.closeConversation();
+        throw new Error("desktop_unavailable");
+      }
     },
     [activeDesktopId, pairedIds, pairing.booting, selectDesktop, waitForRuntime],
   );

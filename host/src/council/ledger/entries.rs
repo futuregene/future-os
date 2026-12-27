@@ -1,21 +1,91 @@
 use super::*;
 
+#[cfg(test)]
 pub(super) fn list(db: &Connection) -> Result<Vec<Value>> {
     read(db, None)
 }
 
-pub(in crate::council) fn read(db: &Connection, only: Option<&str>) -> Result<Vec<Value>> {
-    const BASE:&str="SELECT id,revision,kind,title,body,updated_at_ms,status,pinned,seen,folded,
+const BASE:&str="SELECT id,revision,kind,title,body,updated_at_ms,status,pinned,seen,folded,
                 project_id,session_id,run_id,acceptance,evidence,build_id,source_id FROM council_entries";
+pub(in crate::council) fn window(
+    db: &Connection,
+    project: &str,
+    page: usize,
+    sessions: &[Value],
+) -> Result<(Vec<Value>, bool)> {
+    // Preserve exact parent context and unsettled writes, even if the corresponding
+    // entry has fallen off the requested history page. Never page the authority.
+    const SIZE: usize = 40;
+    let offset = page * SIZE;
+    let mut rows = if project.is_empty() {
+        run(
+            db,
+            " ORDER BY updated_at_ms DESC,rowid DESC LIMIT ? OFFSET ?",
+            params![(SIZE + 1) as i64, offset as i64],
+        )?
+    } else {
+        run(
+            db,
+            " WHERE project_id=? ORDER BY updated_at_ms DESC,rowid DESC LIMIT ? OFFSET ?",
+            params![project, (SIZE + 1) as i64, offset as i64],
+        )?
+    };
+    let more = rows.len() > SIZE;
+    rows.truncate(SIZE);
+    let runs = Value::Array(
+        sessions
+            .iter()
+            .filter(|s| s["status"] == "waiting" && s["runId"].is_string())
+            .map(|s| s["runId"].clone())
+            .collect(),
+    );
+    let extra = run(db," WHERE rowid IN (
+          SELECT rowid FROM council_entries WHERE kind='work' AND run_id IN (SELECT value FROM json_each(?1))
+          UNION SELECT rowid FROM council_entries WHERE status IN ('pending','unknown')
+          UNION SELECT rowid FROM (SELECT rowid FROM council_entries WHERE pinned=1 AND folded=0 AND (?2='' OR project_id=?2) ORDER BY updated_at_ms DESC,rowid DESC LIMIT 16)
+          UNION SELECT rowid FROM (SELECT rowid FROM council_entries WHERE ?3=0 AND status IN ('delivered','verified') AND seen=0 AND folded=0 AND (?2='' OR project_id=?2) ORDER BY updated_at_ms DESC,rowid DESC LIMIT 4)
+          ) ORDER BY updated_at_ms DESC,rowid DESC",params![runs.to_string(),project,page as i64])?;
+    let mut ids = rows
+        .iter()
+        .map(|r| r["id"].to_string())
+        .collect::<std::collections::HashSet<_>>();
+    rows.extend(
+        extra
+            .into_iter()
+            .filter(|r| ids.insert(r["id"].to_string())),
+    );
+    // A saved excerpt never loses its exact work just because the page cut
+    // through the pair. Do not substitute a nearby job from the same thread.
+    let parents: Vec<_> = rows
+        .iter()
+        .filter(|r| r["kind"] == "result")
+        .filter_map(|r| r["sourceId"].as_str())
+        .collect();
+    if !parents.is_empty() {
+        let related=run(db," WHERE kind='work' AND (id IN (SELECT value FROM json_each(?1)) OR source_id IN (SELECT value FROM json_each(?1))) ORDER BY updated_at_ms DESC,rowid DESC", params![json!(parents).to_string()])?;
+        rows.extend(
+            related
+                .into_iter()
+                .filter(|r| ids.insert(r["id"].to_string())),
+        );
+    }
+    Ok((rows, more))
+}
+
+pub(in crate::council) fn read(db: &Connection, only: Option<&str>) -> Result<Vec<Value>> {
     let (clause, args) = match only {
         Some(id) => (" WHERE id=?1", Some(id)),
         None => (" ORDER BY updated_at_ms DESC,rowid DESC", None),
     };
+    run(db, clause, rusqlite::params_from_iter(args))
+}
+
+fn run(db: &Connection, clause: &str, args: impl rusqlite::Params) -> Result<Vec<Value>> {
     let mut stmt = db
         .prepare_cached(&format!("{BASE}{clause}"))
         .map_err(storage)?;
     let rows = stmt
-        .query_map(rusqlite::params_from_iter(args), |r| {
+        .query_map(args, |r| {
             let mut item = json!({
                 "id": r.get::<_, String>(0)?,
                 "revision": r.get::<_, i64>(1)?,

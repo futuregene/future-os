@@ -2,11 +2,18 @@ use super::*;
 use future_agent::rpc::council::READ_ONLY_V2;
 use tokio::sync::oneshot;
 
-fn submit(id: &str) -> Value {
+/// Hang guard for scripted mock RPCs whose reply is deferred. A loaded Windows
+/// CI runner can spend >12 s on setup before the first RPC arrives (run
+/// 52044653514: the failing test body took 17.3 s and hit a 5 s wait; the same
+/// lane has measured 20-24 s for one store setup, see `runtime.rs`). Keep this
+/// well above that variance; a genuinely missing RPC still fails the test.
+const RPC_WAIT: Duration = Duration::from_secs(60);
+
+pub(super) fn submit(id: &str) -> Value {
     json!({"op":"submit","requestId":id,"sessionId":"s","phase":"plan","intent":"explore","text":"Compare search options","accept":"Preserve order"})
 }
 
-async fn seen(scope: &str, mut request: Value) -> Value {
+pub(super) async fn seen(scope: &str, mut request: Value) -> Value {
     let view = send(scope, json!({"op":"snapshot"})).await.unwrap();
     let sid = request["sessionId"].as_str().unwrap();
     let session = by_id(items(&view, "sessions").unwrap(), sid).unwrap();
@@ -31,12 +38,12 @@ fn card(mock: &MockAgentGuard, parent: &str) {
 
 // Acknowledge exactly the id sent by the host. Do not duplicate its identity
 // algorithm here, and do not allow a missing RPC to hang the test.
-async fn accept(mock: &MockAgentGuard, scope: &str, input: Value) -> Value {
+pub(super) async fn accept(mock: &MockAgentGuard, scope: &str, input: Value) -> Value {
     let (entered, wait) = oneshot::channel();
     let (answer, data) = oneshot::channel();
     mock.push("prompt", Reply::Deferred { entered, data });
     let (view, ()) = tokio::join!(send(scope, input), async {
-        tokio::time::timeout(Duration::from_secs(5), wait)
+        tokio::time::timeout(RPC_WAIT, wait)
             .await
             .expect("no prompt")
             .unwrap();
@@ -50,7 +57,7 @@ async fn accept(mock: &MockAgentGuard, scope: &str, input: Value) -> Value {
     view
 }
 
-async fn project(scope: &str) -> String {
+pub(super) async fn project(scope: &str) -> String {
     let saved=send(scope,json!({"op":"saveProject","name":"Orders","description":"","goal":"Faster","brief":"Test on phone","paused":false,"requestId":"project"})).await.unwrap();
     let id = field(&saved["receipt"], "entryId").unwrap();
     let assigned=send(scope,json!({"op":"assign","sessionId":"s","projectId":id,"previousProjectId":null,"requestId":"bind"})).await.unwrap();
@@ -314,10 +321,7 @@ async fn a_project_memory_edit_during_agent_discovery_invalidates_the_prepared_p
     let prepared = seen(scope, submit("in-flight")).await;
     mock.push("get_state", Reply::Deferred { entered, data });
     let (result, ()) = tokio::join!(send(scope, prepared), async {
-        tokio::time::timeout(Duration::from_secs(5), wait)
-            .await
-            .unwrap()
-            .unwrap();
+        tokio::time::timeout(RPC_WAIT, wait).await.unwrap().unwrap();
         let updated = send(
             scope,
             json!({"op":"saveMemory","requestId":"restriction","memory":{
@@ -400,10 +404,7 @@ async fn reconciliation_wins_a_late_ambiguous_reply_for_standalone_work() {
     let (answer, data) = oneshot::channel();
     mock.push("prompt", Reply::Deferred { entered, data });
     let (result, run) = tokio::join!(send(scope, seen(scope, submit("sync")).await), async {
-        tokio::time::timeout(Duration::from_secs(5), wait)
-            .await
-            .unwrap()
-            .unwrap();
+        tokio::time::timeout(RPC_WAIT, wait).await.unwrap().unwrap();
         let run = mock.requests_of("prompt").pop().unwrap().requested_run_id;
         let mut state = idle();
         state["requestedRun"] = json!({"runId":run,"status":"completed"});
@@ -536,10 +537,7 @@ async fn confirm_creation(
     answer: oneshot::Sender<Value>,
     cwd: &str,
 ) {
-    tokio::time::timeout(Duration::from_secs(5), wait)
-        .await
-        .unwrap()
-        .unwrap();
+    tokio::time::timeout(RPC_WAIT, wait).await.unwrap().unwrap();
     let cmd = mock.requests_of("new_session").pop().unwrap();
     assert_eq!(cmd.cwd, cwd);
     assert_eq!(cmd.model_id, "future/test");
@@ -598,10 +596,7 @@ async fn a_missing_membership_is_rechecked_even_if_the_project_revision_was_not_
     let prepared = seen(scope, submit("stale")).await;
     mock.push("get_state", Reply::Deferred { entered, data });
     let (result, ()) = tokio::join!(send(scope, prepared), async {
-        tokio::time::timeout(Duration::from_secs(5), wait)
-            .await
-            .unwrap()
-            .unwrap();
+        tokio::time::timeout(RPC_WAIT, wait).await.unwrap().unwrap();
         // Simulate an inconsistent restore: revision survived, membership did not.
         let db = open(&who.path).unwrap();
         assert_eq!(

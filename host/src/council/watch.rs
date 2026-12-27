@@ -160,7 +160,8 @@ async fn reconcile(who: &Account) -> Result<bool> {
                 mutate(db, |tx| {
                     require_enabled(tx)?;
                     let accepted = json!({"requestId":request,"sessionId":session,"runId":run,"status":"accepted"});
-                    ledger::settle(tx, &accepted)
+                    ledger::settle(tx, &accepted)?;
+                    reviewer::settle(tx,&accepted)
                 })
             }).await?;
         }
@@ -185,20 +186,37 @@ pub(super) fn refresh(db: &mut Connection) -> Result<()> {
     artifacts::observe_inline(db)?;
     let at = now();
     policy::tick(db, at)?;
+    policy::refresh_profiles(db, at)?;
     care::tick(db, at)?;
     learning::refresh(db, at)
 }
 
 /// A dormant installation must neither contact the platform nor create a DB.
-/// One bounded pass per wake, never a catch-up storm or an automatic model call.
+/// One bounded pass per wake, no automatic model call without a separate opt-in.
 pub(crate) fn start() {
     crate::runtime::spawn(monitor());
+}
+
+// The observer never waits for Council, never passes text and never touches
+// a user database. A single permit coalesces terminal bursts. The periodic
+// pass remains mandatory: not all Agent sessions have a live GUI observer.
+static CHANGED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+pub(crate) fn terminal_event() {
+    CHANGED.notify_one();
+}
+
+async fn next_pass(changed: &tokio::sync::Notify) {
+    tokio::select! {
+        () = tokio::time::sleep(Duration::from_secs(45)) => (),
+        () = changed.notified() => tokio::time::sleep(Duration::from_secs(2)).await,
+    }
 }
 
 async fn monitor() {
     let mut index = gateway::badge::Index::default();
     while !crate::request_scope::is_stopping() {
-        tokio::time::sleep(Duration::from_secs(45)).await;
+        next_pass(&CHANGED).await;
         if crate::request_scope::is_stopping() {
             break;
         }
@@ -223,7 +241,13 @@ pub(super) async fn wake(index: &mut gateway::badge::Index) {
             Ok(true) => {}
         }
         // The badge is advisory; a slow Agent must not hold the scheduler.
-        let _ = tokio::time::timeout(Duration::from_secs(12), index.refresh(&who)).await;
+        if let Ok(Ok(cards)) =
+            tokio::time::timeout(Duration::from_secs(12), index.refresh(&who)).await
+        {
+            if Box::pin(reviewer::tick(&who, cards)).await.is_err() {
+                tracing::warn!(event = "council", "Brief review deferred");
+            }
+        }
         if discovery::organize::tick(&who).await.is_err() {
             tracing::warn!(event = "council", "Council organization deferred");
         }
@@ -233,6 +257,20 @@ pub(super) async fn wake(index: &mut gateway::badge::Index) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn live_completion_coalesces_without_losing_the_periodic_sweep() {
+        let signal = tokio::sync::Notify::new();
+        for _ in 0..50 {
+            signal.notify_one();
+        }
+        let start = tokio::time::Instant::now();
+        next_pass(&signal).await;
+        assert_eq!(start.elapsed(), Duration::from_secs(2));
+        next_pass(&signal).await;
+        assert_eq!(start.elapsed(), Duration::from_secs(47));
+        terminal_event();
+    }
 
     #[tokio::test(start_paused = true)]
     async fn dormant_monitor_sleeps_and_shutdown_prevents_another_wake() {

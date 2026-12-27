@@ -9,11 +9,20 @@ export function readerKey(desktopId: string, pairId: string, scopeId: string) {
 }
 
 const enqueue = createAsyncOperationQueue();
-export function readStartup(key: string) {
-  return enqueue(async () => await AsyncStorage.getItem(`${key}:startup`) === "1");
+// Existing opt-ins are for one computer. Only a deliberate choice from the
+// all-desktops shortcut may widen this reader's normal launch.
+export type StartupMode = "off" | "single" | "all";
+export function readStartupMode(key: string): Promise<StartupMode> {
+  return enqueue(async () => {
+    const stored = await AsyncStorage.getItem(`${key}:startup`);
+    return stored === "all" ? "all" : stored === "1" ? "single" : "off";
+  });
 }
-export function saveStartup(key: string, value: boolean) {
-  return enqueue(() => AsyncStorage.setItem(`${key}:startup`, value ? "1" : "0"));
+export async function readStartup(key: string) {
+  return await readStartupMode(key) !== "off";
+}
+export function saveStartup(key: string, value: boolean, all = false) {
+  return enqueue(() => AsyncStorage.setItem(`${key}:startup`, value ? (all ? "all" : "1") : "0"));
 }
 
 async function seen(key: string): Promise<string[]> {

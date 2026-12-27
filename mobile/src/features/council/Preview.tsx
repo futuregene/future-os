@@ -8,7 +8,7 @@ import type { Controller } from "./useCouncil";
 export function sameEntry(a: CouncilEntry, b?: CouncilEntry) {
   return !!b && a.id === b.id && a.kind === b.kind && a.projectId === b.projectId && a.sessionId === b.sessionId
     && a.runId === b.runId && a.revision === b.revision && a.status === b.status && a.buildId === b.buildId
-    && a.evidence === b.evidence && a.artifactId === b.artifactId && a.artifactDigest === b.artifactDigest
+    && a.sourceId === b.sourceId && a.evidence === b.evidence && a.artifactId === b.artifactId && a.artifactDigest === b.artifactDigest
     && a.artifacts?.length === b.artifacts?.length && (a.artifacts ?? []).every((item, index) => {
       const current = b.artifacts?.[index];
       return current?.id === item.id && current.title === item.title;
@@ -19,17 +19,30 @@ export function sameEntry(a: CouncilEntry, b?: CouncilEntry) {
 function raster(bytes: Uint8Array, mime: string) {
   const valid = (width: number, height: number) => width > 0 && height > 0 && width <= 4096 && height <= 4096 && width * height <= 4_194_304;
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
-  if (mime === "image/png") return bytes.length >= 33 && view.getUint32(0) === 0x89504e47 && view.getUint32(4) === 0x0d0a1a0a
-    && view.getUint32(8) === 13 && view.getUint32(12) === 0x49484452 && valid(view.getUint32(16), view.getUint32(20));
+  if (mime === "image/png") {
+    if (bytes.length < 33 || view.getUint32(0) !== 0x89504e47 || view.getUint32(4) !== 0x0d0a1a0a
+      || view.getUint32(8) !== 13 || view.getUint32(12) !== 0x49484452 || !valid(view.getUint32(16), view.getUint32(20))) return false;
+    let pixels = false;
+    for (let i = 33; i + 12 <= bytes.length;) {
+      const size = view.getUint32(i);
+      const type = view.getUint32(i + 4);
+      if (type === 0x49484452 || type === 0x6163544c) return false; // second IHDR or animation control
+      if (type === 0x49454e44) return pixels && !size && i + 12 === bytes.length;
+      if (type === 0x49444154 && size) pixels = true;
+      i += size + 12;
+    }
+    return false;
+  }
   if (mime !== "image/jpeg" || bytes[0] !== 255 || bytes[1] !== 216) return false;
   for (let i = 2; i + 9 < bytes.length;) {
     if (bytes[i++] !== 255) return false;
     while (bytes[i] === 255) i++;
     if (i + 8 >= bytes.length) return false;
-    const marker = bytes[i++];
+    const marker = view.getUint8(i++);
     const length = view.getUint16(i);
-    if (length < 2 || i + length > bytes.length || marker === 218 || marker === 217) return false;
+    if (length < 2 || i + length > bytes.length) return false;
     if (marker === 192 || marker === 194) return length >= 8 && valid(view.getUint16(i + 5), view.getUint16(i + 3));
+    if (![0xdb, 0xc4, 0xdd, 0xe0, 0xee].includes(marker)) return false;
     i += length;
   }
   return false;
@@ -37,10 +50,12 @@ function raster(bytes: Uint8Array, mime: string) {
 
 export function checkedPreview(reply: CouncilSnapshot | undefined, scope: string, entry: CouncilEntry, id: string) {
   const p = reply?.preview;
-  const artifact = entry.artifacts?.find(a => a.id === id);
-  if (!reply?.signedIn || !reply.enabled || !scope || reply.scopeId !== scope || !p || !artifact || !id || !entry.runId || !entry.sessionId
-    || !entry.id || !Number.isSafeInteger(entry.revision) || entry.revision <= 0 || !sameEntry(entry, reply.entries.find(x => x.id === entry.id))
-    || p.workId !== entry.id || p.revision !== entry.revision || p.runId !== entry.runId || p.id !== id || p.title !== artifact.title
+  const artifacts = entry.artifacts?.filter(a => a.id === id);
+  const rows = reply?.entries?.filter(x => x.id === entry.id);
+  if (!reply?.signedIn || !reply.enabled || !scope || reply.scopeId !== scope || !p || entry.kind !== "work"
+    || artifacts?.length !== 1 || !/^[a-f0-9]{64}$/.test(id) || !entry.runId || !entry.sessionId
+    || !entry.id || !Number.isSafeInteger(entry.revision) || entry.revision <= 0 || rows?.length !== 1 || !sameEntry(entry, rows[0])
+    || p.workId !== entry.id || p.revision !== entry.revision || p.runId !== entry.runId || p.id !== id || typeof p.title !== "string" || !p.title.trim() || p.title !== artifacts[0]?.title
     || (id === entry.artifactId && p.digest !== entry.artifactDigest) || typeof p.content !== "string" || !p.content.length) return;
   try {
     let bytes: Uint8Array;
@@ -50,8 +65,10 @@ export function checkedPreview(reply: CouncilSnapshot | undefined, scope: string
       if (bytes.length > 65536) return;
     } else {
       if (p.content.length > 1_398_104 || p.content.length % 4 || !/^[a-zA-Z0-9+/]+={0,2}$/.test(p.content)) return;
-      bytes = Uint8Array.from(globalThis.atob(p.content), c => c.charCodeAt(0));
-      if (bytes.length > 1_048_576 || !raster(bytes, p.mime)) return;
+      const raw = globalThis.atob(p.content);
+      if (raw.length > 1_048_576 || globalThis.btoa(raw) !== p.content) return;
+      bytes = Uint8Array.from(raw, c => c.charCodeAt(0));
+      if (!raster(bytes, p.mime)) return;
     }
     const hash = sha256();
     hash.update(bytes);
