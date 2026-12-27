@@ -26,13 +26,13 @@ const restart = { op: "discoverProjects" as const, scopeId: "shot", action: "res
 const present = (id: string) => !!tree.root.findAllByProps({ testID: id }).length;
 
 it("hides new controls on old hosts, including project detail", async () => {
-  await mount(settings()); expect(control()).toBeUndefined(); act(() => tree.unmount());
+  await mount(settings()); await press("Advanced settings"); expect(control()).toBeUndefined(); act(() => tree.unmount());
   await project(); expect(action("New project")).toBeUndefined(); expect(action(find)).toBeUndefined();
 });
 
 it("only enables Decider by explicit informed consent, versioned separately from model preferences", async () => {
   await demo(); response.discovery!.state = "new";
-  const confirm = dialogs(); await mount(settings());
+  const confirm = dialogs(); await mount(settings()); await press("Advanced settings");
   expect(control()!.value).toBe(false); expect(control()!.disabled).toBe(false);
   expect(api.mock.calls.map(([, r]) => r.op)).toEqual(["status", "snapshot"]);
   await act(async () => control()!.onValueChange(false)); expect(AppAlert.alert).not.toHaveBeenCalled();
@@ -55,7 +55,8 @@ it("only enables Decider by explicit informed consent, versioned separately from
 });
 
 it("ignores approval for a superseded host snapshot; disabling costs no extra confirmation", async () => {
-  await demo(); const confirm = dialogs(); await mount(settings());
+  await demo(); response.autoOrganize = true;
+  const confirm = dialogs(); await mount(settings()); await press("Advanced settings");
   await act(async () => control()!.onValueChange(true));
   setResponse({ ...response, decider: { enabled: true, revision: 9 } }); await press("Refresh");
   await confirm(); expect(mutations()).toEqual([]);
@@ -217,7 +218,7 @@ it("keeps the mobile Decider demo read-only on an unknown proof or a mutation", 
 });
 
 it("shows Chinese consent and no scan on opening settings", async () => {
-  setLanguage("zh"); await demo(); const confirm = dialogs(); await mount(settings());
+  setLanguage("zh"); await demo(); const confirm = dialogs(); await mount(settings()); await press("高级设置");
   await act(async () => control()!.onValueChange(true));
   for (const text of [jest.mocked(AppAlert.alert).mock.calls[0]![1], messages()]) {
     expect(text).toContain("自动选派"); expect(text).toContain("无需先请求建议");

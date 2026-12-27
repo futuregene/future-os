@@ -34,6 +34,41 @@ export function councilScene(zh: boolean): CouncilSnapshot {
     models: [], incidents: [], receipts: [], trials: [], memories: [],
   };
 }
+
+// &next=1 runs after the review/execute demo so the portrait links to the
+// actual work shown in that scene. Do not add capabilities to legacy hosts.
+function nextExample(scene: CouncilSnapshot) {
+  const model = "future/gpt-6.3-astra";
+  if (!scene.models.includes(model)) scene.models.push(model);
+  scene.reviewPolicy ??= { revision: 1, mode: "off", model, projectId: "", dailyLimit: 5, today: 0, examples: 0, learn: false };
+  scene.reviewPolicy = { ...scene.reviewPolicy, supportsGlobal: true, global: true, projectId: "", shadow: { agreed: 7, compared: 9 } };
+  scene.autoOrganize = true;
+  scene.organizeLocalOnly = true;
+  scene.runHealth = true;
+  scene.modelStats = [
+    { model, phase: "implement", attempts: 12, failed: 1, rework: 2, verified: 8, knownCosts: 10, totalCostMicros: 1840000 },
+    { model, phase: "review", attempts: 4, failed: 0, rework: 1, verified: 2, knownCosts: 0, totalCostMicros: 0 },
+  ];
+  scene.briefKeys = [];
+  for (const [i, session] of scene.sessions.entries()) {
+    if (session.status !== "waiting" || !session.question) continue;
+    session.runId ??= `demo-run-${i}`;
+    session.briefKey = `demo-mobile-${i}`;
+    scene.briefKeys.push(session.briefKey);
+  }
+  for (const project of scene.projects) {
+    const work = scene.entries.filter(entry => entry.projectId === project.id && entry.kind === "work");
+    project.portrait = {
+      focus: (project.workstreams ?? []).slice().sort((a, b) => b.sessionIds.length - a.sessionIds.length).map(stream => stream.name),
+      recent: work.slice(0, 3).map(({ id, title }) => ({ id, title })),
+      workCount: work.length,
+      delivered: work.filter(entry => entry.status === "verified" || entry.status === "delivered").length,
+    };
+  }
+  scene.historyPage = 0;
+  scene.moreHistory = true;
+}
+
 export function councilShotRequest(zh: boolean, search = globalThis.window?.location?.search) {
   const scene = councilScene(zh);
   const params = new URLSearchParams(search);
@@ -82,6 +117,8 @@ export function councilShotRequest(zh: boolean, search = globalThis.window?.loca
     scene.discovery = { state: ready ? "ready" : "skipped", generation: "sample", total: 1, processed: 1, messages: 2,
       failed: 0, partial: 0, excluded: 0, count: ready ? 1 : 0, page: 0, pages: 1, stale: 0, groups: [] };
   }
+  const next = params.get("next") === "1";
+  if (next) nextExample(scene);
   scene.improvements = [{ id: "proof-review", revision: 3, projectId: "atlas", phase: "review", kind: "verification", sampleCount: 8, problemCount: 3, state: "suggested" }];
   scene.policy.learning = "propose";
   const proof = scene.entries[0]!;
@@ -95,8 +132,15 @@ export function councilShotRequest(zh: boolean, search = globalThis.window?.loca
   proof.artifacts = versions.map(({ id, title }) => ({ id, title }));
   proof.artifactId = versions[0]!.id; proof.artifactDigest = versions[0]!.digest;
   return async (_desktopId: string, request: CouncilRequest): Promise<CouncilSnapshot> => {
-    if (request.op === "status") return { ...scene, projects: [], sessions: [], entries: [], duties: [], reviewPolicy: undefined, briefReviews: undefined };
+    if (request.op === "status") return { ...scene, projects: [], sessions: [], entries: [], duties: [], reviewPolicy: undefined, briefReviews: undefined,
+      ...(next && { modelStats: undefined, historyPage: undefined, moreHistory: undefined, models: [], improvements: [] }) };
     if (request.scopeId !== scene.scopeId) throw new Error("COUNCIL_SCOPE");
+    if (request.op === "snapshot" && next && request.historyPage) {
+      return { ...scene, historyPage: request.historyPage, moreHistory: false, entries: [{
+        id: "stock", projectId: "atlas", revision: 1, kind: "idea", status: "saved", updatedAtMs: proof.updatedAtMs - 86400000,
+        title: zh ? "春刊纸张选择" : "Spring paper stock", text: zh ? "先比较两种纸张的打样效果。" : "Compare proofs on two paper stocks first.",
+      }] };
+    }
     if (request.op === "snapshot") return scene;
     if (request.op === "discoverProjects" && scene.discovery && (request.action === "poll" || (scene.decider && request.action === "restart"))) {
       const project = scene.projects[0]!;

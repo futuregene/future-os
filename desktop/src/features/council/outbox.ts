@@ -50,6 +50,7 @@ export function lockKey(change: CouncilMutation) {
     case "reviewFeedback":
     case "stopReview":
     case "controlDuty": return JSON.stringify([change.op, change.id]);
+    case "resumeLocalFiling": return JSON.stringify(["setAutoOrganize"]);
     case "setReviewPolicy":
     case "setDecider":
     case "setAutoOrganize":
