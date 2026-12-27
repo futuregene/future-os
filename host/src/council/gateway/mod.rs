@@ -198,7 +198,16 @@ fn question(source: &Source, state: &State, entry: &Entry, text: &str) -> Option
     choice::parse(text, id)
 }
 
-async fn project(mut agent: AgentClient, source: &Source, row: Summary) -> Result<Option<Value>> {
+async fn project(agent: AgentClient, source: &Source, row: Summary) -> Result<Option<Value>> {
+    Box::pin(project_with_template(agent, source, row, &mut None)).await
+}
+
+async fn project_with_template(
+    mut agent: AgentClient,
+    source: &Source,
+    row: Summary,
+    format: &mut Option<&'static str>,
+) -> Result<Option<Value>> {
     if !visible(&row.id, source).map_err(|_| UNAVAILABLE)? {
         return Ok(None);
     }
@@ -259,6 +268,7 @@ async fn project(mut agent: AgentClient, source: &Source, row: Summary) -> Resul
                 value.as_object_mut().unwrap().remove("submitStamp");
             }
             if let Some(q) = question(source, &current, &entry, &text) {
+                *format = super::reviewer::template(&text);
                 value["summary"] = json!(q.title.chars().take(320).collect::<String>());
                 value["question"] = json!(q);
                 value["status"] = json!("waiting");
@@ -351,7 +361,7 @@ pub(super) async fn submit_checked<F, Fut>(
     check: F,
 ) -> Result<String>
 where
-    F: FnOnce(Option<String>) -> Fut,
+    F: FnOnce((Option<String>, Option<&'static str>)) -> Fut,
     Fut: std::future::Future<Output = Result<()>>,
 {
     if !key_ok(session_id)
@@ -414,10 +424,12 @@ where
         return Err(UNAVAILABLE.into());
     }
     let parent = entry.as_ref().and_then(|e| e.run_id.clone());
+    let mut template = None;
     let (message, choice, policy, expectation) = if let Some(input) = answer {
         let entry = entry.ok_or(STALE)?;
         let reply = reply_text(&entry).ok_or(STALE)?;
         let q = question(&source, &current, &entry, &reply).ok_or(STALE)?;
+        template = super::reviewer::template(&reply);
         let expected = q.id.clone();
         let (message, choice) = q.answer(input, text)?;
         (message, Some(choice), ANSWER_V2, expected)
@@ -458,7 +470,7 @@ where
     );
     prompt.client_request_id = run.clone();
     prompt.entry_id = expectation;
-    check(parent).await?;
+    check((parent, template)).await?;
     let receipt = execute(&mut agent, prompt).await?;
     decode::decode_prompt_ack(&receipt)
         .filter(|ack| {
@@ -483,6 +495,12 @@ async fn catalog_model(agent: &mut AgentClient, model: Option<&str>) -> Result<S
         return Err(MODEL.into());
     }
     Ok(selected.to_owned())
+}
+
+pub(super) async fn review_model(model: &str) -> Result<()> {
+    catalog_model(&mut client().await?, Some(model))
+        .await
+        .map(|_| ())
 }
 
 pub(crate) async fn default_model() -> Result<String> {

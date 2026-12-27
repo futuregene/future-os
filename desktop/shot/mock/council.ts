@@ -147,11 +147,38 @@ export function exampleCouncil(host: string, en: boolean): CouncilSnapshot {
   };
 }
 
+// ?council=1&review=1: exact presentation templates, never a priced decision.
+function reviewExample(state: CouncilSnapshot, en: boolean) {
+  const session = state.sessions[0]!;
+  state.projects[0]!.participation = "delegate";
+  const model = "future/gpt-6.3-astra";
+  state.models.push("future/gpt-6.3", model);
+  state.reviewPolicy = { revision: 2, mode: "auto", projectId: "issue", model, dailyLimit: 5, learn: true, today: 2, examples: 4 };
+  const title = en ? "How long should the report be?" : "报告要写多详细？";
+  const label = en ? "Short" : "简短";
+  session.question = {
+    id: "length",
+    mode: "single",
+    kind: "decision",
+    phase: "implement",
+    title,
+    context: en ? "Only the level of detail changes." : "只调整详略程度。",
+    options: [{ id: "short", label }, { id: "detailed", label: en ? "Detailed" : "详细" }],
+  };
+  const common = { projectId: "issue", model, sessionId: session.id };
+  state.briefReviews = [
+    { ...common, id: "length-review", questionId: "length", title, status: "queued", selectedId: "short", label, reason: en ? "A short summary matches your recent choices for this project." : "你最近几次都为这个项目选了简短摘要。", updatedAtMs: session.updatedAtMs },
+    { ...common, id: "layout-review", questionId: "layout", title: en ? "How should the report be formatted?" : "报告用哪种排版？", status: "sent", selectedId: "bullets", label: en ? "Bullets" : "项目符号列表", reason: en ? "Bullets make the key points easier to scan." : "分条列出，方便快速浏览要点。", updatedAtMs: session.updatedAtMs - 3600000 },
+  ];
+}
+
 export function councilShot(input: CouncilRequest, host = "local"): CouncilSnapshot {
   const params = new URLSearchParams(window.location.search);
   const state = hosts.get(host) ?? exampleCouncil(host, params.get("lang") === "en");
   if (!hosts.has(host)) {
     state.enabled = params.has("council");
+    if (params.has("review"))
+      reviewExample(state, params.get("lang") === "en");
     if (params.has("decider")) {
       state.decider = { enabled: false, revision: 0 };
       state.autoOrganize = false;
@@ -179,6 +206,33 @@ export function councilShot(input: CouncilRequest, host = "local"): CouncilSnaps
   hosts.set(host, state);
   if (input.op === "enable")
     state.enabled = input.enabled;
+  if (state.reviewPolicy && state.briefReviews) {
+    const policy = state.reviewPolicy;
+    const revision = policy.revision;
+    if (input.op === "setReviewPolicy") {
+      const { mode, projectId, model, dailyLimit, learn } = input;
+      Object.assign(policy, { mode, projectId, model, dailyLimit, learn, revision: revision + 1, examples: learn ? policy.examples : 0 });
+    }
+    if (input.op === "stopReview" || input.op === "reviewFeedback") {
+      const item = state.briefReviews.find(r => r.id === input.id)!;
+      if (input.op === "stopReview") {
+        item.status = "stopped";
+      }
+      else {
+        item.feedback = input.feedback;
+        if (input.feedback === "bad" && policy.mode === "auto" && policy.projectId === item.projectId) {
+          policy.mode = "draft";
+          policy.revision++;
+        }
+      }
+    }
+    for (const row of state.briefReviews) {
+      if (policy.revision !== revision && row.status === "queued")
+        row.status = "stopped";
+      if (input.op === "answer" && row.sessionId === input.sessionId && row.questionId === input.questionId && row.status === "queued")
+        row.status = "answered";
+    }
+  }
   if (input.op === "setDecider")
     state.decider = { enabled: input.enabled, revision: input.revision + 1 };
   if (input.op === "setAutoOrganize")
@@ -249,8 +303,11 @@ export function councilShot(input: CouncilRequest, host = "local"): CouncilSnaps
     const projectId = input.projectId ?? state.projects.find(p => input.text.includes(p.name))?.id;
     result.suggestion = { projectId, reason: input.projectId ? "explicit" : projectId ? "name" : "none", alternatives: [], model: state.models[0], decider: state.decider?.enabled };
   }
-  if (input.op === "status" || !state.enabled)
+  if (input.op === "status" || !state.enabled) {
+    delete result.reviewPolicy;
+    delete result.briefReviews;
     Object.assign(result, { projects: [], sessions: [], entries: [], receipts: [], duties: [], memories: [], models: [], improvements: [] });
+  }
   if ("requestId" in input)
     result.receipt = { requestId: input.requestId, status: input.op === "answer" ? "accepted" : "saved", entryId: input.op === "saveProject" ? state.projects[0]!.id : undefined };
   return result;

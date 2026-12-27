@@ -89,6 +89,16 @@ Today highlights decisions and invitations to create together. Use All to search
 - **A new question appeared in the conversation:** Answer it or add a note to your choice. Don’t mark the question as needing rework. It isn’t a finished result.
 - **The request didn’t go through:** The conversation may have moved to another project, or another device may have changed it. Refresh and check the computer, project and conversation before deciding whether to submit again. If the versions differ, update both devices. A new assignment can’t skip an unanswered question.
 
+## Have AI review a brief first
+
+In **Settings → Council → AI brief review**, select one active project and an available Future model, for example `future/gpt-6.3-astra` if listed. Only new Council assignments after opt-in are eligible. This does not backfill old briefs or change the original conversation’s model. Review, Decider and tool approvals are separate settings.
+
+- **Suggestions only:** Start here. Read the suggested option and short reason. Copy it to your draft, choose something else or ignore it. Copying never sends an answer.
+- **Limited auto-reply:** Only delegated stages can automatically answer two standard presentation questions: short or detailed reports, and paragraphs or bullet points. There is at least a 60-second grace period after queuing. To intervene, stop the reply; editing a draft alone does not stop it. The work computer must be online. The automatic answer permits a single tool-free follow-up, never payment, publication, deletion or tool approval. Other decisions remain yours.
+- **Learn preferences:** Opt in separately. Only your own single-choice replies without extra text and automatic answers you explicitly endorse count for those two categories in this project. Silence does not mean approval. Negative feedback in recent reviews switches that project back to suggestions. It cannot recall an answer already sent. Turning off learning or review clears saved preferences.
+
+Off by default. The model receives checked question titles, context and options, plus same-category preference counts if enabled, not entire conversations. Select a daily limit of 1–30 attempts, resetting at midnight UTC. An attempt reserves a slot even if unsuccessful. There is no automatic retry. Review and follow-up may incur separate charges. If delivery is uncertain, check the original conversation before replying again.
+
 ## Follow progress and use results
 
 Activity shows work in progress. Received only means the request got through. If delivery is uncertain, refresh first. **Don’t send a second copy.** Drafts stay on this device while offline. They do not automatically sync between devices.

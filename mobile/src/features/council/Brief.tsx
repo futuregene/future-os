@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { Pressable, Text, useWindowDimensions, View } from "react-native";
 import { councilBrief, councilPick, type CouncilQuestion } from "@future-os/remote-protocol";
 import { Estimate } from "./Estimate";
+import { BriefReview } from "./Review";
 import { slot } from "./journal";
 import { answerKey, currentQuestion, questions, useReminderClock, wakeAt, type Question, type ScreenProps } from "./routes";
 import { Action, Card, Content, Disclosure, Field, labels, time, useStyles, useWords } from "./ui";
@@ -107,6 +108,7 @@ export function Focus({ c, batch, back, covered }: ScreenProps & { batch: Questi
       {stale && <Text accessibilityRole="alert" style={s.warn}>{w("暂时无法确认原题。它可能已被回复或移到别处。原稿已保留，不会带到新题。", "We can’t confirm this question. It may have been answered or moved. Your draft stays here, not on a new question.")}</Text>}
       {project?.paused && <Text style={s.warn}>{w("项目已暂停，请先恢复项目。", "Resume this project before replying.")}</Text>}
       {!!q.context && q.context.trim() !== q.title.trim() && <Text selectable style={s.text}>{q.context}</Text>}
+      {!stale && <BriefReview c={c} question={q} sessionId={session.id} projectId={projectId} draftKey={key} waiting={waiting} covered={covered} />}
       {!stale && <Context brief={brief} />}
       <View style={s.row}>
         <Text style={[s.hint, s.fill]}>{brief.sourceTitle}</Text>
@@ -115,7 +117,7 @@ export function Focus({ c, batch, back, covered }: ScreenProps & { batch: Questi
       {!stale && q.brief && <Estimate question={q} />}
       <Choices question={q} disabled={stale || waiting || c.busy} selected={selected} choose={ids => c.edit(key, { selected: ids })} />
       <Field multiline label={w("补充一句", "Add a note")} value={text} editable={!c.busy && !stale} onChangeText={value => c.edit(key, { text: value })} />
-      <Text style={s.hint}>{w("选好后再提交。不写补充也可以。", "Only Submit sends your choice. A note is optional.")}</Text>
+      <Text style={s.hint}>{w("选好后再提交。不写补充也可以。", "Submit to send your own choice. A note is optional.")}</Text>
       <View style={s.wrap}>
         <Action label={sleeping ? w("取消稍后", "Unsnooze") : w("一小时后提醒", "Snooze for 1 hour")} disabled={noSnooze} onPress={() => void remind()} />
         <Action label={w("本批跳过", "Skip this time")} disabled={c.busy} onPress={() => { if (waiting) setPending(n => n + 1); next(); }} />

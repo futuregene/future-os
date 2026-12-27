@@ -38,6 +38,25 @@ export function councilShotRequest(zh: boolean, search = globalThis.window?.loca
   const scene = councilScene(zh);
   const params = new URLSearchParams(search);
   const ready = params.get("councilDiscovery") === "1";
+  if (params.get("review") === "1") {
+    const model = "future/gpt-6.3-astra";
+    const session = scene.sessions[0]!;
+    const project = scene.projects[0]!;
+    project.participation = "delegate";
+    session.question = { id: "length", mode: "single", phase: "review", title: zh ? "报告要写多详细？" : "How long should the report be?",
+      context: zh ? "只调整详略程度。" : "Only the level of detail changes.",
+      options: [{ id: "short", label: zh ? "简短" : "Short" }, { id: "detailed", label: zh ? "详细" : "Detailed" }] };
+    scene.models = [model];
+    scene.reviewPolicy = { revision: 2, mode: "auto", projectId: project.id, model, dailyLimit: 5, learn: true, today: 2, examples: 4 };
+    scene.briefReviews = [
+      { id: "report-length", projectId: project.id, sessionId: session.id, questionId: session.question.id, title: session.question.title,
+        model, status: "queued", selectedId: "short", label: session.question.options[0]!.label, updatedAtMs: session.updatedAtMs,
+        reason: zh ? "你之前多次选了简短版，方便快速核对。" : "You’ve often preferred a short report for a quick check." },
+      { id: "report-layout", projectId: project.id, sessionId: "press", questionId: "layout", title: zh ? "报告用哪种排版？" : "How should the report be formatted?",
+        model, status: "sent", selectedId: "bullets", label: zh ? "项目符号列表" : "Bullets", updatedAtMs: session.updatedAtMs - 180000,
+        reason: zh ? "逐条列出，方便对照校样。" : "A list makes it easy to check the proof item by item." },
+    ];
+  }
   if (params.get("decider") === "1") {
     scene.decider = { enabled: params.get("enabled") === "1", revision: 1 };
     scene.autoOrganize = false;
@@ -59,7 +78,7 @@ export function councilShotRequest(zh: boolean, search = globalThis.window?.loca
   proof.artifacts = versions.map(({ id, title }) => ({ id, title }));
   proof.artifactId = versions[0]!.id; proof.artifactDigest = versions[0]!.digest;
   return async (_desktopId: string, request: CouncilRequest): Promise<CouncilSnapshot> => {
-    if (request.op === "status") return { ...scene, projects: [], sessions: [], entries: [], duties: [] };
+    if (request.op === "status") return { ...scene, projects: [], sessions: [], entries: [], duties: [], reviewPolicy: undefined, briefReviews: undefined };
     if (request.scopeId !== scene.scopeId) throw new Error("COUNCIL_SCOPE");
     if (request.op === "snapshot") return scene;
     if (request.op === "discoverProjects" && scene.discovery && (request.action === "poll" || (scene.decider && request.action === "restart"))) {

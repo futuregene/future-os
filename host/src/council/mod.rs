@@ -21,6 +21,7 @@ mod ledger;
 mod memory;
 mod policy;
 mod results;
+mod reviewer;
 mod routing;
 mod watch;
 mod workstreams;
@@ -171,6 +172,7 @@ fn open(path: &Path) -> Result<Connection> {
             BEGIN UPDATE council_page_epoch SET token=hex(randomblob(16)); END;",
     )
     .map_err(storage)?;
+    reviewer::init(&db)?;
     Ok(db)
 }
 
@@ -226,6 +228,7 @@ fn snapshot_view(
     workstreams::enrich(&tx, &mut view)?;
     view["discovery"] = discovery::summary(&tx)?;
     view["decider"] = decisions::snapshot(&tx)?;
+    merge(&mut view, reviewer::snapshot(&tx, now())?)?;
     view["autoOrganize"] = discovery::organize::enabled(&tx)?.into();
     binding::project(&tx, &mut sessions)?;
     briefs::enrich(&tx, &mut sessions)?;
@@ -329,6 +332,7 @@ fn apply(tx: &Transaction<'_>, req: &Value, local: bool, probed: &[Value]) -> Re
             }
             ledger::apply(tx, req)
         }
+        "setReviewPolicy" | "reviewFeedback" | "stopReview" => reviewer::apply(tx, req),
         "setDecider" => decisions::configure(tx, req),
         "setAutoOrganize" => {
             discovery::organize::configure(tx, req["enabled"].as_bool().ok_or(INVALID)?)?;
@@ -726,6 +730,10 @@ async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
     } else if matches!(op.as_str(), "submit" | "answer") {
         dispatch::execute(&who, req).await?
     } else {
+        if op == "setReviewPolicy" && req["mode"] != "off" {
+            let model = field(&req, "model")?;
+            Box::pin(gateway::review_model(model)).await?;
+        }
         let ids = match op.as_str() {
             "createFromSessions" => create::selection(&req)?
                 .into_iter()

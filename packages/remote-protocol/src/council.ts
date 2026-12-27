@@ -213,7 +213,33 @@ export interface CouncilDiscovery {
   stale: number;
   groups: { name: string; sessions: CouncilSession[]; workstreams?: string[]; projectId?: string; projectRevision?: number; generation?: string }[];
 }
+export interface CouncilReviewPolicy {
+  revision: number;
+  mode: 'off' | 'draft' | 'auto';
+  projectId: string;
+  model: string;
+  dailyLimit: number;
+  learn: boolean;
+  today: number;
+  examples: number;
+}
+export interface CouncilBriefReview {
+  id: string;
+  projectId: string;
+  sessionId: string;
+  questionId: string;
+  title: string;
+  model: string;
+  status: 'checking' | 'draft' | 'manual' | 'queued' | 'sent' | 'unknown' | 'failed' | 'answered' | 'stopped';
+  selectedId?: string;
+  label?: string;
+  reason?: string;
+  updatedAtMs: number;
+  feedback?: 'good' | 'bad';
+}
 export interface CouncilSnapshot {
+  reviewPolicy?: CouncilReviewPolicy;
+  briefReviews?: CouncilBriefReview[];
   decider?: { enabled: boolean; revision: number };
   /** Opaque version keys only, never brief titles or choices. Missing means not yet known. */
   briefKeys?: string[];
@@ -245,6 +271,9 @@ export interface CouncilSnapshot {
   agentAvailable: boolean;
 }
 export type CouncilMutation =
+  | ({ op: 'setReviewPolicy' } & Omit<CouncilReviewPolicy, 'today' | 'examples'>)
+  | { op: 'reviewFeedback'; id: string; feedback: 'good' | 'bad' }
+  | { op: 'stopReview'; id: string }
   | { op: 'setDecider'; enabled: boolean; revision: number }
   | ({ op: 'workstream'; projectId: string; revision: number } & (
     | { action: 'create'; name: string }

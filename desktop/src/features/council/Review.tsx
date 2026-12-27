@@ -4,6 +4,7 @@ import { ArrowRight, Check } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { formatDateTime } from "../../lib/date";
+import { BriefReview } from "./BriefReview";
 import { Estimate } from "./Estimate";
 import { invitation, questionFor, questionKey } from "./navigation";
 import { Fact, SourceLink } from "./Shared";
@@ -80,6 +81,7 @@ function Decision({ desk, item, position, total, advance }: { desk: Desk; item: 
               )}
             </section>
           )}
+          {!stale && board.snapshot.reviewPolicy && <BriefReview board={board} item={item} locked={locked} apply={id => update({ ...draft, selectedIds: [id] })} />}
           {!stale && question.brief && <Estimate question={question} />}
           {stale && (
             <p role="alert" className="cc-warn">

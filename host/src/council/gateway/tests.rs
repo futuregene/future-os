@@ -570,7 +570,7 @@ async fn tool_free_turns_require_explicit_agent_support_and_never_reconfigure_ch
             Some(&input),
             None,
             true,
-            |parent| async move {
+            |(parent, _)| async move {
                 assert_eq!(parent.as_deref(), Some("r1"));
                 Ok(())
             }
@@ -1017,7 +1017,7 @@ async fn moved_workspace_and_final_scope_revocation_stop_dispatch() {
         Some(&answer),
         None,
         true,
-        |parent| async move {
+        |(parent, _)| async move {
             assert_eq!(parent.as_deref(), Some("r1"));
             Err("COUNCIL_CONFLICT".into())
         },

@@ -160,7 +160,8 @@ async fn reconcile(who: &Account) -> Result<bool> {
                 mutate(db, |tx| {
                     require_enabled(tx)?;
                     let accepted = json!({"requestId":request,"sessionId":session,"runId":run,"status":"accepted"});
-                    ledger::settle(tx, &accepted)
+                    ledger::settle(tx, &accepted)?;
+                    reviewer::settle(tx,&accepted)
                 })
             }).await?;
         }
@@ -190,7 +191,7 @@ pub(super) fn refresh(db: &mut Connection) -> Result<()> {
 }
 
 /// A dormant installation must neither contact the platform nor create a DB.
-/// One bounded pass per wake, never a catch-up storm or an automatic model call.
+/// One bounded pass per wake, no automatic model call without a separate opt-in.
 pub(crate) fn start() {
     crate::runtime::spawn(monitor());
 }
@@ -223,7 +224,13 @@ pub(super) async fn wake(index: &mut gateway::badge::Index) {
             Ok(true) => {}
         }
         // The badge is advisory; a slow Agent must not hold the scheduler.
-        let _ = tokio::time::timeout(Duration::from_secs(12), index.refresh(&who)).await;
+        if let Ok(Ok(cards)) =
+            tokio::time::timeout(Duration::from_secs(12), index.refresh(&who)).await
+        {
+            if Box::pin(reviewer::tick(&who, cards)).await.is_err() {
+                tracing::warn!(event = "council", "Brief review deferred");
+            }
+        }
         if discovery::organize::tick(&who).await.is_err() {
             tracing::warn!(event = "council", "Council organization deferred");
         }

@@ -9,11 +9,11 @@ use tokio::sync::oneshot;
 /// well above that variance; a genuinely missing RPC still fails the test.
 const RPC_WAIT: Duration = Duration::from_secs(60);
 
-fn submit(id: &str) -> Value {
+pub(super) fn submit(id: &str) -> Value {
     json!({"op":"submit","requestId":id,"sessionId":"s","phase":"plan","intent":"explore","text":"Compare search options","accept":"Preserve order"})
 }
 
-async fn seen(scope: &str, mut request: Value) -> Value {
+pub(super) async fn seen(scope: &str, mut request: Value) -> Value {
     let view = send(scope, json!({"op":"snapshot"})).await.unwrap();
     let sid = request["sessionId"].as_str().unwrap();
     let session = by_id(items(&view, "sessions").unwrap(), sid).unwrap();
@@ -38,7 +38,7 @@ fn card(mock: &MockAgentGuard, parent: &str) {
 
 // Acknowledge exactly the id sent by the host. Do not duplicate its identity
 // algorithm here, and do not allow a missing RPC to hang the test.
-async fn accept(mock: &MockAgentGuard, scope: &str, input: Value) -> Value {
+pub(super) async fn accept(mock: &MockAgentGuard, scope: &str, input: Value) -> Value {
     let (entered, wait) = oneshot::channel();
     let (answer, data) = oneshot::channel();
     mock.push("prompt", Reply::Deferred { entered, data });
@@ -57,7 +57,7 @@ async fn accept(mock: &MockAgentGuard, scope: &str, input: Value) -> Value {
     view
 }
 
-async fn project(scope: &str) -> String {
+pub(super) async fn project(scope: &str) -> String {
     let saved=send(scope,json!({"op":"saveProject","name":"Orders","description":"","goal":"Faster","brief":"Test on phone","paused":false,"requestId":"project"})).await.unwrap();
     let id = field(&saved["receipt"], "entryId").unwrap();
     let assigned=send(scope,json!({"op":"assign","sessionId":"s","projectId":id,"previousProjectId":null,"requestId":"bind"})).await.unwrap();

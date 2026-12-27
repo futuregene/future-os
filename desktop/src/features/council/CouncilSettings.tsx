@@ -5,6 +5,7 @@ import { ClipboardList, Layers, ListChecks, PenLine, ShieldCheck, Sprout } from 
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Switch } from "../../components/ui/Switch";
+import { ReviewSettings } from "./ReviewSettings";
 import { Confirm, HostPicker, Phases, Status } from "./Shared";
 import "./council.css";
 import "./council-settings.css";
@@ -295,6 +296,7 @@ export function CouncilSettings({ council }: { council: Council }) {
         </div>
       )}
       {enabled && snapshot?.decider && <Decider key={JSON.stringify([council.binding, council.peer?.bridgeInstanceId, council.problem, snapshot.decider.revision])} council={council} />}
+      {enabled && snapshot?.reviewPolicy && <ReviewSettings key={JSON.stringify([council.binding, council.peer?.bridgeInstanceId, council.problem])} council={council} />}
       {enabled && snapshot?.autoOrganize !== undefined && (
         <div className="cc-row">
           <div className="cc-grow">

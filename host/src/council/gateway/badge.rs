@@ -1,7 +1,7 @@
 //! Build a privacy-minimal hint for the rail, never an answer capability.
 //! Status must stay cheap (it is also the login/enablement probe). The host
 //! monitor inspects the same bounded page as Today, not all historical chats.
-use super::{catalog, client, identity, project, Result};
+use super::{catalog, client, identity, project_with_template, Result};
 use crate::council::{attention, binding, database, field, items, now, page_epoch, Account};
 use futures::{stream, StreamExt};
 use rusqlite::Connection;
@@ -86,8 +86,16 @@ pub(in crate::council) fn keys(
     Ok(keys)
 }
 
+type ReviewCards = Vec<(Value, Option<&'static str>)>;
+
 impl Index {
-    pub(in crate::council) async fn refresh(&mut self, who: &Account) -> Result<()> {
+    pub(in crate::council) fn refresh<'a>(
+        &'a mut self,
+        who: &'a Account,
+    ) -> futures::future::BoxFuture<'a, Result<ReviewCards>> {
+        Box::pin(self.read(who))
+    }
+    async fn read(&mut self, who: &Account) -> Result<ReviewCards> {
         let observed = Instant::now();
         let (tracked, epoch) = database(who, |db| {
             Ok((crate::council::tracked(db, "")?, page_epoch(db)?))
@@ -103,6 +111,7 @@ impl Index {
         let mut present = catalog::presence(&mut agent, &ids).await?;
         let mut quiet = HashSet::new();
         let mut questions = Vec::new();
+        let mut cards = Vec::new();
         let mut reads = stream::iter(rows.into_iter().filter_map(|row| {
             let src = present.remove(&row.id)?;
             let version = src.revision?;
@@ -124,20 +133,26 @@ impl Index {
             let cached = self.quiet.contains(&signature);
             let agent = agent.clone();
             async move {
+                let mut template = None;
                 let result = if cached {
                     None
                 } else {
-                    Some(project(agent, &src, row).await)
+                    Some(Box::pin(project_with_template(agent, &src, row, &mut template)).await)
                 };
-                (signature, result)
+                (signature, result, template)
             }
         })
         .buffered(4);
-        while let Some((signature, result)) = reads.next().await {
+        while let Some((signature, result, template)) = reads.next().await {
             match result {
                 Some(Ok(Some(row))) if row["question"].is_object() => {
-                    // Drop the title, cwd, text and options before crossing into SQLite.
+                    // Only opaque keys go into the badge. The reviewer gets the
+                    // question in memory, never file paths or the conversation.
                     questions.push(json!({"id":row["id"],"runId":row["runId"],"status":"waiting","question":{"id":row["question"]["id"]}}));
+                    cards.push((
+                        json!({"id":row["id"],"runId":row["runId"],"question":row["question"]}),
+                        template,
+                    ));
                 }
                 Some(Ok(Some(row)))
                     if !matches!(
@@ -164,8 +179,12 @@ impl Index {
                     observed,
                     keys(&scope, &questions, &reminders)?,
                 );
+                for ((card, _), key) in cards.iter_mut().zip(questions) {
+                    card["question"]["id"] = key["question"]["id"].clone();
+                }
+                return Ok(cards);
             }
-            Ok(())
+            Ok(Vec::new())
         })
         .await
     }
