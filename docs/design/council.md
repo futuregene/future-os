@@ -10,6 +10,12 @@ Each computer owns its account’s work. The phone can present several independe
 - Ordinary requests need only a description of the desired result. Examples are placeholders, not drafts. Reveal stage, folder, model, references and acceptance criteria on demand. Collapsing options must not change the draft, destination or permissions, or hide sharing consent or cost notices.
 - After review, show only outcomes that occurred. Count a reply as delivered only when the source confirms receipt. Delivery is not completion. Direct uncertain submissions to receipts, not a repeat send.
 
+### Cards, lists and focused review
+
+[Desktop cards](../../desktop/src/features/council/Briefs.tsx) pair icons with status text; color is supplementary. Today adapts to available space and initially shows up to 12 cards, with more on demand. Today and All share a layout choice for this visit, not an account setting. Show project, question, context and deadline or option summary. Never preselect answers, mount calculators or fetch previews on the board. Open a brief for full evidence. Keep the list and drafts mounted across review and recheck visibility as more cards appear.
+
+Human review prioritizes known deadlines, then decisions before invitations at equal priority. Permission requests stay separate. Queued replies and snoozed questions remain inspectable without filling the routine human queue. Only deliveries with a version and evidence qualify for delivery or verification badges. Unrecognized states call for checking. [Phone cards](../../mobile/src/features/council/StatusCard.tsx) use one column on narrow screens or at large text sizes. The dismissible multi-computer tip is phone-local, sends no reply and prevents stale or covered positions from marking cards seen while it is open.
+
 ## A brief is a decision in its own right
 
 What needs a human decision, and what happens if it waits? Today separates decisions, creative invitations, usable results and gaps in ongoing checks. Only display deadlines, progress and reasons supported by evidence. Silence is not an all-clear. Let the reader focus on one item, return to the list and finish a fixed batch without new events rearranging it. Invitations are not blockers. Tool approvals are not business decisions.
@@ -33,7 +39,7 @@ A phone can start work, review briefs, inspect results, leave feedback and manag
 | [Host](../../host/src/council/mod.rs) | Account scope, project ledger, context, delivery, reconciliation and improvements | Local and paired clients share one authority. Clients cannot provide executor identities, bills or technical verdicts. |
 | [Agent](../../agent/src/rpc/council.rs) | Check the original question, permissions, conversation settings and idle state at admission | Do not queue a decision that can expire. Unsupported Agents refuse the protected command; never retry as ordinary text. |
 
-In the single-computer view, discovery precedes the tour. On the first visit to Today, highlight the Council name, composer, briefs, projects, activity and settings (More on mobile). Show one tip above or below its actual control. On desktop, prefer a fully visible pending brief when there is room; otherwise use the Briefs tab. Mobile uses the actual bottom navigation. Never count a practice item as a pending decision.
+In the single-computer view, discovery precedes the tour. On the first visit to Today, highlight the Council name, composer, briefs, projects, activity and settings (More on mobile). Show one tip above or below its actual control. On desktop, prefer a fully visible Decision card when there is room; otherwise use the Briefs tab. Mobile uses the actual bottom navigation. Never count a practice item as a pending decision.
 
 Readers advance, go back or skip at their own pace. Prevent accidental activation of covered controls. Replay preserves the page, reading position and draft. Completion or dismissal is local to the device. Reposition on resize or rotation and keep the information usable without motion. Dictation belongs to the system keyboard.
 

@@ -5,7 +5,7 @@ import { councilShotRequest } from "../../../../shot/mock/council";
 import { readJournal, slot, storageKey, writeJournal } from "../journal";
 import { answerKey, questions } from "../routes";
 import {
-  action, api, dialogs, field, input, messages, more, mount, mutations, pick, press, response, screen, setLanguage, setResponse, settings, tree,
+  action, api, dialogs, field, input, messages, more, mount, mutations, openCard, pick, press, response, screen, setLanguage, setResponse, settings, tree,
 } from "./harness";
 import { SelectionSheet } from "../../../components/SelectionSheet";
 
@@ -24,7 +24,7 @@ const demo = async (zh = false) => {
   setResponse(await shot("mac", { scopeId: "shot", op: "snapshot" }));
   return response.briefReviews![0]!;
 };
-const openReader = async () => { await mount(screen()); await press("Review →"); };
+const openReader = async () => { await mount(screen()); await openCard(response.sessions[0]!.question!.title); };
 const execute = "Auto-reply and execute";
 async function executionDemo(zh = false) {
   const shot = councilShotRequest(zh, "?council=1&review=1&execute=1");
@@ -259,7 +259,7 @@ test("pending answer blocks draft application; an unconfirmed stop reserves just
 
 test("Chinese shot shows actual templates, queue and sent history; demo cannot send mutations", async () => {
   setLanguage("zh-CN"); const item = await demo(true); const confirm = dialogs();
-  await mount(screen()); await press("逐件看 →");
+  await mount(screen()); await press("1 件待自动批复 ›");
   expect(messages()).toContain("报告要写多详细？"); expect(messages()).toContain("等待自动发送"); expect(action("选入草稿：简短")).toBeDefined();
   act(() => tree.unmount()); await mount(settings()); await press("AI 审阅奏折 · 有限代答"); await press("最近的审阅");
   expect(messages()).toContain("报告用哪种排版？"); expect(messages()).toContain("已自动发送");
@@ -275,6 +275,7 @@ test("Chinese shot shows actual templates, queue and sent history; demo cannot s
 test("Today's pending automatic choice is not another human decision", async () => {
   await executionDemo(); await mount(screen());
   expect(messages()).toContain("Council is replying for you.");
+  expect(action("Review →")).toBeUndefined();
   expect(messages()).not.toContain("1 to decide");
   await press("1 auto-replies pending ›");
   expect(visible("council-review-stop")).toBe(true);

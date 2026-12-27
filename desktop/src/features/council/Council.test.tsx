@@ -544,6 +544,78 @@ describe("run-bound delivery", () => {
 });
 
 describe("council decisions and evidence", () => {
+  it("shows more than two briefs, carries the selected view across tabs and keeps the original batch and drafts", async () => {
+    const first = local.sessions[1]!;
+    for (let i = 0; i < 12; i++)
+      local.sessions.push({ ...first, id: `reader-${i}`, question: { ...first.question!, id: `reader-q${i}`, title: `Choose ${i}` } });
+    await render();
+    expect(container.querySelectorAll(".cc-task")).toHaveLength(12);
+    expect(find(".cc-task").dataset.tone).toBe("decision");
+    expect(find(".cc-task").textContent).toContain("Keep old version");
+    expect(find(".cc-task").textContent).toContain("Online only");
+    expect(find(".cc-task").querySelector("button")).toBeNull();
+    await click("Show 2 more");
+    expect(container.querySelectorAll(".cc-task")).toHaveLength(14);
+    expect(find(".cc-task:last-child").dataset.tone).toBe("invite");
+    expect(container.querySelector(".cc-estimate")).toBeNull();
+    await change(text, "Keep this draft");
+    await click("Compact list");
+    expect(find(".cc-wall").dataset.layout).toBe("list");
+    await act(async () => find(".cc-task:last-child").click());
+    expect(find(".cc-brief h1").textContent).toContain("cover");
+    await click("Back");
+    expect(container.querySelectorAll(".cc-task")).toHaveLength(14);
+    await click("Review one by one");
+    expect(find(".cc-brief").textContent).toContain("1 of 14");
+    await click("Back");
+    await click("All briefs");
+    expect(find(".cc-grid").dataset.layout).toBe("list");
+    await click("Card grid");
+    expect(find(".cc-grid").dataset.layout).toBe("grid");
+    await click("Today");
+    expect(find<HTMLTextAreaElement>(text).value).toBe("Keep this draft");
+    expect(mutations()).toEqual([]);
+  });
+
+  it("separates automatic replies, snoozes, ordinary answers, permission requests and verified work", async () => {
+    const [cover, search] = local.sessions;
+    local.sessions.push({ ...cover!, id: "gate", status: "approval" }, { ...search!, id: "later" });
+    local.briefReviews = [{ id: "auto", title: "Automatic", updatedAtMs: 20, status: "queued", projectId: "store", sessionId: "search", questionId: "search-v5", model: "demo" }];
+    local.attention = [{ sessionId: "later", questionId: "search-v5", untilMs: Date.now() + 60000 }];
+    await render();
+    expect(find(".cc-task[data-tone=queued]").textContent).toContain(en.briefReview.status.queued);
+    expect(find(".cc-approval").dataset.tone).toBe("approval");
+    expect(find(".cc-output[data-tone=verified]").textContent).toContain(en.state.verified);
+    expect(find(".cc-output[data-tone=delivered]").textContent).toContain(en.state.delivered);
+    await click("Review one by one");
+    expect(find(".cc-brief h1").textContent).toContain("cover");
+    await click("Later");
+    expect(container.textContent).toContain(en.batchEnd);
+    await click(en.backPrevious);
+    await click(en.all);
+    for (const tone of ["queued", "snoozed", "invite", "approval", "completed", "verified", "delivered", "saved"])
+      expect(container.querySelector(`.cc-tile[data-tone=${tone}]`)).not.toBeNull();
+    await change(".cc-filters select[aria-label=Filter]", "decision");
+    expect(container.querySelectorAll(".cc-tile")).toHaveLength(0);
+    expect(mutations()).toEqual([]);
+  });
+
+  it("does not present an unsubstantiated delivery or an ended run as verified", async () => {
+    local.entries[0]!.evidence = "";
+    delete local.entries[1]!.buildId;
+    local.entries.push({ ...local.entries[0]!, id: "extra", status: "future-status" as CouncilSnapshot["entries"][number]["status"] });
+    await render();
+    expect(container.querySelector(".cc-output")).toBeNull();
+    await click(en.all);
+    expect(container.querySelectorAll(".cc-tile[data-tone=unknown]")).toHaveLength(2);
+    expect(find(".cc-tile[data-tone=completed]").textContent).toContain(en.state.completed);
+    expect(container.querySelector(".cc-tile[data-tone=verified]")).toBeNull();
+    expect(container.querySelectorAll(".cc-tile .cc-state[data-tone=unknown]")).toHaveLength(3);
+    await act(async () => find(".cc-tile[data-tone=unknown]").click());
+    expect(find(".cc-detail .cc-state").textContent).toBe(en.state.unknown);
+    expect(mutations()).toEqual([]);
+  });
+
   it("does not conflate an approval with a choice and drills into the original session", async () => {
     local.sessions[0]!.status = "approval";
     await render();
@@ -896,7 +968,7 @@ describe("council decisions and evidence", () => {
 
   it("requires explicit target confirmation for a duty, and uses real revisions for policy and participation", async () => {
     await render();
-    await act(async () => find(".cc-group:last-child .cc-item").click());
+    await act(async () => find(".cc-care .cc-item").click());
     await click("Pause");
     expect(mutations()).toEqual([]);
     await click("Confirm: Pause");
@@ -1768,7 +1840,8 @@ describe("board shortcuts and refusal recovery", () => {
     await tap(".cc-board section:first-child .cc-item");
     expect(find(".cc-detail h1").textContent).toBe(local.entries[2]!.title);
     await click("Back");
-    await click("1 more · See all");
+    expect(container.querySelectorAll(".cc-task")).toHaveLength(3);
+    await click("All briefs");
     expect(find(".cc-tile").textContent).toContain(local.entries[2]!.title);
     await tap(".cc-brand");
     await click("Results: 2");
@@ -1945,7 +2018,7 @@ describe("changing projections", () => {
     expect(find(".cc-detail").textContent).toContain("Changed or already handled");
     await click("Back");
     expect(find(".cc-hero").textContent).toContain("Some checks need attention");
-    await tap(".cc-group:last-child .cc-item");
+    await tap(".cc-care .cc-item");
     local.duties = [];
     await click("Refresh");
     expect(find(".cc-detail").textContent).toContain("Changed or already handled");
@@ -2183,7 +2256,7 @@ describe("rejected changes keep the original scope and draft", () => {
   it("keeps the interval and deadline required and retains the edited agreement on refusal", async () => {
     send = refuse;
     await render();
-    await tap(".cc-group:last-child .cc-item");
+    await tap(".cc-care .cc-item");
     await tap(".cc-detail details summary");
     const interval = ".cc-detail input[type=number]";
     const expiry = ".cc-detail input[type=datetime-local]";
@@ -2502,7 +2575,7 @@ describe("time and freshness boundaries", () => {
 
   it("does not mistake a blank duty expiry for a valid date without a sync timestamp", async () => {
     await act(async () => root.render(<UndatedCouncil />));
-    await tap(".cc-group:last-child .cc-item");
+    await tap(".cc-care .cc-item");
     await tap(".cc-detail details summary");
     const expiry = ".cc-detail input[type=datetime-local]";
     await change(expiry, "2035-01-01T13:45");
@@ -3070,7 +3143,7 @@ describe("opt-in AI brief review", () => {
     try {
       await i18n.changeLanguage(lang);
       await render();
-      await tap(".cc-task");
+      await tap(".cc-task[data-tone=queued]");
       const result = find(".cc-review-result");
       expect(result.textContent).toContain(lang === "zh" ? "自动答复等待发送" : copy.status.queued);
       expect(result.textContent).toContain("60");
@@ -3150,7 +3223,7 @@ describe("opt-in AI brief review", () => {
     try {
       await i18n.changeLanguage(lang);
       await render();
-      await tap(".cc-task");
+      await tap(".cc-task[data-tone=queued]");
       expect(find(".cc-brief h1").textContent).toBe(zh ? "先写测试还是先写实现代码？" : "Which should I write first?");
       expect(find(".cc-context").textContent).toContain(zh ? "已有搜索测试全部通过" : "Existing search tests still pass");
       const result = find(".cc-review-result");
@@ -3193,7 +3266,7 @@ describe("opt-in AI brief review", () => {
     const host = `handoff-${label}`;
     local = councilShot({ op: "snapshot", scopeId: `shot-${host}` }, host);
     await render();
-    await tap(".cc-task");
+    await tap(".cc-task[data-tone=queued]");
     expect(find(".cc-answer").textContent).toContain(copy.execution.pending);
     const row = local.briefReviews![0]!;
     row.status = "sent";
@@ -3218,7 +3291,7 @@ describe("opt-in AI brief review", () => {
     local = councilShot({ op: "snapshot", scopeId }, host);
     send = async (_, input) => (local = councilShot(input, host));
     await render();
-    await tap(".cc-task");
+    await tap(".cc-task[data-tone=queued]");
     await click(copy.stop);
     expect(mutations()).toMatchObject([{ input: { op: "stopReview", id: "order-review", scopeId } }]);
     expect(find(".cc-review-result").textContent).toContain(copy.status.stopped);

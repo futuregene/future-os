@@ -2,6 +2,7 @@ import { councilTour } from "@future-os/remote-protocol";
 import { ArrowRight, Check } from "lucide-react";
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { BriefState } from "./BriefState";
 
 const targets = {
   start: ".cc-brand",
@@ -65,7 +66,7 @@ export function Tour({ close }: { close: () => void }) {
     // A visible question is more useful than a tab. With an empty inbox,
     // another tab or a scrolled list, point at the always-present entry.
     const measure = () => {
-      const question = step.key === "brief" && root.querySelector<HTMLElement>(".cc-task");
+      const question = step.key === "brief" && root.querySelector<HTMLElement>(".cc-task[data-tone=decision]");
       let target = anchor;
       if (question) {
         const r = question.getBoundingClientRect();
@@ -127,6 +128,13 @@ export function Tour({ close }: { close: () => void }) {
             <button type="button" className="cc-end" onClick={close}>{t("tour.skip")}</button>
           </div>
           <h3 ref={titleRef} id={titleId} tabIndex={-1}>{step.title}</h3>
+          {step.key === "brief" && (
+            <div className="cc-row cc-tour-key">
+              <BriefState tone="decision" />
+              <BriefState tone="invite" />
+              <BriefState tone="verified" />
+            </div>
+          )}
           <p id={`${titleId}-body`}>{step.body}</p>
           <div className="cc-row">
             {index > 0 && <button type="button" onClick={back}>{t("tour.previous")}</button>}

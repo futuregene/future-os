@@ -55,6 +55,7 @@ export const useStyles = createThemedStyles(theme => {
     flat: { borderWidth: 0, paddingHorizontal: 4, flex: 1 },
     tiles: { flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", gap: 10 },
     tile: { width: "48%" },
+    boardTile: { width: "48%", flexGrow: 1 }, // A lone card fills the last row.
     touch: { minHeight: 48, minWidth: 48, justifyContent: "center", alignItems: "center" },
     pressed: { opacity: 0.65 },
   });
@@ -114,9 +115,11 @@ export function Field({ label, ...props }: TextInputProps & { label: string }) {
   return <View><Text style={s.hint}>{label}</Text><TextInput accessibilityLabel={label} placeholderTextColor={c.muted}
     style={[s.field, props.multiline && { minHeight: 86, textAlignVertical: "top" }]} {...props} /></View>;
 }
-export function Card({ children, onPress, label }: PropsWithChildren<{ onPress?(): void; label?: string }>) {
+export function Card({ children, onPress, label, value, surface }: PropsWithChildren<{
+  onPress?(): void; label?: string; value?: string; surface?: { backgroundColor: string; borderColor: string };
+}>) {
   const s = useStyles();
-  return onPress ? <Pressable accessibilityLabel={label} accessibilityRole="button" onPress={onPress} style={({ pressed }) => [s.panel, pressed && s.pressed]}>{children}</Pressable>
+  return onPress ? <Pressable accessibilityLabel={label} accessibilityValue={value ? { text: value } : undefined} accessibilityRole="button" onPress={onPress} style={({ pressed }) => [s.panel, surface, pressed && s.pressed]}>{children}</Pressable>
     : <View style={s.panel}>{children}</View>;
 }
 export function Pick({ title, value, options, onSelect, disabled, onOpenChange }: {
