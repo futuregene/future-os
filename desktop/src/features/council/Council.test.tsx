@@ -556,12 +556,12 @@ describe("council decisions and evidence", () => {
     expect(find(".cc-task").querySelector("button")).toBeNull();
     await click("Show 2 more");
     expect(container.querySelectorAll(".cc-task")).toHaveLength(14);
-    expect(find(".cc-optional .cc-task").dataset.tone).toBe("invite");
+    expect(find(".cc-main-wall > .cc-task[data-tone=invite]").dataset.tone).toBe("invite");
     expect(container.querySelector(".cc-estimate")).toBeNull();
     await change(text, "Keep this draft");
     await click("Compact list");
     expect(find(".cc-wall").dataset.layout).toBe("list");
-    await act(async () => find(".cc-optional .cc-task").click());
+    await act(async () => find(".cc-main-wall > .cc-task[data-tone=invite]").click());
     expect(find(".cc-brief h1").textContent).toContain("cover");
     await click("Back");
     expect(container.querySelectorAll(".cc-task")).toHaveLength(14);
@@ -1009,7 +1009,7 @@ describe("results and secondary activity", () => {
     await render();
     await change(host, peerKey(device));
     expect([...container.querySelectorAll("nav [data-tip]")].map(el => el.textContent)).toEqual([en.briefs, en.projects, en.results]);
-    expect(find(".cc-latest .cc-output").textContent).toContain(report.title);
+    expect(find(".cc-main-wall > .cc-output").textContent).toContain(report.title);
     await tap("[data-tip=results]");
     expect(find("nav [aria-current]").textContent).toBe(en.results);
     expect(container.querySelectorAll(".cc-output")).toHaveLength(2);
@@ -2184,7 +2184,7 @@ describe("changing projections", () => {
     local.sessions[1]!.summary = "Memory issue";
     await render();
     expect(find(".cc-task").textContent).toContain("Memory issue");
-    expect(find(".cc-optional .cc-task").textContent).toContain("printer sent two quotes");
+    expect(find(".cc-main-wall > .cc-task[data-tone=invite]").textContent).toContain("printer sent two quotes");
     await click("All briefs");
     const filter = ".cc-filters select[aria-label=Filter]";
     for (const [value, count] of [["decision", 1], ["invite", 1], ["output", 2], ["unseen", local.sessions.length + local.entries.length - 1]] as const) {
@@ -2633,7 +2633,7 @@ describe("returning to a reader when conditions change", () => {
     expect(container.querySelector(".cc-task")).toBeNull();
     await act(async () => finish(local));
     expect(find(".cc-task").textContent).toContain(local.sessions[1]!.question!.title);
-    expect(find(".cc-optional .cc-task").textContent).toContain(local.sessions[0]!.question!.title);
+    expect(find(".cc-main-wall > .cc-task[data-tone=invite]").textContent).toContain(local.sessions[0]!.question!.title);
     expect(mutations()).toEqual([]);
   });
 

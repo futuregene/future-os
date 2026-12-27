@@ -88,13 +88,10 @@
 .cc-handled :where(.cc-row) small { flex-basis: 15rem; }
 .cc-board { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.25rem; }
 .cc-board > :empty { display: none; }
-.cc-priority > .cc-wall + .cc-latest { margin-top: 1.25rem; }
-.cc-latest .cc-results { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(23rem, 100%), 1fr)); gap: 0 1.5rem; }
-.cc-latest .cc-results .cc-output { border-top: none; }
 .cc-results .cc-excerpt, .cc-replies .cc-excerpt { margin-block: .35rem; font-size: .875rem; }
-.cc-optional .cc-head button { font-weight: 600; color: var(--cc-ink); }
 .cc-head { min-height: 1.85rem; margin-bottom: .8rem; font-size: .8125rem; }
 .cc-head:not(:first-child) { margin-top: 1.45rem; }
+.cc .cc-wall-tools { margin-top: 0; }
 .cc-head h2 { color: var(--cc-ink); }
 .cc .cc-panel { background: var(--cc-paper); border-radius: 1.2rem; border: 1px solid var(--cc-line); box-shadow: 0 4px 12px color-mix(in srgb, var(--cc-ink) 2%, transparent); }
 .cc .cc-panel:is(button):hover { border-color: var(--cc-jade); }
@@ -107,7 +104,7 @@
 .cc-item b { font-weight: 600; }
 .cc-item small { margin-top: .18rem; }
 .cc-item .cc-warn, .cc-item .cc-tone { font-size: .76rem; }
-.cc button.cc-output { padding: 1.05rem 0; font-size: .94rem; }
+.cc-results button.cc-output { padding: 1.05rem 0; font-size: .94rem; }
 .cc-footer { flex: none; padding: .75rem 4vw 1.1rem; max-height: 44%; overflow: auto; }
 .cc-compose, .cc-compose-options { width: min(870px, 100%); margin: auto; padding: .55rem .7rem; display: flex; align-items: center; gap: .6rem; }
 .cc-routing { width: min(870px, 100%); margin: auto; padding: .4rem .7rem; }

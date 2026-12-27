@@ -2,7 +2,7 @@ import type { CouncilEntry, CouncilSession } from "@future-os/remote-protocol";
 import type { BriefTone } from "./BriefState";
 import type { Desk, Question, Tab } from "./navigation";
 import { councilBriefOrder, councilOutcomes } from "@future-os/remote-protocol";
-import { Activity, ArrowRight, ChevronRight, Clock3, Layers, LayoutGrid, List, Package, ShieldCheck, SquareChartGantt } from "lucide-react";
+import { Activity, ArrowRight, ChevronRight, Clock3, Layers, LayoutGrid, List, ShieldCheck, SquareChartGantt } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { formatDateTime } from "../../lib/date";
@@ -11,7 +11,6 @@ import { DutyList } from "./Duties";
 import { PracticeBriefs, ProjectInvite } from "./GettingStarted";
 import { HistoryPager } from "./HistoryPager";
 import { attention, delivered, entryTone, invitation, owner, questionFor, questionKey, questionTone } from "./navigation";
-import { Deliveries } from "./Results";
 import { Row, SourceLink } from "./Shared";
 import { useBriefReading } from "./useBriefReading";
 import { WorkControl } from "./WorkControl";
@@ -48,7 +47,7 @@ function QuestionCard({ item, desk, tone }: { item: Question; desk: Desk; tone: 
   const context = question.context || item.context.background || item.context.request || item.summary;
   const choices = question.options.map(o => o.label).join(" / ");
   return (
-    <button type="button" className="cc-panel cc-task" data-tone={tone} data-brief-key={item.briefKey} onClick={() => desk.go({ kind: "review", questions: [item] })}>
+    <button type="button" className="cc-panel cc-brief-card cc-task" data-tone={tone} data-brief-key={item.briefKey} onClick={() => desk.go({ kind: "review", questions: [item] })}>
       <span className="cc-card-head">
         <BriefState tone={tone} />
         <small dir="auto" title={item.project?.name ?? item.title}>{item.project?.name ?? item.title}</small>
@@ -67,7 +66,31 @@ function QuestionCard({ item, desk, tone }: { item: Question; desk: Desk; tone: 
             )
           : <small dir="auto" title={choices}>{choices}</small>}
         <span className="cc-link">
-          {t(tone === "queued" ? "cards.checkReply" : "reviewReply")}
+          {t(tone === "queued" ? "cards.checkReply" : tone === "invite" ? "cards.join" : "reviewReply")}
+          <ArrowRight size={15} />
+        </span>
+      </span>
+    </button>
+  );
+}
+
+function DeliveryCard({ desk, entry }: { desk: Desk; entry: CouncilEntry }) {
+  const { t } = useTranslation("council");
+  const project = desk.board.snapshot.projects.find(p => p.id === entry.projectId);
+  return (
+    <button type="button" className="cc-panel cc-brief-card cc-output" data-tone={entry.status} onClick={() => desk.go({ kind: "entry", entry })}>
+      <span className="cc-card-head">
+        <BriefState tone={entry.status} />
+        <small dir="auto" title={project?.name}>{project?.name}</small>
+      </span>
+      <span className="cc-question">
+        <strong dir="auto" title={entry.title}>{entry.title}</strong>
+        <span className="cc-excerpt" dir="auto" title={entry.evidence}>{entry.evidence}</span>
+      </span>
+      <span className="cc-card-foot">
+        <small dir="auto" title={entry.buildId}>{entry.buildId}</small>
+        <span className="cc-link">
+          {t("cards.result")}
           <ArrowRight size={15} />
         </span>
       </span>
@@ -153,11 +176,10 @@ export function Today({ desk, navigate, reading }: ListProps) {
   const offline = !!board.problem || !board.snapshot.agentAvailable || board.peer?.agentAvailable === false;
   const incomplete = offline || board.snapshot.partial || !!board.snapshot.historyPage;
   const quiet = !incomplete && !exception && !allQuestions.length && !approvals.length && !gaps.length && !board.book.pending.size && !board.busy;
-  const wall = (items: typeof cards) => !!items.length && (
-    <div className="cc-wall" data-layout={layout.list ? "list" : "grid"}>
-      {items.map(({ item, tone }) => <QuestionCard key={questionKey(item)} item={item} desk={desk} tone={tone} />)}
-    </div>
-  );
+  const layoutMode = layout.list ? "list" : "grid";
+  const questionsIn = (items: typeof cards) => items.map(({ item, tone }) => (
+    <QuestionCard key={questionKey(item)} item={item} desk={desk} tone={tone} />
+  ));
   const date = new Intl.DateTimeFormat(i18n.language, { month: "long", day: "numeric", weekday: "long" });
   return (
     <>
@@ -165,6 +187,8 @@ export function Today({ desk, navigate, reading }: ListProps) {
         <small>{date.format(board.at)}</small>
         <div className="cc-row cc-summary">
           {!!decisions.length && <button type="button" onClick={() => go({ kind: "review", questions: decisions })}>{t("decisionCount", { n: decisions.length })}</button>}
+          {!!invites.length && <button type="button" onClick={() => go({ kind: "review", questions: invites })}>{t("inviteCount", { n: invites.length })}</button>}
+          {!!deliveries.length && <button type="button" className="cc-result-count" onClick={() => navigate("results")}>{t("outputCount", { n: deliveries.length })}</button>}
           {!!approvals.length && <button type="button" onClick={() => go({ kind: "activity" })}>{t("approvalCount", { n: approvals.length })}</button>}
           {exception && <button type="button" className="cc-warn" onClick={() => go({ kind: "activity" })}>{t("exceptions")}</button>}
           {!!gaps.length && <button type="button" className="cc-warn" onClick={() => go({ kind: "duties" })}>{t("gapCount", { n: gaps.length })}</button>}
@@ -179,7 +203,7 @@ export function Today({ desk, navigate, reading }: ListProps) {
           <ChevronRight size={14} />
         </button>
       </header>
-      <div className="cc-head cc-row">
+      <div className="cc-head cc-row cc-wall-tools">
         <h2>
           <SquareChartGantt size={17} />
           {t("today")}
@@ -188,7 +212,7 @@ export function Today({ desk, navigate, reading }: ListProps) {
           {t("all")}
         </button>
         {markAll}
-        {manual.length > 0 && <LayoutSwitch {...layout} />}
+        {(manual.length > 0 || deliveries.length > 0) && <LayoutSwitch {...layout} />}
         {!!manual.length && (
           <button type="button" className="cc-link" onClick={() => go({ kind: "review", questions: manual.map(card => card.item) })}>
             {t("focus")}
@@ -197,62 +221,38 @@ export function Today({ desk, navigate, reading }: ListProps) {
         )}
       </div>
       <div className="cc-board" ref={listRef}>
-        <section className="cc-priority">
-          {!!approvals.length && (
-            <div className="cc-permissions">
-              {approvals.map(item => (
-                <button type="button" key={item.id} className="cc-panel cc-row cc-approval" data-tone="approval" onClick={() => go({ kind: "session", id: item.id })}>
-                  <BriefState tone="approval" />
-                  <b className="cc-grow" dir="auto">{item.title}</b>
-                  {t("cards.permission")}
-                  <ChevronRight size={16} />
-                </button>
-              ))}
-            </div>
-          )}
-          {wall(priority)}
-          {!!deliveries.length && (
-            <div className="cc-latest">
-              <div className="cc-head cc-row">
-                <h2>
-                  <Package size={18} />
-                  {t("outputs")}
-                </h2>
-                <button type="button" className="cc-end" onClick={() => navigate("results")}>
-                  {t("outputCount", { n: deliveries.length })}
-                  <ChevronRight size={14} />
-                </button>
-              </div>
-              <Deliveries desk={desk} entries={deliveries.slice(0, 2)} />
-            </div>
-          )}
-        </section>
-        <section className="cc-follow">
-          <ProjectInvite desk={desk} open={() => navigate("projects")} />
-          {!!invites.length && (
-            <div className="cc-optional">
-              <div className="cc-head cc-row">
-                <button type="button" onClick={() => go({ kind: "review", questions: invites })}>{t("inviteCount", { n: invites.length })}</button>
-                <small>{t("optional")}</small>
-              </div>
-              {wall(optional)}
-            </div>
-          )}
-          {manual.length > limit && <button className="cc-link cc-expand" type="button" onClick={() => setLimit(limit + 12)}>{t("daily.other", { n: Math.min(manual.length - limit, 12) })}</button>}
-          <div className="cc-care">
-            <div className="cc-head cc-row">
-              <h2>
-                <ShieldCheck size={18} />
-                {t("duties")}
-              </h2>
-              <button type="button" className="cc-end" onClick={() => go({ kind: "duties" })}>
-                {t("seeAll")}
-                <ChevronRight size={14} />
+        {!!approvals.length && (
+          <div className="cc-permissions">
+            {approvals.map(item => (
+              <button type="button" key={item.id} className="cc-panel cc-row cc-approval" data-tone="approval" onClick={() => go({ kind: "session", id: item.id })}>
+                <BriefState tone="approval" />
+                <b className="cc-grow" dir="auto">{item.title}</b>
+                {t("cards.permission")}
+                <ChevronRight size={16} />
               </button>
-            </div>
-            {!!gaps.length && <DutyList desk={desk} duties={gaps.slice(0, 3)} />}
+            ))}
           </div>
-        </section>
+        )}
+        <div className="cc-wall cc-main-wall" data-layout={layoutMode}>
+          {questionsIn(priority)}
+          {deliveries.slice(0, 2).map(entry => <DeliveryCard key={entry.id} desk={desk} entry={entry} />)}
+          {questionsIn(optional)}
+        </div>
+        {manual.length > limit && <button className="cc-link cc-expand" type="button" onClick={() => setLimit(limit + 12)}>{t("daily.other", { n: Math.min(manual.length - limit, 12) })}</button>}
+        <ProjectInvite desk={desk} open={() => navigate("projects")} />
+        <div className="cc-care">
+          <div className="cc-head cc-row">
+            <h2>
+              <ShieldCheck size={18} />
+              {t("duties")}
+            </h2>
+            <button type="button" className="cc-end" onClick={() => go({ kind: "duties" })}>
+              {t("seeAll")}
+              <ChevronRight size={14} />
+            </button>
+          </div>
+          {!!gaps.length && <DutyList desk={desk} duties={gaps.slice(0, 3)} />}
+        </div>
         <div className="cc-notes">
           {excerpts.filter(entry => !entry.seen).slice(0, 2).map(entry => <Row key={entry.id} title={entry.title} note={t("reviewResult")} onClick={() => go({ kind: "entry", entry })} />)}
           {entries.filter(e => e.pinned && !e.folded && !delivered(e) && !excerpts.includes(e)).map(entry => <Row key={entry.id} title={entry.title} note={t(`state.${entry.status}`)} onClick={() => go({ kind: "entry", entry })} />)}
@@ -261,7 +261,7 @@ export function Today({ desk, navigate, reading }: ListProps) {
           {!!queued.length && (
             <details>
               <summary>{t("daily.queued", { n: queued.length })}</summary>
-              {wall(queued)}
+              <div className="cc-wall" data-layout={layoutMode}>{questionsIn(queued)}</div>
             </details>
           )}
           <Handled desk={desk} />

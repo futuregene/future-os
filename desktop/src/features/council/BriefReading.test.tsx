@@ -258,7 +258,7 @@ it("keeps real deadlines ahead of invitations and gaps even in a partial snapsho
   expect(element(".cc-summary").textContent).toContain(en.decisionCount.replace("{{n}}", "1"));
   view.sessions[1]!.status = "idle";
   await refresh();
-  expect(element(".cc-optional").textContent).toContain(en.inviteCount.replace("{{n}}", "1"));
+  expect(element(".cc-summary").textContent).toContain(en.inviteCount.replace("{{n}}", "1"));
   view.sessions[0]!.status = "idle";
   await refresh();
   expect(element(".cc-summary").textContent).toContain(en.gapCount.replace("{{n}}", "1"));
@@ -303,8 +303,8 @@ it("links ready results to the full catalogue and resets older history when retu
   view.briefKeys = [];
   view.moreHistory = true;
   await render();
-  expect(element(".cc-latest").textContent).toContain(en.outputCount.replace("{{n}}", "2"));
-  await tap(".cc-latest .cc-head button");
+  expect(element(".cc-result-count").textContent).toContain(en.outputCount.replace("{{n}}", "2"));
+  await tap(".cc-result-count");
   expect(element(".cc-outcomes .cc-output").textContent).toContain(view.entries[0]!.title);
   await click(en.scan.next);
   expect(board.page).toBe(1);
@@ -313,7 +313,7 @@ it("links ready results to the full catalogue and resets older history when retu
   await click(en.briefs);
   expect(board.page).toBe(0);
   expect(board.snapshot?.historyPage).toBe(0);
-  expect(element(".cc-latest").textContent).toContain(en.outputCount.replace("{{n}}", "2"));
+  expect(element(".cc-result-count").textContent).toContain(en.outputCount.replace("{{n}}", "2"));
   expect(mutations()).toEqual([]);
 });
 
@@ -427,4 +427,23 @@ it("requires a current named, unassigned conversation and explicit consent, inva
   view.projects[0]!.sessionIds.push("proofs");
   await refresh();
   expect(element(".cc-filing-suggestions")).toBeNull();
+});
+
+it("keeps a single decision, two deliveries and an invitation together on the default wall", async () => {
+  await render();
+  const wall = element(".cc-board .cc-wall");
+  const tones = () => [...wall.children].map(card => card.getAttribute("data-tone"));
+  expect(tones()).toEqual(["decision", "delivered", "verified", "invite"]);
+  expect(wall.dataset.layout).toBe("grid");
+  expect(wall.querySelectorAll("button button")).toHaveLength(0);
+  expect(wall.querySelectorAll(".cc-card-foot")).toHaveLength(4);
+  expect(element(".cc-main-wall [data-tone=invite] .cc-link").textContent).toBe(en.cards.join);
+  expect(element(".cc-main-wall .cc-output .cc-link").textContent).toBe(en.cards.result);
+  expect(wall.querySelectorAll(".cc-output[data-brief-key]")).toHaveLength(0);
+  await click(en.cards.list);
+  expect(wall.dataset.layout).toBe("list");
+  expect(tones()).toEqual(["decision", "delivered", "verified", "invite"]);
+  await tap(".cc-wall .cc-output");
+  expect(element(".cc-detail h1").textContent).toBe(view.entries[0]!.title);
+  expect(mutations()).toEqual([]);
 });

@@ -15,7 +15,7 @@ function context(desk: Desk, entry: CouncilEntry) {
   return [project?.name, sources.length === 1 ? sources[0]!.title : undefined];
 }
 
-export function Deliveries({ desk, entries }: { desk: Desk; entries: CouncilEntry[] }) {
+function Deliveries({ desk, entries }: { desk: Desk; entries: CouncilEntry[] }) {
   const { i18n } = useTranslation("council");
   return (
     <div className="cc-panel cc-group cc-results">

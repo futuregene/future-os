@@ -369,6 +369,8 @@
   "more": "{{n}} more · See all",
   "focus": "Review one by one",
   "cards": {
+    "join": "View options",
+    "result": "View result",
     "grid": "Card grid",
     "list": "Compact list",
     "checkReply": "Check auto-reply",
