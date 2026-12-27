@@ -10,7 +10,7 @@ import { readerKey } from "../reader";
 import { Card } from "../ui";
 import { StatusCard } from "../StatusCard";
 import * as theme from "../../../theme/ThemeContext";
-import { darkTheme } from "../../../theme/theme";
+import { darkTheme, lightTheme } from "../../../theme/theme";
 import type { Feed } from "../fleet";
 import type { Tab } from "../routes";
 
@@ -208,7 +208,7 @@ test("page limits never trim the manual queue, write offscreen keys or block ret
   measure(1200); await frame(); expect(await seen(a)).toHaveLength(7);
 });
 
-test.each(["light", "dark"])("the %s fleet uses one paper surface; markers keep decisions and warnings distinguishable", async scheme => {
+test.each(["light", "dark"])("the %s fleet uses transparent cards on the app surface; markers keep decisions and warnings distinguishable", async scheme => {
   if (scheme === "dark") jest.spyOn(theme, "useTheme").mockReturnValue(darkTheme);
   const studio = feed("Studio");
   question(studio, "Pick paper");
@@ -217,8 +217,11 @@ test.each(["light", "dark"])("the %s fleet uses one paper surface; markers keep 
   const cards = tree.root.findAllByType(StatusCard);
   expect(cards.map(row => row.props.status)).toEqual(expect.arrayContaining(["decision", "invitation", "approval", "check", "delivered"]));
   const surfaces = cards.map(row => row.findByType(Card).props.surface);
-  expect(new Set(surfaces.map(s => s?.backgroundColor)).size).toBe(1);
-  expect(new Set(surfaces.map(s => s?.borderColor)).size).toBe(1);
+  const colors = (scheme === "dark" ? darkTheme : lightTheme).colors;
+  expect(new Set(surfaces.map(s => s?.backgroundColor))).toEqual(new Set(["transparent"]));
+  expect(new Set(surfaces.map(s => s?.borderColor))).toEqual(new Set([colors.line]));
+  const daily = tree.root.findByProps({ testID: "council-fleet-daily" });
+  expect(StyleSheet.flatten(daily.props.style)).toMatchObject({ backgroundColor: "transparent", borderColor: colors.line });
   const marker = (status: string) => tree.root.findByProps({ testID: `council-status-${status}` });
   const fill = (status: string) => StyleSheet.flatten(marker(status).props.style).backgroundColor;
   const ink = (status: string) => StyleSheet.flatten(marker(status).findByType(Text).props.style).color;
@@ -227,4 +230,10 @@ test.each(["light", "dark"])("the %s fleet uses one paper surface; markers keep 
   expect(ink("delivered")).toBe(ink("invitation"));
   expect(marker("decision").findByType(Text).props.children).toBe("Decision");
   expect(marker("approval").findByType(Text).props.children).toBe("Needs permission");
+  for (const tab of ["projects", "activity"] as const) {
+    await update([studio], tab);
+    const rows = tree.root.findAllByType(Card);
+    expect(rows.length).toBeGreaterThan(0);
+    for (const row of rows) expect(row.props.surface).toMatchObject({ backgroundColor: "transparent", borderColor: colors.line });
+  }
 });
