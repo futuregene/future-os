@@ -13,6 +13,7 @@ import { HistoryPager } from "./HistoryPager";
 import { attention, delivered, entryTone, invitation, needsReview, owner, questionFor, questionKey, questionTone } from "./navigation";
 import { Row, SourceLink } from "./Shared";
 import { useBriefReading } from "./useBriefReading";
+import { WorkControl } from "./WorkControl";
 import "./brief-cards.css";
 
 function deadline(item: Question) {
@@ -162,6 +163,7 @@ export function Today({ desk, navigate, reading }: ListProps) {
           {!!deferred && <button type="button" onClick={() => navigate("all")}>{t("deferred", { n: deferred })}</button>}
           {!!gaps && <button type="button" className="cc-warn" onClick={() => go({ kind: "duties" })}>{t("gapCount", { n: gaps })}</button>}
           {!!outputs.length && <button type="button" onClick={() => navigate("all")}>{t("outputCount", { n: outputs.length })}</button>}
+          <DecisionLink desk={desk} />
           {!board.snapshot.partial && !allQuestions.length && !approvals.length && !gaps && !outputs.length && !review.length && <span>{t(offline ? "draftOnly" : "quietHint")}</span>}
         </div>
       </header>
@@ -336,6 +338,13 @@ export function All({ desk, navigate, reading }: ListProps) {
   );
 }
 
+function DecisionLink({ desk }: { desk: Desk }) {
+  const { t } = useTranslation("council");
+  return desk.board.snapshot.briefReviews?.length
+    ? <button type="button" className="cc-decisions" onClick={() => desk.go({ kind: "decisions" })}>{t("reflection.recent")}</button>
+    : null;
+}
+
 function priority(item: CouncilSession) {
   return ["approval", "failed", "unknown", "waiting", "running"].indexOf(item.status);
 }
@@ -346,14 +355,17 @@ export function ActivityList({ desk }: { desk: Desk }) {
   const { sessions, entries, duties } = board.snapshot;
   const active = sessions.filter(item => priority(item) !== -1).sort((a, b) => priority(a) - priority(b));
   const previous = new Set(entries.filter(e => e.kind === "work" && e.runId && e.sourceId).map(e => e.sourceId));
-  const outstanding = entries.filter(item => item.kind === "work" && !previous.has(item.id) && ["unknown", "pending", "rework", "failed", "accepted", "delivered"].includes(item.status));
+  const controlled = entries.filter(item => board.snapshot.workControl && item.kind === "work" && item.runId && item.sessionId && (item.control?.active || item.control?.pending || item.control?.paused));
+  const outstanding = entries.filter(item => item.kind === "work" && !controlled.includes(item) && !previous.has(item.id) && ["unknown", "pending", "rework", "failed", "accepted", "delivered"].includes(item.status));
   const exceptions = duties.filter(attention);
   return (
     <>
       <div className="cc-heading cc-row">
         <h1>{t("activity")}</h1>
+        <DecisionLink desk={desk} />
         <button type="button" className="cc-sub cc-end" onClick={() => go({ kind: "receipts" })}>{t("receipts")}</button>
       </div>
+      {controlled.map(entry => <WorkControl key={entry.id} desk={desk} entry={entry} card />)}
       {!!exceptions.length && <DutyList desk={desk} duties={exceptions} />}
       <h2 className="cc-heading">
         <Activity size={18} />

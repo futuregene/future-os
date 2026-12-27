@@ -60,6 +60,22 @@ In **Settings → Council → Advanced settings**, you can turn filing off witho
 
 **Decider** is a separate, optional Future platform service. It uses credits and can receive workspace labels, titles, request excerpts, project details and workstream names. Routing suggestions and automatic model selection can also send a draft excerpt, phase and candidate model names. Turning it on does not override local-only background filing. Turning it off cannot recall data already sent.
 
+## Check progress or take over one assignment
+
+Start by describing what you want. Choose **Ask first** to keep the final reply while allowing suggestions. **Take over** prevents automatic review and replies; a new assignment in this mode starts without tools. Following existing settings never enables extra permissions.
+
+In **Activity**, check the computer and project. Open progress to see the request, acceptance criteria and timeline. Open the original conversation for details, files and tool activity. Even from the phone’s combined board, you control just that work on its own computer.
+
+| What you want | Choose | What happens |
+|---|---|---|
+| Add a detail | Supplement | The computer saves your note for the end of this run. |
+| Change course | Redirect | Requests a stop first. Sends only after a confirmed end and fresh safety checks. |
+| Hold automatic replies | More actions → Pause | Current tools continue. Resuming doesn’t resend old replies or held notes. |
+| End the current run | Request stop | Targets only this run and pauses automation. Wait for confirmation. Prior changes remain. |
+| Make your own decisions | More actions → Take over or hand back | Handing back uses existing settings only. Sent replies can’t be recalled. |
+
+Only one note can wait at a time. Cancel it before forwarding. Follow-ups may incur model charges; tool-free work stays tool-free. If a question needs answering, the environment changes, a day passes or delivery is uncertain, check the original conversation rather than submitting again. **Recorded, delivered, ended and verified mean different things.**
+
 ## Optional: have AI review new briefs
 
 Review is off by default. In **Settings → Council**, open review details to choose a Future reviewer, one active project or **all current and future projects on this computer**, and a daily limit. Check the scope before confirming the shortcut. Existing project-only settings don’t expand automatically. Only eligible new Council assignments qualify, not old briefs. All-project review skips paused projects and work you lead or explore together.
@@ -68,11 +84,15 @@ Review is off by default. In **Settings → Council**, open review details to ch
 - **Formatting only:** Council may answer exact report length or layout choices. The follow-up has no tools.
 - **Auto-reply and execute:** Delegate both the stage and the assignment, with explicit acceptance criteria. Also allows standard choices about tests versus implementation first, local draft format and local prototype layout. The original conversation can continue for one turn and **edit files using existing workspace permissions**. Exploration, read-only work and unrestricted sessions don’t qualify. This cannot approve tools, payments, external sends, deletion or publishing.
 
-The reviewer gets checked question details and options, not the transcript. Execution also shares the checked task and acceptance criteria. Reviews use credits. The shared limit is 1–30 attempts per UTC day, including failures. Follow-up work can cost extra.
+The reviewer gets checked question details and options, not the transcript. Reviewing a standard execution choice also shares the checked task and acceptance criteria. Reviews use credits. The shared limit is 1–30 attempts per UTC day, including failures. Follow-up work can cost extra.
 
 To intervene, use **Stop auto-reply**. Editing a draft won’t stop it. Council waits at least 60 seconds after queuing; the reply expires after 15 minutes. At most one automatic answer per assignment. Negative feedback switches the entire active scope to suggestions, including all projects if selected. It cannot undo a send.
 
 The comparison counts how often your manual single choices without notes matched an earlier suggestion. It resets when review settings change. Agreement is not accuracy. **Learn preferences** is separate: it uses your choices and explicitly endorsed automatic replies within the same project and category. Turning off learning or review clears preferences.
+
+Open recent decisions in **Activity** for the choice, reason and follow-up. **Ask me next time** applies only to that project and topic. Resetting it does not resend an old answer. To correct a sent decision, open the source or start a tool-free correction discussion when available. This does not restore files.
+
+You can separately opt into paid advice for other single choices. Only checked questions, context and options are sent. **This never expands automatic execution.** Comparisons identify repeat choices in the same project, phase and topic. With learning enabled, a failed or returned delivery linked to a recent automatic choice can hold the same choice for your review for up to 30 days.
 
 ## Check results and run errors
 

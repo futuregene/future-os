@@ -665,3 +665,102 @@ async fn executive_mode_cannot_replace_the_users_role_in_an_undelegated_stage() 
     assert_eq!(c.server.requests().len(), 1);
     sign_out().await;
 }
+
+impl Case {
+    async fn takeover_request(&self) -> Value {
+        let view = send(&self.scope, json!({"op":"snapshot"})).await.unwrap();
+        let work = view["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["kind"] == "work" && v["runId"] == self.run)
+            .unwrap();
+        json!({"op":"controlWork","action":"lead","id":work["id"],"requestId":"take-over","revision":work["revision"],"version":work["control"]["version"],"sessionId":"s","projectId":self.pid,"runId":self.run})
+    }
+}
+#[tokio::test]
+async fn work_takeover_before_automatic_claim_is_permanent_for_that_ticket() {
+    let _home = TestHome::new("takeover-first");
+    let c = Case::new("auto", "delegate").await;
+    c.verdict(1.0);
+    c.tick().await.unwrap();
+    c.due();
+    let mut req = c.takeover_request().await;
+    let view = send(&c.scope, req.clone()).await.unwrap();
+    assert_eq!(view["briefReviews"][0]["status"], "stopped");
+    assert_eq!(view["receipt"]["status"], "saved");
+    req["version"] = (req["version"].as_i64().unwrap() + 1).into();
+    req["action"] = "delegate".into();
+    req["requestId"] = "return".into();
+    send(&c.scope, req).await.unwrap();
+    c.tick().await.unwrap();
+    assert_eq!(c.mock.requests_of("prompt").len(), 1);
+    assert_eq!(c.view()["briefReviews"][0]["status"], "stopped");
+}
+#[tokio::test]
+async fn work_takeover_after_final_claim_does_not_pretend_to_cancel_the_reply() {
+    let _home = TestHome::new("claim-first");
+    let c = Case::new("auto", "delegate").await;
+    c.verdict(1.0);
+    c.tick().await.unwrap();
+    let req = c.takeover_request().await;
+    c.due();
+    let (entered, wait) = oneshot::channel();
+    let (answer, data) = oneshot::channel();
+    c.mock.push("prompt", Reply::Deferred { entered, data });
+    let (result, ()) = tokio::join!(c.tick(), async {
+        tokio::time::timeout(Duration::from_secs(10), wait)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(c.view()["briefReviews"][0]["status"], "unknown");
+        assert_eq!(send(&c.scope, req).await.unwrap_err(), CONFLICT);
+        let cmd = c.mock.requests_of("prompt").pop().unwrap();
+        answer
+            .send(json!({"run_id":cmd.requested_run_id,"accepted_state":"running","run_epoch":3}))
+            .unwrap();
+    });
+    result.unwrap();
+    let view = c.view();
+    assert_eq!(view["briefReviews"][0]["status"], "sent");
+    assert!(view["briefReviews"][0]["nextWorkId"].is_string());
+    assert_eq!(c.mock.requests_of("prompt").len(), 2);
+}
+
+#[tokio::test]
+async fn optional_semantic_advice_compares_real_choices_but_never_acts_on_a_rephrasing() {
+    let _home = TestHome::new("review-advice");
+    let c = Case::new("auto", "delegate").await;
+    c.db()
+        .execute(
+            "INSERT INTO council_review_semantic SELECT revision FROM council_review_policy",
+            [],
+        )
+        .unwrap();
+    c.offer(&SHORT.replace("报告要写多详细？", "摘要里保留多少细节？"));
+    c.server.push(PATH,200,json!({"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":json!({"choice":1,"confidence":1.0,"category":"length","risk":"routine","reason":"更多细节便于对照。"}).to_string()}}]}));
+    c.tick().await.unwrap();
+    let item = c.view()["briefReviews"][0].clone();
+    assert_eq!(item["status"], "draft", "{item}");
+    assert!(item["basis"].as_str().unwrap().contains("由你决定"));
+    assert!(!c
+        .server
+        .requests()
+        .last()
+        .unwrap()
+        .2
+        .contains("Compare search options"));
+    let change = |action: &str| json!({"op":"reviewPreference","id":item["id"],"action":action,"requestId":action});
+    assert_eq!(send(&c.scope, change("reset")).await.unwrap_err(), CONFLICT);
+    let saved = send(&c.scope, change("ask")).await.unwrap();
+    assert_eq!(saved["briefReviews"][0]["preference"], "ask");
+    let mut reset = change("reset");
+    reset["requestId"] = "undo".into();
+    send(&c.scope, reset).await.unwrap();
+    c.tick().await.unwrap();
+    assert_eq!(c.mock.requests_of("prompt").len(), 1);
+    let answer = json!({"op":"answer","sessionId":"s","questionId":item["questionId"],"text":"","selectedIds":["short"],"requestId":"manual"});
+    let decided = accept(&c.mock, &c.scope, answer).await;
+    assert_eq!(decided["briefReviews"][0]["shadow"], "different");
+    assert_eq!(decided["reviewPolicy"]["examples"], 0);
+}

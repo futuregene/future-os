@@ -1,4 +1,106 @@
 {
+  "steer": {
+    "manage": "更多操作",
+    "agreement": "这次怎么配合",
+    "mode": {
+      "delegate": "按现有设置",
+      "decisions": "先问我",
+      "lead": "我来接手"
+    },
+    "summary": {
+      "delegate": "是否自动回复沿用现有设置",
+      "decisions": "可以给建议，由你回复",
+      "lead": "不自动评估或回复"
+    },
+    "limits": "可在现有权限内使用工具",
+    "noTools": "本轮不用工具",
+    "goal": "验收：{{accept}}",
+    "paused": "已暂停自动跟进",
+    "timeline": "查看进展",
+    "stop": {
+      "requested": "已请求停止，等待确认",
+      "unknown": "停止未确认，请查看原对话",
+      "ended": "本轮已结束，请核对结果"
+    },
+    "action": {
+      "pause": "暂停跟进",
+      "resume": "恢复跟进",
+      "stop": "请求停止",
+      "supplement": "补充要求",
+      "redirect": "调整方向",
+      "cancelPending": "取消待发消息",
+      "delegate": "交回助手",
+      "lead": "我来接手",
+      "decisions": "先问我"
+    },
+    "hint": {
+      "pause": "从下一轮起暂停自动跟进。当前工作和已运行的工具不会停止。",
+      "resume": "按现有设置恢复跟进。不会重发消息或重启任务。",
+      "stop": "请求停止这一轮，并暂停自动跟进。请求已保存不代表已经停止，也不会撤销已有改动。",
+      "supplement": "先把补充要求保存在这台电脑上。本轮结束且检查通过后，才会在原对话中继续。沿用已有权限，可能产生费用。",
+      "redirect": "先请求停止。本轮确认结束且检查通过后，才会在原对话中按新方向继续。不会撤销已有改动，可能产生费用。",
+      "cancelPending": "移除尚未发送的消息。不会撤销停止请求，也不会撤回已发出的内容。",
+      "delegate": "恢复使用现有的评估和回复设置。不增加权限，也不会恢复已暂停的工作。",
+      "lead": "这项工作不再自动评估或回复。当前工作和已运行的工具仍可继续。",
+      "decisions": "助手可以提供建议，由你决定如何回复。已运行的工具不会停止。"
+    },
+    "pending": {
+      "waiting": "已保存，等待本轮结束并通过检查",
+      "blocked": "未发送，请先核对原对话",
+      "sending": "正在发往原对话",
+      "unknown": "发送结果未确认，再次发送前请核对原对话"
+    },
+    "placeholder": "下一轮要补充或调整什么？",
+    "event": {
+      "submitted": "已提交任务",
+      "accepted": "电脑已接收任务",
+      "paused": "已暂停自动跟进",
+      "resumed": "已恢复自动跟进",
+      "stop": "已请求停止",
+      "ended": "本轮结束",
+      "supplement": "已记录补充要求",
+      "redirect": "已记录新方向",
+      "cancelPending": "已取消待发消息",
+      "delegate": "已交回助手，沿用现有设置",
+      "decisions": "改为先问你再回复",
+      "lead": "你已接手",
+      "forwarded": "已交给原对话",
+      "blocked": "未能继续跟进",
+      "unknown": "结果未确认",
+      "delivered": "已交付，待验收",
+      "verified": "已验收",
+      "failed": "未成功",
+      "rework": "已要求修改",
+      "answered": "你已回复",
+      "automatic": "自动回复"
+    }
+  },
+  "reflection": {
+    "recent": "最近的决定",
+    "category": {
+      "layout": "版式",
+      "length": "篇幅",
+      "order": "工作顺序",
+      "format": "文件格式",
+      "prototype": "原型",
+      "other": "其他选择"
+    },
+    "asking": "先问我",
+    "counts": "对照 {{compared}} 次，其中 {{agreed}} 次一致，重复 {{repeated}} 次。一致不代表正确。",
+    "correct": "起草更正",
+    "send": "发送更正",
+    "correctHint": "在「{{title}}」中开启新一轮讨论，不使用工具。不会撤销先前操作，可能消耗积分。",
+    "work": "查看工作：{{title}}",
+    "basis": "依据：{{basis}}",
+    "agreed": "你的回复和建议一致",
+    "different": "你的回复和建议不同",
+    "ask": "下次先问我",
+    "reset": "恢复按设置处理",
+    "askHint": "这个项目下次遇到同类问题，先问我再回复。不影响其他项目。",
+    "resetHint": "这个项目的同类问题重新按现有设置处理，可能恢复自动回复。",
+    "semantic": "也为其他单选问题提供建议",
+    "semanticHint": "五类标准选项之外的合适问题也会交给同一模型，付费获取建议并对照你的选择。不会扩大自动回复范围或增加工具权限。"
+  },
   "briefReview": {
     "title": "AI 审阅奏折",
     "quickHint": "让审阅模型代答常规问题，原会话可调用工具继续工作。审阅消耗积分，开启前需确认。",

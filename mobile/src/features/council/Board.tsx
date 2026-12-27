@@ -8,6 +8,7 @@ import { SelectionSheet } from "../../components/SelectionSheet";
 import { Action, Card, Content, Field, Pick, labels, time, useInk, useStyles, useWords } from "./ui";
 import { answerKey, isResult, projectFor, questions, useReminderClock, wakeAt, type ScreenProps, type Tab } from "./routes";
 import { DutyRow, needsAttention } from "./Duties";
+import { WorkCard } from "./WorkControl";
 import { DailyBriefing } from "./DailyBriefing";
 import { HistoryPages } from "./HistoryPages";
 import { useBriefReader } from "./useBriefReader";
@@ -106,12 +107,15 @@ export function Board({ c, push, tab, scan, reader, covered, openProjects, examp
   if (tab === "activity") {
     const rank = ["approval", "failed", "waiting", "running"];
     const work = data.entries.filter(x => x.kind === "work" && !previous.has(x.id) && !isResult(x) && x.status !== "verified");
-    const inWork = new Set(work.map(x => x.runId).filter(Boolean));
+    const inWork = new Set(work.map(x => JSON.stringify([x.sessionId, x.runId])));
+    const replies = data.reviewPolicy && data.briefReviews?.filter(r => r.status === "sent");
     return <Content covered={covered}>
       <View style={s.row}><Text accessibilityRole="header" style={[s.hero, s.fill]}>{w("运行中", "Activity")}</Text><Action label={w("发送记录", "Receipts")} onPress={() => push({ page: "receipts" })} /></View>
       {!partial && !live.length && !work.length && <Text style={s.hint}>{w("暂无新进展", "No new progress")}</Text>}
-      {live.sort((a, b) => rank.indexOf(a.status) - rank.indexOf(b.status)).filter(x => x.status !== "running" || !x.runId || !inWork.has(x.runId)).map(sessionRow)}
-      {work.map(entry => <EntryRow key={entry.id} entry={entry} push={push} />)}
+      {work.map(entry => data.workControl && entry.control ? <WorkCard key={entry.id} entry={entry} host={c.host} project={data.projects.find(p => p.id === entry.projectId)?.name}
+        open={view => push({ page: "work", entry, view })} /> : <EntryRow key={entry.id} entry={entry} push={push} />)}
+      {!!replies?.length && <Action testID="council-replies" label={w(`最近自动答复 · ${replies.length} ›`, `Recent auto-replies · ${replies.length} ›`)} onPress={() => push({ page: "replies" })} />}
+      {live.sort((a, b) => rank.indexOf(a.status) - rank.indexOf(b.status)).filter(x => x.status !== "running" || !x.runId || !inWork.has(JSON.stringify([x.id, x.runId]))).map(sessionRow)}
     </Content>;
   }
   const filters = { all: w("全部", "All"), questions: w("待决定", "Decisions"), invitations: w("共创邀请", "Invitations"), later: w("稍后", "Snoozed"), results: w("成果", "Results"), seen: w("已阅", "Read"), approval: w("授权", "Permissions") };

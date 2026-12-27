@@ -177,6 +177,26 @@ export function councilShotRequest(zh: boolean, search = globalThis.window?.loca
     scene.discovery = { state: ready ? "ready" : "skipped", generation: "sample", total: 1, processed: 1, messages: 2,
       failed: 0, partial: 0, excluded: 0, count: ready ? 1 : 0, page: 0, pages: 1, stale: 0, groups: [] };
   }
+  if (params.get("controls") === "1") {
+    const now = scene.sessions[1]!.updatedAtMs;
+    const model = "future/gpt-6.3-astra";
+    scene.workControl = true;
+    scene.projects[0]!.participation = "delegate";
+    scene.sessions[1]!.runId = "check-pages";
+    scene.models = [model];
+    scene.reviewPolicy = { revision: 3, mode: "execute", projectId: "atlas", supportsGlobal: true, model, dailyLimit: 5, learn: false, today: 1, examples: 0, semantic: false,
+      shadow: { compared: 6, agreed: 5 }, insights: [{ projectId: "atlas", category: "layout", compared: 6, agreed: 5, repeated: 4, ask: false }] };
+    scene.entries.push({ id: "check", sourceId: "report", kind: "work", status: "accepted", revision: 1, projectId: "atlas", sessionId: "press", runId: "check-pages", updatedAtMs: now,
+      title: zh ? "春刊印前检查" : "Spring issue preflight", text: zh ? "核对春刊校样，整理一份给编辑的检查单。" : "Check the spring proof and prepare an editor’s checklist.",
+      accept: zh ? "逐页列出缺图和错页，不要直接付印。" : "List missing images and page errors by page. Don’t print.",
+      control: { version: 1, mode: "delegate", paused: false, phase: "implement", readOnly: false, active: true, events: [
+        { kind: "submitted", atMs: now - 90_000 }, { kind: "accepted", atMs: now - 88_000 },
+      ] } });
+    scene.briefReviews = [{ id: "check-layout", projectId: "atlas", sessionId: "press", questionId: "layout", workId: "report", nextWorkId: "check", category: "layout", status: "sent", execute: true,
+      model, title: zh ? "检查单用哪种排版？" : "Which layout for the checklist?", selectedId: "list", label: zh ? "分点列出" : "Bullet list", updatedAtMs: now - 90_000,
+      reason: zh ? "编辑可按页逐项勾选，不容易漏掉缺图。" : "Editors can check off each page without missing an image.",
+      basis: zh ? "对照原任务和验收要求，比较标准选项。" : "Standard options checked against the task and acceptance criteria." }];
+  }
   const next = params.get("next") === "1";
   if (next) nextExample(scene);
   scene.improvements = [{ id: "proof-review", revision: 3, projectId: "atlas", phase: "review", kind: "verification", sampleCount: 8, problemCount: 3, state: "suggested" }];

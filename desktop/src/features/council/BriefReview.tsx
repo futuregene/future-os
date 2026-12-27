@@ -22,6 +22,7 @@ export function ReviewResult({ council, review }: { council: Council; review: Co
       </div>
       {label && <b dir="auto">{t(execution ? `briefReview.execution.${status}Choice` : "briefReview.suggestion", { label })}</b>}
       {reason && <p dir="auto">{reason}</p>}
+      {review.basis && <small dir="auto">{t("reflection.basis", { basis: review.basis })}</small>}
       {status === "queued" && <small className="cc-warn">{t(execution ? "briefReview.execution.wait" : "briefReview.wait")}</small>}
     </>
   );

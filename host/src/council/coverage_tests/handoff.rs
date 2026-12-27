@@ -668,3 +668,117 @@ async fn new_work_is_admitted_only_in_registered_or_host_created_directories() {
     assert_eq!(mock.requests_of("prompt").len(), 1);
     sign_out().await;
 }
+
+#[tokio::test]
+async fn controls_forward_a_human_note_once_and_keep_the_same_authority() {
+    let _home = TestHome::new("work-note");
+    let mock = mock_agent();
+    session(&mock);
+    let scope = login().await;
+    enable(&scope).await;
+    let pid = project(&scope).await;
+    send(&scope,json!({"op":"phaseParticipation","phase":"plan","projectId":pid,"revision":0,"participation":"delegate","requestId":"role"})).await.unwrap();
+    let mut req = seen(&scope, submit("read")).await;
+    req["intent"] = "delegate".into();
+    req["involvement"] = "lead".into();
+    let started = accept(&mock, &scope, req).await;
+    let id = field(&started["receipt"], "entryId").unwrap();
+    let run = field(&started["receipt"], "runId").unwrap();
+    let who = account::verified().await.unwrap().unwrap();
+    let mut live = idle();
+    live["isStreaming"] = true.into();
+    live["activeRun"] = json!({"runId":run,"epoch":1,"state":"running"});
+    let mut ended = idle();
+    ended["requestedRun"] = json!({"runId":run,"status":"completed","usage":{}});
+    let control = |action: &str, version: i64| json!({"op":"controlWork","id":id,"sessionId":"s","runId":run,"projectId":pid,"revision":started["entries"][0]["revision"],"version":version,"requestId":format!("{action}-{version}"),"action":action,"text":"Use the latest ranking"});
+    mock.default_data("get_state", ended.clone());
+    assert_eq!(
+        send(&scope, control("stop", 1)).await.unwrap_err(),
+        CONFLICT
+    );
+    mock.default_data("get_state", live.clone());
+    let saved = send(&scope, control("supplement", 1)).await.unwrap();
+    assert_eq!(
+        saved["entries"][0]["control"]["pending"]["state"],
+        "waiting"
+    );
+    let reset = || {
+        open(&who.path)
+            .unwrap()
+            .execute("UPDATE council_notes SET checked=0", [])
+            .unwrap();
+    };
+    control::tick(&who).await.unwrap();
+    reset();
+    mock.push("get_session_presence", Reply::Reject("offline".into()));
+    control::tick(&who).await.unwrap();
+    assert_eq!(mock.requests_of("prompt").len(), 1);
+    reset();
+    mock.push_data("get_session_presence",json!({"databaseId":"test-agent-database","restoreGeneration":"test-generation","sessions":[{"sessionId":"s","status":"missing"}]}));
+    control::tick(&who).await.unwrap();
+    let before = send(&scope, json!({"op":"snapshot"})).await.unwrap();
+    assert_eq!(
+        before["entries"][0]["control"]["pending"]["state"],
+        "blocked"
+    );
+    send(&scope, control("cancelPending", 3)).await.unwrap();
+    let mut bad = control("supplement", 4);
+    bad["text"] = "a".repeat(8200).into();
+    assert_eq!(send(&scope, bad).await.unwrap_err(), INVALID);
+    send(&scope, control("supplement", 4)).await.unwrap();
+    mock.default_data("get_state", ended);
+    mock.default_data("get_session_entries",json!({"total":1,"nextOffset":1,"hasMore":false,"entries":[{"id":"last","kind":"assistant","role":"assistant","runId":run,"run":{"status":"completed"},"createdAtMs":50,"blocks":[{"kind":"text","text":"Finished comparison"}]}]}));
+    let (entered, wait) = oneshot::channel();
+    let (answer, data) = oneshot::channel();
+    mock.push("prompt", Reply::Deferred { entered, data });
+    let (result, ()) = tokio::join!(control::tick(&who), async {
+        tokio::time::timeout(RPC_WAIT, wait).await.unwrap().unwrap();
+        let sent = mock.requests_of("prompt").pop().unwrap();
+        assert_eq!(sent.busy_policy, READ_ONLY_V2);
+        assert!(sent.message.contains("Use the latest ranking"));
+        answer
+            .send(json!({"run_id":sent.requested_run_id,"accepted_state":"running","run_epoch":2}))
+            .unwrap();
+    });
+    result.unwrap();
+    control::tick(&who).await.unwrap();
+    assert_eq!(mock.requests_of("prompt").len(), 2);
+    let current = send(&scope, json!({"op":"snapshot"})).await.unwrap();
+    assert!(
+        by_id(items(&current, "entries").unwrap(), id).unwrap()["control"]["pending"].is_null()
+    );
+}
+
+#[tokio::test]
+async fn unknown_stop_cannot_continue_or_start_a_second_abort() {
+    let _home = TestHome::new("control-stop-ack");
+    let mock = mock_agent();
+    session(&mock);
+    let scope = login().await;
+    enable(&scope).await;
+    let pid = project(&scope).await;
+    send(&scope,json!({"op":"phaseParticipation","phase":"plan","projectId":pid,"revision":0,"participation":"delegate","requestId":"role"})).await.unwrap();
+    let mut req = seen(&scope, submit("original")).await;
+    req["intent"] = "delegate".into();
+    req["involvement"] = "decisions".into();
+    let started = accept(&mock, &scope, req).await;
+    assert!(mock.requests_of("prompt")[0]
+        .message
+        .contains("consequential trade-offs"));
+    let work = &started["entries"][0];
+    let run = &work["runId"];
+    let mut live = idle();
+    live["isStreaming"] = true.into();
+    live["activeRun"] = json!({"runId":run,"epoch":1,"state":"running"});
+    mock.default_data("get_state", live);
+    mock.push_data("abort", json!({"run_id":"wrong-run"}));
+    let req = json!({"op":"controlWork","requestId":"redirect","id":work["id"],"version":1,"revision":work["revision"],"sessionId":"s","runId":run,"projectId":pid,"action":"redirect","text":"Focus on accessibility"});
+    let saved = send(&scope, req.clone()).await.unwrap();
+    assert_eq!(saved["receipt"]["status"], "saved");
+    let confirmed = send(&scope, req).await.unwrap();
+    let c = &confirmed["entries"][0]["control"];
+    assert_eq!(c["stop"], "unknown");
+    assert_eq!(c["pending"]["state"], "blocked");
+    assert_eq!(mock.requests_of("abort").len(), 1);
+    assert_eq!(mock.requests_of("prompt").len(), 1);
+}

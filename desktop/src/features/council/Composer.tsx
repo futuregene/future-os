@@ -1,4 +1,4 @@
-import type { CouncilEntry, CouncilMutation, CouncilPhase } from "@future-os/remote-protocol";
+import type { CouncilEntry, CouncilInvolvement, CouncilMutation, CouncilPhase } from "@future-os/remote-protocol";
 import type { Desk, Reference } from "./navigation";
 import { Minus, Plus } from "lucide-react";
 import { useState } from "react";
@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next";
 import { owner, reference, sameReference } from "./navigation";
 import { Routing } from "./Routing";
 import { useCouncilDraft } from "./useCouncil";
+import { Agreement } from "./WorkControl";
 
 type Intent = "delegate" | "explore" | "idea" | "duty";
 
@@ -91,9 +92,12 @@ function Input({ desk, target, invalid, draftKey, expanded, expand, initialInten
   const { projects, sessions, models, policy, decider } = board.snapshot;
   const project = projects.find(item => item.id === target.projectId);
   const session = sessions.find(item => item.id === target.sessionId);
-  const empty = { text: "", accept: "", model: "", phase: "implement" as CouncilPhase, intent: initialIntent, refs: (entry ? [reference(entry)] : []) as Reference[] };
+  const empty = { involvement: "delegate" as CouncilInvolvement, text: "", accept: "", model: "", phase: "implement" as CouncilPhase, intent: initialIntent, refs: (entry ? [reference(entry)] : []) as Reference[] };
   const [draft, update] = useCouncilDraft(board, draftKey, empty);
-  const { text, accept, model, phase, intent, refs } = draft;
+  const { text, accept, model, phase, intent, refs, involvement = "delegate" } = draft;
+  const preference = board.snapshot.phasePreferences?.find(p => p.projectId === project?.id && p.phase === phase)?.participation ?? project?.participation;
+  const readOnly = involvement === "lead" || intent === "explore" || preference === "lead" || preference === "explore";
+  const missingControl = !board.snapshot.workControl && involvement !== "delegate";
   // A draft can outlive its recipient selection. Sharing consent cannot.
   const [consent, setConsent] = useState<{ refs: Reference[]; receiver: string }>();
   const receiver = JSON.stringify([project?.revision, session?.model, session?.submitStamp, board.peer?.bridgeInstanceId, board.snapshot.policy.revision]);
@@ -105,9 +109,9 @@ function Input({ desk, target, invalid, draftKey, expanded, expand, initialInten
   const mayChooseModel = decider?.enabled && policy.mode === "auto" && work && !session && !model
     && policy.profiles.filter(p => !p.localOnly && p.phases.includes(phase) && models.includes(p.model)).length > 1;
   const mutation: CouncilMutation | null = work
-    ? { op: "submit", projectId: project?.id, sessionId: session?.id, sessionStamp: session?.submitStamp, cwd: target.cwd || undefined, intent, text, accept, phase, model: model || undefined, references, crossProject: (crossing && crossProject) || undefined }
+    ? { op: "submit", ...(board.snapshot.workControl && { involvement }), projectId: project?.id, sessionId: session?.id, sessionStamp: session?.submitStamp, cwd: target.cwd || undefined, intent, text, accept, phase, model: model || undefined, references, crossProject: (crossing && crossProject) || undefined }
     : intent === "idea" ? { op: "saveEntry", kind: "idea", text, projectId: project?.id } : null;
-  const blocked = project?.paused || session?.status === "approval" || !!session?.question || (!!model && !models.includes(model));
+  const blocked = missingControl || project?.paused || session?.status === "approval" || !!session?.question || (!!model && !models.includes(model));
   const disabled = !text.trim() || invalid || board.busy || (work && (blocked || !board.canSend || stale || (crossing && (!project || !crossProject)))) || (mutation && (!board.writable || board.locked(mutation)));
   const destination = work ? [project?.name ?? (session ? t("noProject") : t("newProject")), session?.title ?? t("newSession"), target.cwd] : [project?.name, t(`intent.${intent}`)];
 
@@ -194,6 +198,9 @@ function Input({ desk, target, invalid, draftKey, expanded, expand, initialInten
               }
             : undefined}
         />
+      )}
+      {work && board.snapshot.workControl && (!!text.trim() || expanded) && (
+        <Agreement mode={involvement} phase={phase} readOnly={readOnly} accept={accept} change={value => update({ ...draft, involvement: value })} />
       )}
       <div className="cc-compose">
         <button type="button" aria-expanded={expanded} className="cc-toggle" onClick={() => expand(!expanded)}>

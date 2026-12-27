@@ -2,6 +2,7 @@ import type { CouncilEntry, CouncilMutation } from "@future-os/remote-protocol";
 import { useState } from "react";
 import { Text, View } from "react-native";
 import { useRemoteControls } from "../../remote/RemoteContext";
+import { involvementOptions } from "./WorkControl";
 import { Preview, sameEntry, useProof } from "./Preview";
 import { ReferencePicker, referenceScope, Suggestion, suggestionNotice } from "./Routing";
 import { type Draft, slot } from "./journal";
@@ -29,7 +30,12 @@ export function Compose({ c, back, push, target: initial, onDelivered }: ScreenP
   const session = c.data.sessions.find(item => item.id === sessionId);
   const intent = draft.intent ?? "delegate";
   const dispatch = intent === "delegate" || intent === "explore";
+  const options = involvementOptions(w);
+  const involvement = draft.involvement ?? "delegate";
+  const unsupported = !c.data.workControl && involvement !== "delegate";
   const phase = draft.phase ?? (intent === "explore" ? "plan" : "implement");
+  const participation = c.data.phasePreferences?.find(p => p.projectId === projectId && p.phase === phase)?.participation ?? project?.participation;
+  const restricted = participation === "lead" || participation === "explore";
   const refs = draft.references ?? [];
   const { references, stale, crosses, needsTarget } = referenceScope(c.data, refs, target);
   const consentKey = slot(key, draft.version, project?.revision, session?.model, session?.submitStamp, draft.model, ...refs.map(r => c.data.entries.find(e => e.id === r.id)?.revision));
@@ -38,7 +44,7 @@ export function Compose({ c, back, push, target: initial, onDelivered }: ScreenP
   const invalid = (projectId && !project) || (sessionId && (!session || projectFor(c.data, sessionId)?.id !== projectId))
     || (target.workId && (!original || original.buildId !== target.buildId || original.sessionId !== sessionId || original.projectId !== projectId));
   const disabled = c.blocked(key) || !!invalid || !draft.text.trim() || (intent === "duty" && !project) ||
-    (dispatch && (!c.data.agentAvailable || project?.paused || !!session?.question || session?.status === "approval" || stale || needsTarget || (crosses && !approved)
+    (dispatch && (unsupported || !c.data.agentAvailable || project?.paused || !!session?.question || session?.status === "approval" || stale || needsTarget || (crosses && !approved)
       || (!sessionId && !!draft.model && !c.data.models.includes(draft.model))));
   function applySuggestion(next: Target, model?: string) {
     const dest = composeKey(next);
@@ -68,7 +74,7 @@ export function Compose({ c, back, push, target: initial, onDelivered }: ScreenP
     }
     const mutation: CouncilMutation = intent === "idea" ? { op: "saveEntry", kind: "idea", text: draft.text, projectId } : {
       op: "submit", projectId, sessionId, sessionStamp: session?.submitStamp, cwd: sessionId ? undefined : cwd, text: draft.text, accept: draft.accept ?? "", intent,
-      phase, model: sessionId ? undefined : draft.model || undefined, references, crossProject: crosses && approved ? true : undefined,
+      ...(c.data.workControl && { involvement }), phase, model: sessionId ? undefined : draft.model || undefined, references, crossProject: crosses && approved ? true : undefined,
     };
     if (crosses) setConsent(undefined);
     if (await c.send(mutation, key)) {
@@ -84,7 +90,7 @@ export function Compose({ c, back, push, target: initial, onDelivered }: ScreenP
     idea: w("例如：下期封面试试手绘地图。", "For example: Try a hand-drawn map on the next cover."),
     duty: w("例如：留意这个项目有没有工作出错。", "For example: Watch for tasks that fail in this project."),
   };
-  const details = [session?.title, session?.cwd ?? cwd, session ? session.model : draft.model, draft.phase && l[phase], draft.accept,
+  const details = [session?.title, session?.cwd ?? cwd, session ? session.model : draft.model, draft.phase && l[phase], !c.data.workControl && draft.accept,
     ...refs.map(r => r.title)].filter(Boolean).join(" · ");
   const submitLabel = {
     delegate: w("交代工作", "Send"), explore: w("开始讨论", "Discuss"),
@@ -97,7 +103,15 @@ export function Compose({ c, back, push, target: initial, onDelivered }: ScreenP
         const selected = modes.find(m => m.value === value);
         if (selected) change({ intent: selected.value });
       }} />
-      <Text style={s.hint}>{mode.description}</Text>
+      {dispatch && (c.data.workControl || unsupported) ? <View testID="council-work-contract" style={s.group}>
+        <Pick title={w("我怎么参与", "My role")} disabled={c.busy || unsupported} options={[...options]} value={involvement} onSelect={value => {
+          const selected = options.find(option => option.value === value);
+          if (selected) change({ involvement: selected.value });
+        }} />
+        <Text style={s.hint}>{l[phase]} · {options.find(option => option.value === involvement)?.description} {involvement !== "lead" && (restricted ? w("按项目设置，这一步只讨论，不用工具。", "Project settings limit this stage to discussion without tools.") : mode.description)}</Text>
+        {unsupported && <Text style={s.warn}>{w("电脑不支持草稿里的参与方式，请先更新电脑。", "Update this computer to honor the role in your draft.")}</Text>}
+        <Field label={w("怎样算做好？（可不填）", "What counts as done? (optional)")} value={draft.accept ?? ""} onChangeText={accept => change({ accept })} />
+      </View> : <Text style={s.hint}>{mode.description}</Text>}
       {!!target.workId && <Text style={s.title}>{original?.title} · {target.buildId}</Text>}
       <Pick title={w("放在哪个项目", "Project")} disabled={!!target.workId} value={projectId ?? ""} onSelect={id => choose({ projectId: id || undefined })} options={[
         { label: dispatch && !sessionId ? w("自动新建项目", "Create a new project") : w("未归属", "Unassigned"), value: "" },
@@ -120,7 +134,7 @@ export function Compose({ c, back, push, target: initial, onDelivered }: ScreenP
           </>}
           <Text style={s.hint}>{w("这次要做哪一步", "Stage of work")}</Text>
           <View style={s.wrap}>{(["plan", "implement", "review"] as const).map(v => <Action key={v} label={l[v]} selected={phase === v} onPress={() => change({ phase: v })} />)}</View>
-          <Field label={w("怎样算做好？（可不填）", "What counts as done? (optional)")} multiline value={draft.accept ?? ""} onChangeText={accept => change({ accept })} />
+          {!c.data.workControl && !unsupported && <Field label={w("怎样算做好？（可不填）", "What counts as done? (optional)")} multiline value={draft.accept ?? ""} onChangeText={accept => change({ accept })} />}
           <ReferencePicker c={c} refs={refs} change={references => { setConsent(undefined); change({ references }); }} />
           {!target.workId && <Suggestion key={slot(key, draft.version)} c={c} target={target} text={draft.text} intent={intent} phase={phase} references={references}
             disabled={!!invalid || stale || !draft.text.trim() || c.blocked(key)} apply={applySuggestion} />}
@@ -181,6 +195,7 @@ export function EntryDetail({ c, push, entry, back }: ScreenProps & { entry: Cou
       {!entry.buildId && ["work", "result"].includes(entry.kind) && <Text style={s.hint}>{w("还没有交付版本", "No build recorded")}</Text>}
       {!!entry.accept && <Text selectable style={s.text}>{w("怎样才算做好", "What you asked for")} · {entry.accept}</Text>}
       {!!entry.evidence && <Text selectable style={s.text}>{entry.evidence}</Text>}
+      {c.data.workControl && entry.control && entry.kind === "work" && <Action label={w("看进展", "Progress")} disabled={changed} onPress={() => push({ page: "work", entry, view: "progress" })} />}
       {!!entry.runId && <Disclosure label={w("查看工作编号", "Work details")}><Text selectable style={s.hint}>{entry.runId}</Text></Disclosure>}
       {entry.sessionId && <Action label={w("打开原会话与附件", "Open source conversation and files")} disabled={changed || !c.canOpen(entry.sessionId)} onPress={() => c.openSession(entry.sessionId!)} />}
       {!!entry.buildId && !!entry.sessionId && (entry.kind === "work" || entry.kind === "result") && <Action disabled={changed || !c.canOpen(entry.sessionId) || projectFor(c.data, entry.sessionId)?.id !== projectId} label={w("起草试用版请求", "Draft a preview request")} onPress={() => {

@@ -166,6 +166,7 @@ async fn reconcile(who: &Account) -> Result<bool> {
             }).await?;
         }
     }
+    Box::pin(control::tick(who)).await?;
     Ok(true)
 }
 

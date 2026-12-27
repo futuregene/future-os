@@ -64,8 +64,13 @@ static CARDS: LazyLock<[Card; 4]> = LazyLock::new(|| {
 pub(super) fn guidance() -> &'static str {
     static PROMPT: LazyLock<String> = LazyLock::new(|| {
         let mut text = String::from(
-            "\nFollow the user's stated preferences. Otherwise choose a sensible default; \
-             never ask unnecessarily. Only if you genuinely need a reversible choice about \
+            "\nFollow explicit preferences. Within the existing assignment, resolve routine reversible \
+             details yourself when a sensible default meets the requirements; never ask unnecessarily. \
+             Do not ask again about \
+             settled choices. Leave creative direction, consequential tradeoffs and changes to the \
+             goal to the user. When their input matters, explain the difference and your recommendation \
+             without assuming consent. This grants no new tools, actions or permissions. \
+             Only if you genuinely need a reversible choice about \
              how to display a report, you may copy ONE matching example in the user's language \
              exactly as your entire reply, with no other text or whitespace:",
         );

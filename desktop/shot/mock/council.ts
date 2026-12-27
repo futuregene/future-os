@@ -246,10 +246,59 @@ function nextExample(state: CouncilSnapshot, en: boolean) {
   }
 }
 
+// ?council=1&controls=1 keeps the existing ridge conversation available for Back.
+function controlExample(state: CouncilSnapshot, en: boolean) {
+  const session = state.sessions.find(item => item.id === "ridge")!;
+  const now = state.sessions[0]!.updatedAtMs;
+  const say = (zh: string, english: string) => en ? english : zh;
+  const model = "future/gpt-6.3-astra";
+  const common = { projectId: "issue", sessionId: session.id };
+  const request = say("根据走访笔记，为第一次爬山的读者写一份东坡路线指南。", "Use the field notes to write an east slope guide for first-time hikers.");
+  const accept = say("一页内讲清起点、路程和两处补水点。", "One page covering the trailhead, distance and both water stops.");
+  session.status = "running";
+  session.updatedAtMs = now;
+  session.runId = "ridge-guide";
+  delete session.question;
+  state.workControl = true;
+  state.entries.unshift({
+    ...common,
+    id: "guide",
+    kind: "work",
+    title: say("东坡步道 · 新手指南", "East slope · A beginner’s trail guide"),
+    runId: session.runId,
+    revision: 1,
+    status: "accepted",
+    text: request,
+    accept,
+    updatedAtMs: now,
+    control: {
+      mode: "delegate",
+      paused: false,
+      phase: "implement",
+      readOnly: false,
+      active: true,
+      version: 2,
+      events: [
+        { kind: "submitted", atMs: now - 960000 },
+        { kind: "accepted", atMs: now - 900000 },
+        { kind: "answered", atMs: now - 240000, text: say("路线简介放在地图上方。", "Put the route summary above the map.") },
+        { kind: "decisions", atMs: now - 180000 },
+        { kind: "delegate", atMs: now },
+      ],
+    },
+  });
+  state.reviewPolicy = { revision: 2, mode: "draft", model, projectId: "issue", dailyLimit: 5, today: 2, examples: 0, learn: false, semantic: false, insights: [{ projectId: "issue", category: "layout", agreed: 3, compared: 4, repeated: 2, ask: false }] };
+  state.briefReviews = [
+    { ...common, id: "ridge-layout", questionId: "layout", workId: "guide", model, title: say("路线简介放在哪里？", "Where should the route summary go?"), status: "answered", category: "layout", label: say("地图上方", "Above the map"), basis: say("你在本项目中确认过的版式", "Layout you approved for this project"), shadow: "agreed", reason: say("读者可以先看距离和爬升，再对照地图选路线。", "Readers can check distance and elevation before tracing the route on the map."), updatedAtMs: now - 240000 },
+    { ...common, id: "ridge-length", questionId: "length", workId: "guide", model, title: say("路线介绍写多长？", "How long should the introduction be?"), status: "answered", category: "length", label: say("详细介绍", "Detailed introduction"), shadow: "different", reason: say("新手可能需要了解更多沿途地标。", "New hikers might need extra detail on landmarks."), updatedAtMs: now - 720000 },
+  ];
+}
+
 export function councilShot(input: CouncilRequest, host = "local"): CouncilSnapshot {
   const params = new URLSearchParams(window.location.search);
-  const next = params.get("next") === "1";
-  const key = JSON.stringify([host, next]);
+  const controls = params.get("controls") === "1";
+  const next = controls || params.get("next") === "1";
+  const key = JSON.stringify([host, next, controls]);
   const state = hosts.get(key) ?? exampleCouncil(host, params.get("lang") === "en");
   if (!hosts.has(key)) {
     state.enabled = params.has("council");
@@ -280,16 +329,47 @@ export function councilShot(input: CouncilRequest, host = "local"): CouncilSnaps
         groups: [{ name: project.name, projectId: project.id, projectRevision: project.revision, generation: "spring", workstreams: project.workstreams!.map(s => s.name), sessions: [session] }],
       };
     }
+    if (controls)
+      controlExample(state, params.get("lang") === "en");
     if (next)
       nextExample(state, params.get("lang") === "en");
   }
   hosts.set(key, state);
   if (input.op === "enable")
     state.enabled = input.enabled;
+  if (input.op === "controlWork") {
+    const item = state.entries.find(e => e.id === input.id)!;
+    const control = item.control!;
+    const { text, action } = input;
+    const atMs = item.updatedAtMs + 60000;
+    item.updatedAtMs = atMs;
+    control.version++;
+    if (action === "stop" || action === "redirect")
+      control.stop = "requested";
+    if (action === "pause" || action === "resume" || action === "stop")
+      control.paused = action !== "resume";
+    if (action === "supplement" || action === "redirect")
+      control.pending = { text: text!, atMs, kind: action, state: "waiting" };
+    if (action === "cancelPending")
+      delete control.pending;
+    if (action === "delegate" || action === "lead" || action === "decisions")
+      control.mode = action;
+    control.events.push({ kind: action === "pause" ? "paused" : action === "resume" ? "resumed" : action, atMs, text });
+  }
   if (state.reviewPolicy && state.briefReviews) {
     const policy = state.reviewPolicy;
     const revision = policy.revision;
+    if (input.op === "reviewPreference") {
+      const item = state.briefReviews.find(r => r.id === input.id)!;
+      item.preference = input.action === "ask" ? "ask" : undefined;
+      for (const insight of policy.insights ?? []) {
+        if (item.category === insight.category && item.projectId === insight.projectId)
+          insight.ask = !!item.preference;
+      }
+    }
     if (input.op === "setReviewPolicy") {
+      if (controls)
+        policy.semantic = input.semantic === true;
       const { mode, projectId, model, dailyLimit, learn } = input;
       if (policy.supportsGlobal)
         policy.global = input.global === true && !projectId;
@@ -408,6 +488,6 @@ export function councilShot(input: CouncilRequest, host = "local"): CouncilSnaps
     Object.assign(result, { projects: [], sessions: [], entries: [], receipts: [], duties: [], memories: [], models: [], improvements: [] });
   }
   if ("requestId" in input)
-    result.receipt = { requestId: input.requestId, status: input.op === "answer" ? "accepted" : "saved", entryId: input.op === "saveProject" ? state.projects[0]!.id : undefined };
+    result.receipt = { requestId: input.requestId, status: input.op === "answer" || input.op === "submit" ? "accepted" : "saved", entryId: input.op === "saveProject" ? state.projects[0]!.id : undefined };
   return result;
 }

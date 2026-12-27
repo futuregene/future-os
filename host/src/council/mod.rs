@@ -10,6 +10,7 @@ mod attention;
 mod binding;
 mod briefs;
 mod care;
+mod control;
 #[cfg(test)]
 mod coverage_tests;
 mod create;
@@ -132,7 +133,11 @@ fn disable_on_logout(path: &Path) -> Result<()> {
 }
 
 fn open(path: &Path) -> Result<Connection> {
-    let db = ledger::open(path)?;
+    // Several migrations read the stored schema version before any write.
+    // Lock before reading: a simultaneous settlement must not invalidate a
+    // deferred WAL read snapshot while upgrading it to a writer.
+    let mut db = ledger::open(path)?;
+    db.set_transaction_behavior(TransactionBehavior::Immediate);
     account::init(&db)?;
     discovery::init(&db)?;
     care::init(&db)?;
@@ -175,6 +180,8 @@ fn open(path: &Path) -> Result<Connection> {
     .map_err(storage)?;
     reader::init(&db)?;
     reviewer::init(&db)?;
+    control::init(&db)?;
+    db.set_transaction_behavior(TransactionBehavior::Deferred);
     Ok(db)
 }
 
@@ -266,6 +273,7 @@ fn history_view(
             }
         }
     }
+    control::project(&tx, &mut view)?;
     artifacts::project(&tx, &mut view)?;
     merge(&mut view, care::snapshot(&tx)?)?;
     merge(&mut view, policy::snapshot(&tx)?)?;
@@ -357,7 +365,9 @@ fn apply(tx: &Transaction<'_>, req: &Value, local: bool, probed: &[Value]) -> Re
             }
             ledger::apply(tx, req)
         }
-        "setReviewPolicy" | "reviewFeedback" | "stopReview" => reviewer::apply(tx, req),
+        "setReviewPolicy" | "reviewPreference" | "reviewFeedback" | "stopReview" => {
+            reviewer::apply(tx, req)
+        }
         "setDecider" => decisions::configure(tx, req),
         "resumeLocalFiling" => {
             discovery::organize::resume_local(tx)?;
@@ -677,6 +687,7 @@ async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
             require_enabled(&tx)?;
             let mut result = status(&scope, true);
             result["entries"] = Value::Array(ledger::read_entries(&tx, Some(field(&req, "id")?))?);
+            control::project(&tx, &mut result)?;
             artifacts::project(&tx, &mut result)?;
             result["preview"] = artifacts::preview(&tx, &req)?;
             if !local {
@@ -787,6 +798,8 @@ async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
     };
     let mut receipt = if let Some(previous) = previous {
         previous
+    } else if op == "controlWork" {
+        Box::pin(control::execute(&who, req)).await?
     } else if matches!(op.as_str(), "submit" | "answer") {
         dispatch::execute(&who, req).await?
     } else {

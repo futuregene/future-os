@@ -44,6 +44,41 @@ fn opt_in_is_scoped_revisioned_and_does_not_survive_principal_changes() {
     assert!(mutate(&mut db, |tx| apply(tx, &json!({"op":"fake","nowMs":1}))).is_err());
 }
 
+#[test]
+fn semantic_opt_in_expires_with_its_revision_and_is_not_a_grant() {
+    let mut db = setup();
+    assert_eq!(
+        snapshot(&db, now()).unwrap()["reviewPolicy"]["semantic"],
+        false
+    );
+    let mut req = policy("draft", 1);
+    for bad in [json!(null), json!("true"), json!(1)] {
+        req["semantic"] = bad;
+        assert_eq!(store(&mut db, &req, true).unwrap_err(), INVALID);
+    }
+    req["semantic"] = true.into();
+    store(&mut db, &req, true).unwrap();
+    init(&db).unwrap();
+    assert_eq!(
+        snapshot(&db, now()).unwrap()["reviewPolicy"]["semantic"],
+        true
+    );
+    assert_eq!(scope(&db, "p").unwrap(), Some((false, false)));
+    assert_eq!(scope(&db, "other").unwrap(), None);
+    store(&mut db, &policy("execute", 2), true).unwrap();
+    assert_eq!(
+        snapshot(&db, now()).unwrap()["reviewPolicy"]["semantic"],
+        false
+    );
+    let mut req = policy("off", 3);
+    req["semantic"] = true.into();
+    store(&mut db, &req, true).unwrap();
+    assert_eq!(
+        snapshot(&db, now()).unwrap()["reviewPolicy"]["semantic"],
+        false
+    );
+}
+
 fn global_policy(mode: &str, revision: i64) -> Value {
     let mut req = policy(mode, revision);
     req["global"] = true.into();

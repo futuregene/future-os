@@ -227,6 +227,7 @@ export function useCouncil(desktopId: string, scopeId: string, online: boolean, 
       const receipt = terminalReceipt(item, reply.receipt ? [reply.receipt, ...reply.receipts] : reply.receipts);
       if (!receipt) return;
       setNotice(receipt.status === "rejected" && receipt.detail ? problem(w, receipt.detail, mutation)
+        : mutation.op === "controlWork" && receipt.status === "saved" ? w("电脑已记录请求。是否停止或转交，请看工作进展。", "Request recorded. Check progress for confirmation of a stop or handoff.")
         : labels(w)[receipt.status] + (receipt.status === "accepted" ? w(" · 不代表已完成", " · not completed yet") : ""));
       if (receipt.status !== "rejected") return receipt;
     } catch (error) {

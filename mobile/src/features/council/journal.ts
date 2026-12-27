@@ -1,5 +1,5 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import type { CouncilPhase, CouncilReceipt, CouncilReference } from "@future-os/remote-protocol";
+import type { CouncilInvolvement, CouncilPhase, CouncilReceipt, CouncilReference } from "@future-os/remote-protocol";
 import { createAsyncOperationQueue } from "../../remote/asyncOperationQueue";
 
 // No host documents, messages, preview data or credentials are cached on disk.
@@ -10,6 +10,7 @@ export interface Draft {
   references?: (CouncilReference & { projectId?: string })[];
   accept?: string;
   phase?: CouncilPhase;
+  involvement?: CouncilInvolvement;
   intent?: "idea" | "explore" | "delegate" | "duty";
   model?: string;
   check?: string;
@@ -35,14 +36,18 @@ export const dutySlot = (id: string) => slot("controlDuty", id);
 export function reserved(journal: Journal, key: string) {
   // Older versions stored no duty ID. Only the original receipt can safely
   // release that legacy reservation; new controls lock one duty at a time.
-  return journal.pending.some(p => p.slot === key || (p.slot === "controlDuty" && key.startsWith('["controlDuty",')));
+  // Drafts pin one correction to one version, but an uncertain delivery
+  // must block every competing control for this work, even after refresh.
+  const prefix = key.startsWith('["controlWork",') && slot("controlWork", JSON.parse(key)[1]).slice(0, -1) + ",";
+  return journal.pending.some(p => p.slot === key || (prefix && p.slot.startsWith(prefix)) || (p.slot === "controlDuty" && key.startsWith('["controlDuty",')));
 }
 const enqueue = createAsyncOperationQueue();
 function validDraft(key: string, draft: Draft) {
   const parts: unknown = JSON.parse(key);
   return Array.isArray(parts) && parts.every(x => x === null || typeof x === "string" || typeof x === "number")
-    && ["compose", "answer", "duty", "feedback", "outcome"].includes(parts[0])
+    && ["compose", "answer", "duty", "feedback", "outcome", "controlWork"].includes(parts[0])
     && typeof draft?.text === "string"
+    && (draft.involvement === undefined || ["delegate", "decisions", "lead"].includes(draft.involvement))
     && (draft.intent === undefined || ["delegate", "explore", "idea", "duty"].includes(draft.intent))
     && (!draft.references || (Array.isArray(draft.references) && draft.references.every(r => typeof r?.id === "string" && typeof r.title === "string")))
     && (!draft.selected || (Array.isArray(draft.selected) && draft.selected.every(x => typeof x === "string")));
