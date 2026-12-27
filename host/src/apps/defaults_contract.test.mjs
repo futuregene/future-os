@@ -288,13 +288,21 @@ test("isolated token-usage keeps SQLite reads, route cache and health working", 
   const home = mkdtempSync(join(tmpdir(), "future-defaults-"));
   const appsRoot = join(home, "apps");
   const dbPath = join(home, "agent", "agent.db");
-  let host = null;
+  let host = null, snapshot;
   try {
     mkdirSync(appsRoot, { recursive: true });
     cpSync(join(defaultsDir, "token-usage"), join(appsRoot, "token-usage"), { recursive: true });
     const now = Date.now();
     const session = await writeFixtureDb(dbPath, now);
     await mutateFixtureDb(dbPath, db => db.exec("ALTER TABLE entries DROP COLUMN content_json"));
+    // Keep the agent ledger open while the worker preloads the next range.
+    // Otherwise two first openers race WAL recovery (SQLITE_BUSY_RECOVERY).
+    // A pinned reader also proves that refresh sees new writes independently.
+    const { DatabaseSync } = await import("node:sqlite");
+    snapshot = new DatabaseSync(dbPath, { readOnly: true });
+    snapshot.exec("BEGIN");
+    const original = snapshot.prepare("SELECT count(*) AS n FROM runs");
+    assert.equal(original.get().n, 1);
     host = await startHost(home, appsRoot);
     const token = (await control(host, "/__apps/session", { app: "token-usage" })).token;
 
@@ -351,6 +359,7 @@ test("isolated token-usage keeps SQLite reads, route cache and health working", 
     assert.equal(refreshed.available, true, JSON.stringify(refreshed));
     assert.equal(refreshed.totals.tokens, 300, "refresh bypasses the route cache and re-reads SQLite");
     assert.equal(refreshed.totals.requests, 3);
+    assert.equal(original.get().n, 1, "the original reader still sees the initial snapshot");
 
     // A long-running run settles after newer runs moved the scan watermark
     // past its start. Its history is older than the cursor, but it is new and
@@ -417,6 +426,7 @@ test("isolated token-usage keeps SQLite reads, route cache and health working", 
     assert.equal(isolation.fallbacks, 0, JSON.stringify(isolation));
   } finally {
     if (host) await stopHost(host);
+    snapshot?.close();
     rmSync(home, { recursive: true, force: true });
   }
 });
