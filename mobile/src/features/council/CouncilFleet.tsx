@@ -123,7 +123,7 @@ export function Fleet({ onBack, settings, detail }: {
       {menu && <SelectionSheet key={menu} visible title={titles[menu]} options={options} selectedValue={menu === "filter" ? filter : null}
         onClose={() => setMenu(undefined)} onSelect={select} closeLabel={w("关闭", "Close")} emptyLabel={w("没有可用电脑", "No computers available")} />}
       <View style={[s.row, { paddingHorizontal: 15 }]}>
-        <Text numberOfLines={1} style={[s.fill, unavailable ? s.warn : s.hint]}>{focused ? status[focused.reading.state] : w(`已连接 ${feeds.length}/${machines.length} 台电脑`, `${feeds.length}/${machines.length} computers synced`)}</Text>
+        <Text numberOfLines={1} style={[s.fill, s.hint]}>{focused ? status[focused.reading.state] : w(`已连接 ${feeds.length}/${machines.length} 台电脑`, `${feeds.length}/${machines.length} computers synced`)}</Text>
         <Action compact testID="fleet-new-work" label={w("交代工作", "New work")} disabled={!visible.length} icon={<Plus size={16} color={ink.accent} />}
           onPress={() => { if (focused && visible[0]) open(visible[0], { page: "compose", target: {} }); else setMenu("work"); }} />
       </View>
@@ -133,7 +133,7 @@ export function Fleet({ onBack, settings, detail }: {
           : w(`「${recipient.name}」已收到。到「运行中」查看进展。`, `${recipient.name} received your request. See Activity for progress.`)}</Text>
         <Action compact label={w("知道了", "Dismiss")} onPress={() => notify(undefined)} />
       </View>}
-      {unavailable && <Pressable accessibilityLabel={w("查看连接状态", "Check connections")} style={s.note} accessibilityRole="button" onPress={() => setMenu("filter")}>
+      {unavailable && <Pressable accessibilityLabel={w("查看连接状态", "Check connections")} style={[s.note, { backgroundColor: ink.page }]} accessibilityRole="button" onPress={() => setMenu("filter")}>
         <Text style={s.hint} numberOfLines={2}>{(focused ? [focused] : machines).filter(m => m.reading.state !== "ready").map(m => `${m.device.name} · ${status[m.reading.state]}`).join("　")}</Text>
       </Pressable>}
       {visible.length ? <FleetBoard key={JSON.stringify([tab, filter])} feeds={visible} tab={tab} covered={covered || !!menu} open={open} review={review} browse={feed => open(feed)} />

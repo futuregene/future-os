@@ -1,13 +1,16 @@
 import { action, api, messages, mount, press, setLanguage, tree } from "./harness";
 import { createElement } from "react";
 import { act } from "react-test-renderer";
-import { AppState, ScrollView, View } from "react-native";
+import { AppState, ScrollView, StyleSheet, Text, View } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import type { CouncilBriefReview, CouncilSession } from "@future-os/remote-protocol";
 import { councilScene } from "../../../../shot/mock/council";
 import { FleetBoard, fleetTipsKey } from "../FleetBoard";
 import { readerKey } from "../reader";
 import { Card } from "../ui";
+import { StatusCard } from "../StatusCard";
+import * as theme from "../../../theme/ThemeContext";
+import { darkTheme } from "../../../theme/theme";
 import type { Feed } from "../fleet";
 import type { Tab } from "../routes";
 
@@ -203,4 +206,25 @@ test("page limits never trim the manual queue, write offscreen keys or block ret
   measure(1200); await frame(); expect(save).toHaveBeenCalledTimes(2);
   await press("Show more · Decisions"); await frame(); expect(cards()).toHaveLength(7); expect(await seen(a)).not.toContain("task5");
   measure(1200); await frame(); expect(await seen(a)).toHaveLength(7);
+});
+
+test.each(["light", "dark"])("the %s fleet uses one paper surface; markers keep decisions and warnings distinguishable", async scheme => {
+  if (scheme === "dark") jest.spyOn(theme, "useTheme").mockReturnValue(darkTheme);
+  const studio = feed("Studio");
+  question(studio, "Pick paper");
+  studio.data.sessions[1]!.status = "approval";
+  await mount(board([studio]));
+  const cards = tree.root.findAllByType(StatusCard);
+  expect(cards.map(row => row.props.status)).toEqual(expect.arrayContaining(["decision", "invitation", "approval", "check", "delivered"]));
+  const surfaces = cards.map(row => row.findByType(Card).props.surface);
+  expect(new Set(surfaces.map(s => s?.backgroundColor)).size).toBe(1);
+  expect(new Set(surfaces.map(s => s?.borderColor)).size).toBe(1);
+  const marker = (status: string) => tree.root.findByProps({ testID: `council-status-${status}` });
+  const fill = (status: string) => StyleSheet.flatten(marker(status).props.style).backgroundColor;
+  const ink = (status: string) => StyleSheet.flatten(marker(status).findByType(Text).props.style).color;
+  expect(fill("decision")).not.toBe(fill("invitation"));
+  expect(ink("approval")).not.toBe(ink("invitation"));
+  expect(ink("delivered")).toBe(ink("invitation"));
+  expect(marker("decision").findByType(Text).props.children).toBe("Decision");
+  expect(marker("approval").findByType(Text).props.children).toBe("Needs permission");
 });
