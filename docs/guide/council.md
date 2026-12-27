@@ -12,12 +12,26 @@ Sign in, open **Settings → Council**, choose the work computer and enable Coun
 
 A **green dot** beside Council at the top left means there are new briefs this device hasn't shown yet. On a phone, look for Council in the conversation list. Opening Today or the full brief list clears the dot without answering anything. Visiting settings or projects alone doesn't clear it. The dot refreshes with the work computer's status, not by instant push. Your phone and desktop track views separately.
 
-**Settings → Council** has two independent switches, both off by default:
+**Settings → Council** has these two independent switches, both off by default:
 
 - **Open Council on startup** opens the selected computer’s Council on the next normal launch of this device. On a phone, connect to that computer. Council won't interrupt a conversation opened from a notification, take over after you start typing or redirect you to a different computer if the target is unavailable.
 - **Organize conversations automatically** checks a batch of ordinary conversations started outside Council about every 15 minutes after the first history scan completes, while your work computer is online and signed in. For example, an explicit reference to “Project MeadowLark” can add a conversation to MeadowLark or create the project if the name is clear and there is no match. This runs on the work computer without sending messages or moving files. By default, no model is called. Turning it off stops future filing but keeps the projects.
 
 A single clear request in a finished exchange is enough for the next pass. Uncertain cases can wait for more input. Assigned conversations can get updated workstreams, but never switch projects automatically. Conversations you removed stay out. It skips active conversations and unanswered questions. Default filing also skips lengthy histories and uncertain matches. If you skipped the initial scan, rescan from Projects to complete it. You can also review suggestions manually.
+
+### Create a project and find earlier conversations
+
+Choose **Council → Projects → New project**. A name is enough. A goal like “Print a magazine of spring hikes” gives the classifier a clue even when an earlier chat only says “Check the trail map.” Saving does not start a scan.
+
+1. **Earlier conversations:** Open the project and choose **Find related conversations**. Confirm to replace the previous suggestions. Review each page of matching unarchived, unassigned conversations. Check the destination and confirm the ones you want. Active conversations and unanswered questions may be unavailable. You can also assign an unassigned conversation manually.
+2. **Future conversations:** Turn on **Organize conversations automatically** under Settings → Council. This covers all projects on the work computer, not just this one. Earlier misses can be reconsidered. Conversations in the current targeted list wait for your review. Paused projects and projects with memory records do not accept automatic additions.
+3. **Correct a match:** Open the conversation and change its project membership. Files and history stay in place. Search again after renaming a project or changing its goal.
+
+### Optional: use Decider to choose between options
+
+Read the notice under **Settings → Council → Decider** and confirm to enable. It is off by default. For matching, your work computer sends selected workspace labels, conversation titles, excerpts from your requests, project names, goals, descriptions and workstream names to the Future platform. For routing suggestions and automatic model selection, this can also include a draft excerpt, stage and candidate model names. **This uses account credits.** Keep it off if these details should stay on your computer. Tool output, assistant replies and project memory bodies aren't classification inputs.
+
+Decider chooses among existing options or abstains. It can help find conversations, identify workstreams, suggest a destination or suggest continuing a conversation. Suggestions alone do not dispatch work. Enabling it doesn’t enable automatic filing or change fixed or existing conversation models. Disabling Council or signing out turns this option off. Turning it off stops new requests but can't recall data already sent.
 
 ### Optional: let a local model organize conversations
 
@@ -27,7 +41,7 @@ This is independent of your coordinator model. Use only a trusted local service 
 
 ### Review your projects first
 
-The first visit on this computer starts with **Organizing conversation history**. Council walks the available ordinary conversations across workspaces. Your work computer groups them locally using workspace, title and up to two of your first meaningful requests. Repetitions, automatic notices and a bare “continue” don’t count. It does not call an external model or consume model credits. Pairing another phone does not require another scan.
+The first visit on this computer starts with **Organizing conversation history**. Council walks the available ordinary conversations across workspaces. Your work computer groups them locally using workspace, title and up to two of your first meaningful requests. Repetitions, automatic notices and a bare “continue” don’t count. By default, this uses no external model or credits. With Decider enabled, confirm before starting a platform-assisted scan. Pairing another phone does not require another scan.
 
 - **Progress:** The counters show processed conversations and distinct meaningful user messages read. Long conversations use excerpts from the beginning, middle and end. Excluded conversations, partial reads and read failures are reported separately. Council does not read the bodies of deleted, archived or inaccessible conversations.
 - **Results:** Projects opens automatically when the scan finishes. Existing projects remain in place. Page through the suggestions. “One more proof” and “Those two printers” might both discuss the spring issue. Different wording can lead to separate suggestions. Large topics are also divided into batches of up to 32 conversations. Further batches can join the same project.
@@ -94,7 +108,7 @@ Open **Settings → Council**. The gear on either desktop opens that tab. On mob
 
 - **Fixed** uses the coordinator (called the default model on mobile), or the computer default when unset.
 - **Suggest** recommends a model for the phase without switching from your default unless you choose it.
-- **Assign by phase** lets you choose separate models for planning, implementation and review. A quick pick enables Automatic and replaces the candidates for that phase. Automatic uses the first eligible model for that phase. If none qualify, the coordinator is not a fallback. Check the other two phases before saving.
+- **Assign by phase** lets you choose separate models for planning, implementation and review. A quick pick enables Automatic and replaces the candidates for that phase. Automatic normally uses the first eligible model for that phase. With Decider enabled it can pick among eligible candidates for new work. If no choice is returned the configured order applies. If none qualify, the coordinator is not a fallback. Check the other two phases before saving.
 
 Expand advanced settings for multiple candidates or local-only restrictions, then save your choices. Setting three roles does not run all three models on every request.
 

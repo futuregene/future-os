@@ -9,6 +9,7 @@ import { SettingsSwitch, useSettingsStyles } from "../settings/SettingsPrimitive
 import { useTheme } from "../../theme/ThemeContext";
 import { hasNewBriefs, readerKey, readStartup, saveStartup } from "./reader";
 import { Policy } from "./Policy";
+import { DeciderSwitch } from "./Decider";
 import { useCouncil } from "./useCouncil";
 import { Action, Brand, useInk, useStyles, useWords } from "./ui";
 
@@ -148,9 +149,11 @@ function DevicePolicy({ desktopId, scopeId, gate, reader }: { desktopId: string;
       description={w("仅在这部手机上生效。下次启动时，如果当前连接的是这台电脑，就打开军机处。", "Only on this phone. Next time you start the app with this computer selected, Council opens first.")}
       onChange={value => void changeStartup(value)} />
     {error && <Text accessibilityRole="alert" style={s.warn}>{w("无法读写手机上的启动设置，请稍后再试。", "Couldn’t access startup settings on this phone. Try again later.")}</Text>}
+    {c.data?.decider && <DeciderSwitch c={c} host={gate.target} checking={gate.checking} setting={c.data.decider} />}
     {c.data?.autoOrganize !== undefined && <SettingsSwitch label={w("自动整理会话", "Organize conversations automatically")} value={c.data.autoOrganize}
       disabled={gate.checking || c.blocked("setAutoOrganize")} onChange={enabled => void c.send({ op: "setAutoOrganize", enabled })}
       description={w("首次整理后，工作电脑约每 15 分钟检查一批会话。你说明一次需求后，未归属的会话就可能加入已有项目或新建项目。已有会话只更新工作方向，不换项目。", "After the first scan, your computer checks conversations about every 15 minutes. One request can be enough to file an unassigned conversation in a new or existing project. It can update workstreams but never moves conversations between projects.")} />}
+    {c.data?.decider?.enabled && c.data.autoOrganize !== undefined && <Text style={s.hint}>{w("自动整理时，Decider 可将会话和项目信息片段发给 Future 平台，消耗账号额度。", "During automatic filing, Decider may send request excerpts and project details to the Future platform and use account credits.")}</Text>}
     {!!c.notice && <Text accessibilityLiveRegion="polite" style={s.accent}>{c.notice}</Text>}
     <View style={s.row}>
       <Text style={[s.title, s.fill]}>{w("模型与分工", "Models and roles")}</Text>

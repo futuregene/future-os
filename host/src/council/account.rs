@@ -58,6 +58,22 @@ fn root() -> Result<PathBuf> {
 }
 
 impl Account {
+    // Bind the exact URL and key sent over the wire, not a later reread.
+    pub(super) fn decider_auth(&self) -> Result<(String, String)> {
+        let platform = checked_platform_url().map_err(|_| super::SCOPE)?;
+        let key = future_api_key().map_err(|_| super::SCOPE)?;
+        let stamp: [u8; 32] = Sha256::new()
+            .chain_update(platform.as_bytes())
+            .chain_update([0])
+            .chain_update(key.as_bytes())
+            .finalize()
+            .into();
+        if self.stamp != stamp || self.path.parent() != Some(&root()?) {
+            return Err(super::SCOPE.into());
+        }
+        Ok((platform, key))
+    }
+
     pub(super) fn check(&self) -> Result<()> {
         match identity()? {
             Some((_, current)) if current == self.stamp && self.path.parent() == Some(&root()?) => {

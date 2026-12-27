@@ -63,7 +63,10 @@ export function Board({ c, push, tab, scan, openProjects, examplesHidden, hideEx
     <Text style={s.hint}>{time(x.updatedAtMs)}</Text>
   </Card>;
   if (tab === "projects") return <Content>
-    <Text accessibilityRole="header" style={s.hero}>{w("项目", "Projects")}</Text>
+    <View style={s.row}>
+      <Text accessibilityRole="header" style={[s.hero, s.fill]}>{w("项目", "Projects")}</Text>
+      {data.decider && <Action testID="council-new-project" label={w("新建项目", "New project")} disabled={c.blocked("saveProject")} onPress={() => push({ page: "newProject" })} />}
+    </View>
     {data.discovery && <Suggestions c={c} scan={scan} />}
     <Action primary label={w("开始一件新工作", "Start new work")} onPress={() => push({ page: "compose", target: {} })} />
     {!data.projects.length && <Text style={s.hint}>{w("从一次委托开始，无需先建项目。", "Start with an assignment. No project form required.")}</Text>}

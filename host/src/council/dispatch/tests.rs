@@ -325,3 +325,80 @@ fn a_moved_session_cannot_receive_a_stale_handoff() {
     next["requestId"] = "new".into();
     assert!(matches!(mutate(&mut db,|tx|begin(tx,&next,&[])), Err(code) if code==SCOPE));
 }
+
+#[tokio::test]
+async fn automatic_choice_runs_after_reservation_and_cannot_escape_the_pool() {
+    use crate::remote::test_support::{sign_in, MockPlatform};
+    use crate::test_support::agent::TestHome;
+    let _home = TestHome::new("council-new-choice");
+    let server = MockPlatform::start().await;
+    sign_in(server.url());
+    server.push(
+        "/client/v1/account/profile",
+        200,
+        json!({"user_id":"dispatch","email":""}),
+    );
+    let who = account::verified().await.unwrap().unwrap();
+    who.prepare_directory().unwrap();
+    let mut db = open(&who.path).unwrap();
+    mutate(&mut db, |tx| account::remember(tx, &who)).unwrap();
+    let mut req = setup(&mut db);
+    req.as_object_mut().unwrap().remove("sessionId");
+    let pool = vec![
+        "future/small".to_string(),
+        "future/large".into(),
+        "future/local".into(),
+        "future/review".into(),
+    ];
+    let mut p = policy::snapshot(&db).unwrap()["policy"].clone();
+    p["mode"] = "auto".into();
+    p["profiles"] = json!([
+       {"model":"future/small","phases":["plan"],"localOnly":false},
+       {"model":"future/large","phases":["plan"],"localOnly":false},
+       {"model":"future/local","phases":["plan"],"localOnly":true},
+       {"model":"future/review","phases":["review"],"localOnly":false}]);
+    assert!(policy::automatic(&db, "plan", &pool, true)
+        .unwrap()
+        .is_empty());
+    write(&mut db, json!({"op":"savePolicy","policy":p}));
+    let Admission::New(mut plan) = mutate(&mut db, |tx| begin(tx, &req, &pool)).unwrap() else {
+        panic!()
+    };
+    select_for_new_session(&who, &req, &mut plan, pool.clone())
+        .await
+        .unwrap();
+    assert_eq!(plan.model.as_deref(), Some("future/small"));
+    write(
+        &mut db,
+        json!({"op":"setDecider","enabled":true,"revision":1}),
+    );
+    server.push(
+        "/api/v1/systemone",
+        200,
+        json!({"answers":{"q0":{"probabilities":{"o0":0,"o1":1,"abstain":0}}}}),
+    );
+    select_for_new_session(&who, &req, &mut plan, pool.clone())
+        .await
+        .unwrap();
+    assert_eq!(plan.model.as_deref(), Some("future/large"));
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(!requests[1].2.contains("future/local"));
+    let mut policy = policy::snapshot(&db).unwrap()["policy"].clone();
+    policy["mode"] = "fixed".into();
+    write(&mut db, json!({"op":"savePolicy","policy":policy}));
+    assert_eq!(
+        select_for_new_session(&who, &req, &mut plan, pool)
+            .await
+            .unwrap_err(),
+        CONFLICT
+    );
+    assert_eq!(
+        recheck_choice(&db, 2, plan.policy_revision).unwrap_err(),
+        CONFLICT
+    );
+    let mut stale = who.clone();
+    stale.path = Path::new("/unrelated").into();
+    assert_eq!(stale.decider_auth().unwrap_err(), SCOPE);
+    account::sign_out().await;
+}

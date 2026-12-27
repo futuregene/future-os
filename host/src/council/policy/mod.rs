@@ -145,6 +145,29 @@ fn load(db: &Connection) -> Result<Policy, String> {
     Ok(policy)
 }
 
+pub(super) fn automatic(
+    db: &Connection,
+    phase: &str,
+    models: &[String],
+    read_only: bool,
+) -> Result<Vec<String>, String> {
+    let policy = load(db)?;
+    if policy.mode != "auto" {
+        return Ok(Vec::new());
+    }
+    Ok(policy
+        .profiles
+        .into_iter()
+        .filter(|p| {
+            !p.local_only
+                && models.contains(&p.model)
+                && p.phases.iter().any(|s| s == phase)
+                && (!read_only || future_agent::rpc::council::tool_free_model(&p.model))
+        })
+        .map(|p| p.model)
+        .collect())
+}
+
 pub(super) fn revision(db: &Connection) -> Result<i64, String> {
     Ok(load(db)?.revision)
 }

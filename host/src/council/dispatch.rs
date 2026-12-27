@@ -488,7 +488,8 @@ pub(super) async fn execute(who: &Account, req: Value) -> Result<Value> {
             None
         };
     let input = req.clone();
-    let plan = match database(who, move |db| {
+    let pool = models.clone();
+    let mut plan = match database(who, move |db| {
         mutate(db, |tx| {
             binding::submit_stamp(tx, &input)?;
             admit_request(tx, &input, &models, default.as_deref())
@@ -499,7 +500,16 @@ pub(super) async fn execute(who: &Account, req: Value) -> Result<Value> {
         Admission::Existing(receipt) => return Ok(receipt),
         Admission::New(plan) => plan,
     };
-    let result = send(who, &req, plan).await;
+    // The reservation above deduplicates simultaneous submissions before any
+    // paid selection. Never reroute an explicit model, a reply or a continuation.
+    let result = async {
+        if plan.session.is_none() && req.get("model").is_none() {
+            select_for_new_session(who, &req, &mut plan, pool).await?;
+        }
+        send(who, &req, plan).await
+    }
+    .await;
+
     database(who, move |db| {
         mutate(db, |tx| {
             let mut receipt = ledger::lookup(tx, &id)?.ok_or(STORAGE)?;
@@ -530,4 +540,47 @@ pub(super) async fn execute(who: &Account, req: Value) -> Result<Value> {
         })
     })
     .await
+}
+
+// An unavailable adviser falls back to the user's configured automatic order.
+// A stale policy or revoked consent, however, invalidates the pending choice.
+async fn select_for_new_session(
+    who: &Account,
+    req: &Value,
+    plan: &mut Plan,
+    pool: Vec<String>,
+) -> Result<()> {
+    let phase = field(req, "phase")?.to_owned();
+    let read_only = plan.read_only;
+    let expected = plan.policy_revision;
+    let Some((revision, options)) = database(who, move |db| {
+        let Some(revision) = consent(db)? else {
+            return Ok(None);
+        };
+        if policy::revision(db)? != expected {
+            return Err(CONFLICT.into());
+        }
+        let options = policy::automatic(db, &phase, &pool, read_only)?;
+        Ok((options.len() > 1).then_some((revision, options)))
+    })
+    .await?
+    else {
+        return Ok(());
+    };
+    let choice = advisor::choose_model(who, revision, req, &options)
+        .await
+        .ok()
+        .flatten();
+    database(who, move |db| recheck_choice(db, revision, expected)).await?;
+    if let Some(choice) = choice.filter(|m| options.contains(m)) {
+        plan.model = Some(choice);
+    }
+    Ok(())
+}
+
+fn recheck_choice(db: &Connection, revision: i64, expected: i64) -> Result<()> {
+    if consent(db)? != Some(revision) || policy::revision(db)? != expected {
+        return Err(CONFLICT.into());
+    }
+    Ok(())
 }

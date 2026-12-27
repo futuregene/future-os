@@ -1,6 +1,6 @@
 import type { CouncilProject, CouncilSession } from "@future-os/remote-protocol";
 import type { Desk } from "./navigation";
-import { Folder, ShieldAlert } from "lucide-react";
+import { Folder, FolderPlus, ShieldAlert } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { formatDateTime } from "../../lib/date";
@@ -12,17 +12,82 @@ import { delivered, owner, projectStreams, questionFor } from "./navigation";
 import { Confirm, RecordDetails, Row, SourceLink } from "./Shared";
 import { SessionStreams, StreamFilter, StreamManager } from "./Workstreams";
 
+function NewProject({ desk, close }: { desk: Desk; close: () => void }) {
+  const { t } = useTranslation("council");
+  const { board } = desk;
+  const [name, setName] = useState("");
+  const [goal, setGoal] = useState("");
+  const [description, setDescription] = useState("");
+  const change = { op: "saveProject", name: name.trim(), goal: goal.trim(), description: description.trim(), brief: "", paused: false } as const;
+  const taken = board.snapshot.projects.some(item => item.name.trim().toLowerCase() === change.name.toLowerCase());
+  const disabled = !change.name || taken || !board.writable || board.locked(change);
+  return (
+    <form
+      className="cc-create-project cc-panel cc-pad cc-stack"
+      onSubmit={async (event) => {
+        event.preventDefault();
+        if (disabled)
+          return;
+        const form = event.currentTarget;
+        const receipt = await board.mutate(change);
+        if (receipt?.status === "saved") {
+          close();
+          if (receipt.entryId && form.isConnected && !form.closest("[hidden]"))
+            desk.go({ kind: "project", id: receipt.entryId });
+        }
+      }}
+    >
+      <div className="cc-row">
+        <label className="cc-grow">
+          {t("start.name")}
+          <input name="name" required maxLength={120} disabled={board.busy} value={name} onChange={e => setName(e.target.value)} />
+        </label>
+        <label className="cc-grow">
+          {t("goal")}
+          <input name="goal" maxLength={240} disabled={board.busy} value={goal} onChange={e => setGoal(e.target.value)} />
+        </label>
+      </div>
+      <label>
+        {t("description")}
+        <textarea name="description" rows={2} maxLength={1000} disabled={board.busy} value={description} onChange={e => setDescription(e.target.value)} />
+      </label>
+      {taken && <small role="alert" className="cc-warn">{t("start.taken")}</small>}
+      <div className="cc-row">
+        <small className="cc-grow">{t("manual.hint")}</small>
+        <button type="button" onClick={close}>{t("cancel")}</button>
+        <button type="submit" className="cc-primary" disabled={disabled}>{t("manual.create")}</button>
+      </div>
+    </form>
+  );
+}
+
 export function Projects({ desk }: { desk: Desk }) {
   const { t } = useTranslation("council");
-  const { projects, sessions, duties, entries } = desk.board.snapshot;
+  const [creating, setCreating] = useState(false);
+  const { projects, sessions, duties, entries, decider } = desk.board.snapshot;
+  const suggestions = (
+    <>
+      {desk.discovery && <DiscoverySummary discovery={desk.discovery} />}
+      <ProjectIdeas desk={desk} />
+    </>
+  );
+  const scoped = desk.discovery?.data.targetId;
   const unassigned = sessions.filter(item => !owner(desk.board, item.id));
   return (
     <>
       <div className="cc-row cc-heading">
         <h1>{t("projects")}</h1>
         <button type="button" className="cc-sub cc-end" onClick={() => desk.go({ kind: "duties" })}>{t("duties")}</button>
+        {decider && !creating && (
+          <button type="button" className="cc-new-project cc-primary" disabled={!desk.board.writable} onClick={() => setCreating(true)}>
+            <FolderPlus size={17} />
+            {t("manual.new")}
+          </button>
+        )}
       </div>
+      {decider && creating && <NewProject desk={desk} close={() => setCreating(false)} />}
       {!projects.length && !desk.discovery && <p>{t("projectHint")}</p>}
+      {scoped && suggestions}
       <div className="cc-projects">
         {projects.map(project => (
           <button type="button" className="cc-panel cc-pad cc-stack" key={project.id} onClick={() => desk.go({ kind: "project", id: project.id })}>
@@ -35,8 +100,7 @@ export function Projects({ desk }: { desk: Desk }) {
           </button>
         ))}
       </div>
-      {desk.discovery && <DiscoverySummary discovery={desk.discovery} />}
-      <ProjectIdeas desk={desk} />
+      {!scoped && suggestions}
       {!!unassigned.length && (
         <>
           <h2 className="cc-heading">{t("unassigned")}</h2>
@@ -120,6 +184,18 @@ export function ProjectDetail({ desk, project }: { desk: Desk; project: CouncilP
       <h1>{name}</h1>
       <p>{goal || description}</p>
       {brief && <p>{brief}</p>}
+      {snapshot.decider && desk.discovery && (
+        <div className="cc-related cc-row">
+          <Confirm
+            key={JSON.stringify([revision, snapshot.decider.revision, desk.discovery.data.generation])}
+            label={t("manual.find")}
+            detail={[board.host, name, t("manual.replace"), snapshot.decider.enabled && t("decider.history")].filter(Boolean).join(" · ")}
+            disabled={paused || desk.discovery.disabled}
+            onConfirm={() => desk.discovery!.run({ action: "restart", projectId: id, projectRevision: revision })}
+          />
+          <small className="cc-grow">{t(snapshot.autoOrganize ? "manual.automatic" : "manual.future")}</small>
+        </div>
+      )}
       {supportsStreams && <StreamFilter view={view} selected={stream?.id ?? ""} select={setSelected} />}
       {!!outputs.length && <h2>{t("outputs")}</h2>}
       {outputs.map(item => <Row key={item.id} title={item.title} note={item.buildId} onClick={() => desk.go({ kind: "entry", entry: item })} />)}

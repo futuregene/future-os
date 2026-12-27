@@ -88,7 +88,7 @@ const roles = [["plan", ClipboardList], ["implement", PenLine], ["review", ListC
 function Policy({ council, policy }: { council: Council; policy: CouncilPolicy }) {
   const { t } = useTranslation("council");
   const [draft, setDraft] = useState(policy);
-  const { models, trials, improvements } = council.snapshot!;
+  const { models, trials, improvements, decider } = council.snapshot!;
   const choices = Array.from(new Set([...draft.profiles.map(p => p.model), ...models, draft.coordinatorModel].filter(Boolean)));
   const options = choices.map(model => (
     <option key={model} value={model} disabled={!models.includes(model)}>
@@ -127,7 +127,7 @@ function Policy({ council, policy }: { council: Council; policy: CouncilPolicy }
             </select>
           </label>
         </div>
-        <small>{t(`modeHint.${draft.mode}`)}</small>
+        <small>{t(decider?.enabled && draft.mode !== "fixed" ? `decider.${draft.mode}` : `modeHint.${draft.mode}`)}</small>
         <div className="cc-divider">
           <h3>{t("phaseModels")}</h3>
           <small>{t("phaseHint")}</small>
@@ -219,6 +219,50 @@ function Policy({ council, policy }: { council: Council; policy: CouncilPolicy }
   );
 }
 
+function Decider({ council }: { council: Council }) {
+  const { t } = useTranslation("council");
+  const [confirming, setConfirming] = useState(false);
+  const { enabled, revision } = council.snapshot!.decider!;
+  const change = { op: "setDecider", enabled: !enabled, revision } as const;
+  const disabled = !council.writable || council.locked(change);
+  return (
+    <section className="cc-decider cc-stack">
+      <div className="cc-row">
+        <div className="cc-grow">
+          <h3>{t("decider.title")}</h3>
+          {!confirming && <p>{t("decider.hint")}</p>}
+        </div>
+        <Switch
+          label={t("decider.title")}
+          checked={enabled}
+          disabled={disabled || confirming}
+          onChange={value => value ? setConfirming(true) : void council.mutate(change)}
+        />
+      </div>
+      {confirming && (
+        <div className="cc-panel cc-pad cc-stack">
+          <strong>{t("decider.ask", { host: council.host })}</strong>
+          <p>{t("decider.consent")}</p>
+          <div className="cc-row">
+            <button type="button" onClick={() => setConfirming(false)}>{t("cancel")}</button>
+            <button
+              type="button"
+              className="cc-primary"
+              disabled={disabled}
+              onClick={() => {
+                setConfirming(false);
+                void council.mutate(change);
+              }}
+            >
+              {t("decider.enable")}
+            </button>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
 export function CouncilSettings({ council }: { council: Council }) {
   const { t } = useTranslation("council");
   const { enabled, setSettings, snapshot } = council;
@@ -250,11 +294,13 @@ export function CouncilSettings({ council }: { council: Council }) {
           <Switch label={t("startup")} checked={council.home} disabled={!council.writable} onChange={council.setHome} />
         </div>
       )}
+      {enabled && snapshot?.decider && <Decider key={JSON.stringify([council.binding, council.peer?.bridgeInstanceId, council.problem, snapshot.decider.revision])} council={council} />}
       {enabled && snapshot?.autoOrganize !== undefined && (
         <div className="cc-row">
           <div className="cc-grow">
             <h3>{t("autoOrganize")}</h3>
             <p>{t("autoOrganizeHint")}</p>
+            {snapshot.decider?.enabled && <small>{t("decider.history")}</small>}
           </div>
           <Switch label={t("autoOrganize")} checked={snapshot.autoOrganize} disabled={!council.writable || council.locked(organize)} onChange={() => void council.mutate(organize)} />
         </div>

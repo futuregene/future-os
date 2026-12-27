@@ -70,7 +70,9 @@ export function Policy({ c }: PolicyProps) {
   const explanation = {
     fixed: w("新会话使用默认模型，不会替换已有会话的模型。", "New conversations use the default model. Existing ones keep their model."),
     suggest: w("按阶段建议模型，但新会话仍使用默认模型。已有会话不变。", "Suggest a model by phase, but use the default for new conversations. Existing ones keep their model."),
-    auto: w("新会话按阶段使用模型池中首个可用的模型，不使用默认模型。已有会话不变。", "New conversations use the first eligible model for the phase, not the default. Existing ones keep their model."),
+    auto: c.data.decider?.enabled
+      ? w("新会话有多个适用模型时，Decider 可根据草稿片段选择模型，消耗账号额度。已有会话不变。", "If several models fit the phase, Decider can use a draft excerpt to choose one for a new conversation. This uses account credits. Existing conversations keep their model.")
+      : w("新会话按阶段使用模型池中首个可用的模型，不使用默认模型。已有会话不变。", "New conversations use the first eligible model for the phase, not the default. Existing ones keep their model."),
   };
   function update(model: string, patch?: Partial<CouncilPolicy["profiles"][number]>) {
     const profiles = patch ? current.profiles.map(p => p.model === model ? { ...p, ...patch } : p) : current.profiles.filter(p => p.model !== model);

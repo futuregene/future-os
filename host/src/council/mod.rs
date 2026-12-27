@@ -1,6 +1,10 @@
 //! Council's authority is the executing host, not the window or the currently
 //! selected conversation. Local and paired readers enter through the same gate.
 mod account;
+mod advisor;
+mod decider;
+mod decisions;
+use decisions::{consent, reserve_decision};
 mod artifacts;
 mod attention;
 mod binding;
@@ -134,6 +138,7 @@ fn open(path: &Path) -> Result<Connection> {
     binding::init(&db)?;
     workstreams::init(&db)?;
     discovery::organize::init(&db)?;
+    decisions::init(&db)?;
     policy::init(&db)?;
     attention::init(&db)?;
     watch::init(&db)?;
@@ -220,6 +225,7 @@ fn snapshot_view(
     merge(&mut view, ledger::snapshot(&tx)?)?;
     workstreams::enrich(&tx, &mut view)?;
     view["discovery"] = discovery::summary(&tx)?;
+    view["decider"] = decisions::snapshot(&tx)?;
     view["autoOrganize"] = discovery::organize::enabled(&tx)?.into();
     binding::project(&tx, &mut sessions)?;
     briefs::enrich(&tx, &mut sessions)?;
@@ -323,6 +329,7 @@ fn apply(tx: &Transaction<'_>, req: &Value, local: bool, probed: &[Value]) -> Re
             }
             ledger::apply(tx, req)
         }
+        "setDecider" => decisions::configure(tx, req),
         "setAutoOrganize" => {
             discovery::organize::configure(tx, req["enabled"].as_bool().ok_or(INVALID)?)?;
             Ok(json!({"requestId":req["requestId"],"status":"saved"}))
@@ -627,6 +634,7 @@ async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
             .iter()
             .filter_map(|s| s.as_str().map(str::to_owned))
             .collect::<Vec<_>>();
+        let question = req.clone();
         let mut suggestion = database(&who, move |db| {
             let tx = db.transaction().map_err(storage)?;
             require_enabled(&tx)?;
@@ -650,6 +658,20 @@ async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
                     .as_object_mut()
                     .ok_or(STORAGE)?
                     .remove("sessionId");
+            }
+        }
+        if view["decider"]["enabled"] == true {
+            let revision = view["decider"]["revision"].as_i64().ok_or(STORAGE)?;
+            let mut proposed = suggestion.clone();
+            // A partial or failed remote answer must not change the local suggestion.
+            if advisor::refine(&who, revision, &question, &view, &mut proposed)
+                .await
+                .is_ok()
+            {
+                let valid = database(&who, move |db| Ok(consent(db)? == Some(revision))).await?;
+                if valid {
+                    suggestion = proposed;
+                }
             }
         }
         who.check()?;

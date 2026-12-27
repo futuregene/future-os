@@ -43,6 +43,11 @@ pub(super) fn apply(tx: &Transaction<'_>, req: &Value, probed: &[Value]) -> Resu
         .get("generation")
         .map(|_| field(req, "generation"))
         .transpose()?;
+    if generation.is_some()
+        && discovery::matching::target(tx)?.is_some_and(|id| req["projectId"] != id)
+    {
+        return Err(CONFLICT.into());
+    }
     let receipt = if req.get("projectId").is_some() {
         let id = field(req, "projectId")?;
         let [project] = matching.as_slice() else {

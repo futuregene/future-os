@@ -34,11 +34,17 @@ export function councilScene(zh: boolean): CouncilSnapshot {
     models: [], incidents: [], receipts: [], trials: [], memories: [],
   };
 }
-export function councilShotRequest(zh: boolean, search = typeof window !== "undefined" ? window.location?.search : "") {
+export function councilShotRequest(zh: boolean, search = globalThis.window?.location?.search) {
   const scene = councilScene(zh);
-  if (new URLSearchParams(search).get("councilDiscovery") === "1") {
-    scene.discovery = { state: "ready", generation: "sample", total: 1, processed: 1, messages: 2,
-      failed: 0, partial: 0, excluded: 0, count: 1, page: 0, pages: 1, stale: 0, groups: [] };
+  const params = new URLSearchParams(search);
+  const ready = params.get("councilDiscovery") === "1";
+  if (params.get("decider") === "1") {
+    scene.decider = { enabled: params.get("enabled") === "1", revision: 1 };
+    scene.autoOrganize = false;
+  }
+  if (ready || scene.decider) {
+    scene.discovery = { state: ready ? "ready" : "skipped", generation: "sample", total: 1, processed: 1, messages: 2,
+      failed: 0, partial: 0, excluded: 0, count: ready ? 1 : 0, page: 0, pages: 1, stale: 0, groups: [] };
   }
   scene.improvements = [{ id: "proof-review", revision: 3, projectId: "atlas", phase: "review", kind: "verification", sampleCount: 8, problemCount: 3, state: "suggested" }];
   scene.policy.learning = "propose";
@@ -56,10 +62,11 @@ export function councilShotRequest(zh: boolean, search = typeof window !== "unde
     if (request.op === "status") return { ...scene, projects: [], sessions: [], entries: [], duties: [] };
     if (request.scopeId !== scene.scopeId) throw new Error("COUNCIL_SCOPE");
     if (request.op === "snapshot") return scene;
-    if (request.op === "discoverProjects" && request.action === "poll" && scene.discovery) {
+    if (request.op === "discoverProjects" && scene.discovery && (request.action === "poll" || (scene.decider && request.action === "restart"))) {
       const project = scene.projects[0]!;
-      return { ...scene, discovery: { ...scene.discovery, groups: [{ name: project.name, projectId: project.id,
-        projectRevision: project.revision, generation: scene.discovery.generation, workstreams: [zh ? "印刷" : "Print"],
+      const discovery = request.action === "restart" ? { ...scene.discovery, generation: "rescan", targetId: request.projectId, state: "ready" as const, count: 1 } : scene.discovery;
+      return { ...scene, discovery: { ...discovery, groups: [{ name: project.name, projectId: project.id,
+        projectRevision: project.revision, generation: discovery.generation, workstreams: [zh ? "印刷" : "Print"],
         sessions: [{ id: "paper", cwd: "Editorial", status: "idle", title: zh ? "春刊纸张选择" : "Spring paper stock",
           submitStamp: "sample-paper", updatedAtMs: scene.sessions[0]!.updatedAtMs }] }] } };
     }
@@ -67,7 +74,7 @@ export function councilShotRequest(zh: boolean, search = typeof window !== "unde
       const item = versions.find(v => v.id === request.artifactId);
       if (item) return { ...scene, preview: { ...item, workId: proof.id, revision: proof.revision, runId: proof.runId!, mime: "text/plain" } };
     }
-    if (request.op === "suggest") return { ...scene, suggestion: { reason: "name", projectId: "atlas", alternatives: [] } };
+    if (request.op === "suggest") return { ...scene, suggestion: { reason: "name", decider: scene.decider?.enabled, projectId: "atlas", alternatives: [] } };
     throw new Error("COUNCIL_READ_ONLY");
   };
 }

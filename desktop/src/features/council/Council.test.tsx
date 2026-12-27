@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { CouncilDiscovery, CouncilRequest, CouncilSnapshot } from "@future-os/remote-protocol";
+import type { CouncilDiscovery, CouncilMutation, CouncilRequest, CouncilSnapshot } from "@future-os/remote-protocol";
 import type { RemotePeer } from "../remote-peer/remotePeerClient";
 import { createHash, randomUUID } from "node:crypto";
 import { councilTour, councilTourKey } from "@future-os/remote-protocol";
@@ -7,6 +7,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { councilShot, exampleCouncil } from "../../../shot/mock/council";
+import i18n from "../../i18n";
 import en from "../../i18n/locales/en/council.json";
 import { peerKey } from "./client";
 import { CouncilSettings } from "./CouncilSettings";
@@ -2407,6 +2408,258 @@ describe("a quiet Council", () => {
   });
 });
 
+describe("desktop Council screenshot fixtures", () => {
+  const original = window.location.href;
+  afterEach(() => window.history.replaceState({}, "", original));
+  function fixture(host: string) {
+    const scopeId = `shot-${host}`;
+    const read = (input: CouncilRequest) => councilShot(input, host);
+    const mutate = (change: CouncilMutation) => read({ ...change, requestId: randomUUID(), scopeId });
+    return { read, scopeId, mutate };
+  }
+
+  it("separates example hosts, creates without scanning, and confirms an append to the newly opened project", () => {
+    window.history.replaceState({}, "", "?council=1&decider=1&lang=en");
+    const { read, scopeId, mutate } = fixture("desktop-example");
+    expect(read({ op: "status" }).projects).toEqual([]);
+    const before = read({ op: "snapshot", scopeId });
+    expect(before.decider?.enabled).toBe(false);
+    expect(mutate({ op: "setDecider", enabled: true, revision: 0 }).decider).toEqual({ enabled: true, revision: 1 });
+    expect(mutate({ op: "setAutoOrganize", enabled: true }).autoOrganize).toBe(true);
+    const saved = mutate({ op: "saveProject", name: "Trail map", goal: "Walk the route", description: "", brief: "", paused: false });
+    expect(saved.discovery).toEqual(before.discovery);
+    const projectId = saved.receipt!.entryId!;
+    const request = { op: "discoverProjects", scopeId, action: "restart", generation: "spring" } as const;
+    const existing = read({ ...request, projectId: "issue", projectRevision: 2 });
+    expect(existing.discovery?.groups[0]?.workstreams).toContain("Page design");
+    const scoped = read({ ...request, projectId, projectRevision: 1, generation: existing.discovery!.generation });
+    expect(scoped.discovery?.targetId).toBe(projectId);
+    expect(scoped.discovery?.groups[0]?.name).toBe("Trail map");
+    const dispatch = { op: "suggest", scopeId, phase: "implement", intent: "delegate", text: "Trail map" } as const;
+    expect(read(dispatch).suggestion).toMatchObject({ projectId, reason: "name", decider: true });
+    expect(read({ ...dispatch, projectId }).suggestion?.reason).toBe("explicit");
+    expect(read({ ...dispatch, text: "generic" }).suggestion?.reason).toBe("none");
+    expect(read({ ...request, generation: scoped.discovery!.generation }).discovery?.targetId).toBeUndefined();
+    const result = mutate({ op: "createFromSessions", name: "Trail map", projectId, sessions: [{ id: "map", stamp: "map-v1" }] });
+    expect(result.projects[0]!.sessionIds).toEqual(["map"]);
+    expect(result.discovery?.count).toBe(0);
+    expect(fixture("second-device").read({ op: "snapshot", scopeId: "shot-second-device" }).decider?.enabled).toBe(false);
+  });
+
+  it("keeps the older demo interactive without enabling Decider", () => {
+    const { read, scopeId, mutate } = fixture("controls");
+    expect(read({ op: "snapshot", scopeId }).projects).toEqual([]);
+    expect(mutate({ op: "enable", enabled: true }).decider).toBeUndefined();
+    const item = { op: "improvement", id: "proof", revision: 1, action: "adopt" } as const;
+    expect(mutate(item).improvements?.[0]?.state).toBe("active");
+    expect(mutate({ ...item, revision: 2, action: "withdraw" }).improvements?.[0]?.state).toBe("withdrawn");
+    expect(mutate(item).improvements?.[0]?.state).toBe("withdrawn");
+    const participation = { op: "participation", id: "issue", revision: 2, participation: "lead" } as const;
+    expect(mutate(participation).projects[0]?.participation).toBe("lead");
+    expect(mutate({ ...participation, id: "gone" }).projects[0]?.participation).toBe("lead");
+    const phase = { op: "phaseParticipation", projectId: "issue", phase: "plan", revision: 0, participation: "explore" } as const;
+    mutate(phase);
+    mutate({ ...phase, phase: "implement" });
+    expect(mutate({ ...phase, revision: 1 }).phasePreferences).toHaveLength(2);
+    const snooze = { op: "snooze", sessionId: "cover", questionId: "cover-v2", untilMs: 1000 } as const;
+    mutate(snooze);
+    mutate({ ...snooze, sessionId: "search" });
+    expect(mutate({ ...snooze, untilMs: 0 }).attention).toHaveLength(1);
+    const answer: CouncilMutation = { op: "answer", sessionId: "cover", questionId: "cover-v2", selectedIds: ["mist"], text: "" };
+    expect(mutate(answer).receipt?.status).toBe("accepted");
+    expect(mutate(answer).sessions[0]?.question).toBeUndefined();
+    const duty = { op: "controlDuty", id: "duty-0", revision: 2, action: "pause" } as const;
+    expect(mutate(duty).duties[0]?.state).toBe("paused");
+    expect(mutate({ ...duty, action: "resume" }).duties[0]?.state).toBe("active");
+    expect(mutate({ ...duty, action: "end" }).duties[0]?.state).toBe("ended");
+    expect(mutate({ ...duty, id: "gone" }).duties[0]?.state).toBe("ended");
+    expect(read({ op: "preview", id: "report", revision: 2, scopeId, artifactId: "unknown" }).preview).toBeUndefined();
+  });
+});
+
+describe("host-scoped Decider consent and drafting", () => {
+  const settings = () => render(device, true, true);
+  const suggest = () => requests.filter(r => r.input.op === "suggest");
+  const confirmRouting = `Confirm: ${en.suggest}`;
+
+  it.each([
+    { lang: "en", terms: ["Automatic mode", "eligible model for new work", "suggestions and automatic selection", "draft excerpt", "candidate model names", "Future platform", "account credits", "default", "fixed", "existing conversation"] },
+    { lang: "zh", terms: ["自动选派", "即使你没点", "为新工作选择符合条件的模型", "请求建议和自动选派", "草稿摘录", "候选模型名称", "Future 平台", "账号积分", "默认模型", "固定模型", "已有会话的模型"] },
+  ])("explains paid automatic dispatch both before and during $lang consent", async ({ lang, terms }) => {
+    local.decider = { enabled: false, revision: 1 };
+    try {
+      await i18n.changeLanguage(lang);
+      await settings();
+      const hint = find(".cc-decider p").textContent!;
+      await click(en.decider.title);
+      const consent = find(".cc-decider .cc-panel p").textContent!;
+      for (const copy of [hint, consent]) {
+        for (const term of terms)
+          expect(copy.toLowerCase()).toContain(term.toLowerCase());
+      }
+      expect(requests.every(r => ["status", "snapshot"].includes(r.input.op))).toBe(true);
+    }
+    finally {
+      await act(async () => {
+        await i18n.changeLanguage("en");
+      });
+    }
+  });
+
+  it("hides unsupported controls and keeps host consent separate from model and automatic filing preferences", async () => {
+    remote.decider = { enabled: false, revision: 7 };
+    remote.autoOrganize = true;
+    await settings();
+    expect(container.querySelector(".cc-decider")).toBeNull();
+    await change(host, peerKey(device));
+    expect(button(en.decider.title).getAttribute("aria-checked")).toBe("false");
+    await click(en.decider.title);
+    expect(find(".cc-decider").textContent).toContain("Studio");
+    expect(find(".cc-decider").textContent).toContain(en.decider.consent);
+    await click("Cancel");
+    await click(en.decider.title);
+    remote.decider.revision++;
+    await click("Refresh");
+    expect(find(".cc-decider").textContent).not.toContain(en.decider.consent);
+    expect(requests.every(r => ["status", "snapshot"].includes(r.input.op))).toBe(true);
+    send = async (view, input) => {
+      if (input.op === "setDecider")
+        view.decider = { enabled: input.enabled, revision: input.revision + 1 };
+      return { ...view, receipt: { requestId: input.requestId, status: "saved" } };
+    };
+    await click(en.decider.title);
+    await click(en.decider.enable);
+    expect(button(en.decider.title).getAttribute("aria-checked")).toBe("true");
+    expect(container.textContent).toContain(en.decider.history);
+    await click(en.decider.title);
+    expect(button(en.autoOrganize).getAttribute("aria-checked")).toBe("true");
+    expect(mutations()).toMatchObject([
+      { target: "remote", input: { op: "setDecider", revision: 8, enabled: true, scopeId: remote.scopeId } },
+      { target: "remote", input: { op: "setDecider", revision: 9, enabled: false, scopeId: remote.scopeId } },
+    ]);
+    await click(en.decider.title);
+    await render({ ...device, control: "standby" }, true, true);
+    expect(button(en.decider.title).disabled).toBe(true);
+    expect(container.textContent).not.toContain(en.decider.consent);
+  });
+
+  it("warns before automatic model selection but not for pinned models, existing conversations or filing an idea", async () => {
+    local.decider = { enabled: true, revision: 3 };
+    local.models.push("studio/other", "studio/offline", "studio/review");
+    local.policy.mode = "auto";
+    local.policy.profiles = [
+      { model: "studio/editor", phases: ["implement"], localOnly: false },
+      { model: "studio/other", phases: ["implement"], localOnly: false },
+      { model: "studio/offline", phases: ["implement"], localOnly: true },
+      { model: "studio/review", phases: ["review"], localOnly: false },
+    ];
+    await settings();
+    expect(find(".cc-models").textContent).toContain(en.decider.auto);
+    await change(".cc-models select", "suggest");
+    expect(find(".cc-models").textContent).toContain(en.decider.suggest);
+    await render();
+    expect(find(".cc-footnote").textContent).toContain(en.decider.dispatch);
+    await click(en.options);
+    const picker = ".cc-compose-options:nth-child(2) label:nth-child(2) select";
+    await change(picker, "studio/editor");
+    expect(find(".cc-footnote").textContent).not.toContain(en.decider.dispatch);
+    await change(picker, "");
+    await change(".cc-compose select", "idea");
+    expect(find(".cc-footnote").textContent).not.toContain(en.decider.dispatch);
+    await change(".cc-compose select", "delegate");
+    await change(".cc-compose-options label:first-child select", "issue");
+    await change(".cc-compose-options label:nth-child(2) select", "ridge");
+    expect(find(".cc-footnote").textContent).not.toContain(en.decider.dispatch);
+    expect(requests.every(r => ["status", "snapshot"].includes(r.input.op))).toBe(true);
+  });
+
+  it("never retries an unconfirmed opt-in, even when a newer revision makes the switch point the other way", async () => {
+    local.decider = { enabled: false, revision: 0 };
+    send = async () => {
+      local.decider = { enabled: true, revision: 1 };
+      throw new Error("transport lost");
+    };
+    await settings();
+    await click(en.decider.title);
+    await click(en.decider.enable);
+    expect(button(en.decider.title).disabled).toBe(true);
+    expect(mutations()).toMatchObject([{ target: "local", input: { op: "setDecider", revision: 0, enabled: true } }]);
+  });
+
+  it("binds the warning to the exact draft, labels improved suggestions, and keeps local fallbacks honest", async () => {
+    remote.decider = { enabled: true, revision: 3 };
+    remote.suggestion = { decider: true, reason: "name", projectId: "issue", model: "studio/editor", alternatives: [] };
+    remote.policy.profiles = [{ model: "studio/editor", phases: ["implement"], localOnly: false }];
+    await render();
+    await change(host, peerKey(device));
+    await click(en.options);
+    await change(text, "first draft");
+    await click(en.suggest);
+    expect(find(".cc-routing").textContent).toContain("account credits");
+    await change(text, "revised draft");
+    expect(container.textContent).not.toContain(confirmRouting);
+    await click(en.suggest);
+    expect(suggest()).toEqual([]);
+    await click(confirmRouting);
+    expect(suggest()).toMatchObject([{ target: "remote", input: { text: "revised draft" } }]);
+    expect(find(".cc-routing").textContent).toContain(en.decider.improved);
+    expect(find(".cc-routing").textContent).not.toContain(en.suggestion.name);
+    expect(button("Use studio/editor").disabled).toBe(false);
+    expect(button("Copy draft to Remote-only project").disabled).toBe(false);
+    remote.decider.revision++;
+    await click("Refresh");
+    expect(find(".cc-routing").textContent).not.toContain(en.decider.improved);
+    delete remote.suggestion.decider;
+    await click(en.suggest);
+    await click(confirmRouting);
+    expect(find(".cc-routing").textContent).toContain(en.suggestion.name);
+    expect(mutations()).toEqual([]);
+  });
+
+  it("accepts a resolved project even when Decider retains the host’s original ambiguous reason", async () => {
+    remote.decider = { enabled: true, revision: 4 };
+    remote.suggestion = { reason: "ambiguous", decider: true, projectId: "issue", alternatives: [] };
+    await render();
+    await change(host, peerKey(device));
+    await click(en.options);
+    await change(text, "Review both covers");
+    await click(en.suggest);
+    await click(confirmRouting);
+    expect(find(".cc-routing").textContent).toContain(en.decider.improved);
+    expect(find(".cc-routing").textContent).not.toContain(en.suggestion.ambiguous);
+    await click("Copy draft to Remote-only project");
+    expect(find<HTMLSelectElement>(".cc-compose-options label:first-child select").value).toBe("issue");
+    expect(find<HTMLTextAreaElement>(text).value).toBe("Review both covers");
+    expect(mutations()).toEqual([]);
+    await click(en.submit);
+    expect(mutations()).toMatchObject([{ target: "remote", input: { op: "submit", projectId: "issue", text: "Review both covers" } }]);
+  });
+
+  it("does not trust a Decider label to override model eligibility, membership, consent revision or approvals", async () => {
+    local.decider = { enabled: true, revision: 1 };
+    const route = { decider: true, reason: "none" as const, projectId: "issue", model: "studio/editor", alternatives: [] };
+    await render();
+    await click(en.options);
+    await change(text, "private draft");
+    for (const patch of [
+      { suggestion: { ...route, model: "missing" } },
+      { suggestion: { ...route, sessionId: "cover" } },
+      { suggestion: { ...route, sessionId: "search" } },
+      { suggestion: { ...route, projectId: "missing" } },
+      { decider: { enabled: false, revision: 2 } },
+      { policy: { ...local.policy, profiles: [{ model: route.model, phases: ["review" as const], localOnly: false }] } },
+      { policy: { ...local.policy, profiles: [{ model: route.model, phases: ["implement" as const], localOnly: true }] } },
+    ]) {
+      inspect = async view => ({ ...view, suggestion: route, ...patch });
+      await click(en.suggest);
+      await click(confirmRouting);
+      expect(find(".cc-routing [role=alert]").textContent).toBe(en.conflict);
+      expect(find(".cc-routing").textContent).not.toContain(en.decider.improved);
+    }
+    expect(mutations()).toEqual([]);
+  });
+});
+
 describe("history discovery", () => {
   function scan(state: CouncilDiscovery["state"], overrides: Partial<CouncilDiscovery> = {}): CouncilDiscovery {
     return { state, generation: state === "new" ? "" : "g1", processed: 7, total: 16, messages: 81, failed: 1, partial: 2, excluded: 3, count: 0, stale: 0, page: 0, pages: 0, groups: [], ...overrides };
@@ -2422,6 +2675,207 @@ describe("history discovery", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     localStorage.removeItem(councilTourKey);
+  });
+
+  async function openProjects(view = local) {
+    localStorage.setItem(councilTourKey, "1");
+    await render();
+    if (view === remote)
+      await change(host, peerKey(device));
+    await click(en.projects);
+  }
+  const confirmFind = `Confirm: ${en.manual.find}`;
+  const nameInput = ".cc-create-project [name=name]";
+
+  it("creates an empty project on the paired host without scanning, then looks for history only on confirmation", async () => {
+    remote.decider = { enabled: false, revision: 0 };
+    remote.discovery = scan("skipped");
+    remote.autoOrganize = false;
+    send = async (view, input) => {
+      if (input.op === "saveProject") {
+        const { name, description, goal, brief, paused } = input;
+        view.projects.push({ id: "fresh", name, description, goal, brief, paused, sessionIds: [], revision: 1, participation: "decisions" });
+      }
+      return { ...view, receipt: { requestId: input.requestId, status: "saved", entryId: "fresh" } };
+    };
+    await openProjects(remote);
+    await click(en.manual.new);
+    await change(nameInput, "  ");
+    expect(button(en.manual.create).disabled).toBe(true);
+    await change(nameInput, " remote-ONLY project ");
+    expect(find(".cc-create-project [role=alert]").textContent).toBe(en.start.taken);
+    await act(async () => {
+      find(".cc-create-project").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    expect(mutations()).toEqual([]);
+    await change(nameInput, " Highlands ");
+    await change(".cc-create-project [name=goal]", " Prepare a map ");
+    await change(".cc-create-project [name=description]", "Trail survey");
+    await click(en.manual.create);
+    expect(mutations()).toEqual([{ target: "remote", input: { op: "saveProject", scopeId: remote.scopeId, requestId: expect.any(String), name: "Highlands", goal: "Prepare a map", description: "Trail survey", brief: "", paused: false } }]);
+    expect(Object.keys(mutations()[0]!.input)).not.toContain("revision");
+    expect(Object.keys(mutations()[0]!.input)).not.toContain("id");
+    expect(find(".cc-detail h1").textContent).toBe("Highlands");
+    expect(find(".cc-related").textContent).toContain(en.manual.future);
+    expect(scans()).toEqual([]);
+    await click(en.manual.find);
+    expect(find(".cc-related").textContent).toContain(en.manual.replace);
+    expect(container.textContent).not.toContain(en.decider.history);
+    expect(scans()).toEqual([]);
+    const idea = { ...group("Highlands"), projectId: "fresh", projectRevision: 1, generation: "g2" };
+    discover = async (view, input) => ({ ...view, discovery: scan(input.action === "restart" ? "running" : "ready", { generation: "g2", targetId: "fresh", count: 1, pages: 1, groups: input.action === "restart" ? [] : [idea] }) });
+    await click(confirmFind);
+    expect(find(".cc-generating").textContent).toContain("Highlands");
+    await advance(1000);
+    expect(scans()).toEqual([
+      { target: "remote", input: { op: "discoverProjects", scopeId: remote.scopeId, action: "restart", generation: "g1", projectId: "fresh", projectRevision: 1 } },
+      { target: "remote", input: { op: "discoverProjects", scopeId: remote.scopeId, action: "poll", generation: "g2", page: 0 } },
+    ]);
+    expect(find("nav [aria-current]").textContent).toBe(en.projects);
+    expect(container.querySelector(".cc-detail")).toBeNull();
+    expect(find(".cc-discovery").textContent).toContain(en.scan.review);
+    expect(find(".cc-idea").textContent).toContain("Notes for Highlands");
+    await click("Add to Highlands (1)");
+    expect(mutations()).toHaveLength(1);
+    await click("Confirm: Add to Highlands (1)");
+    expect(mutations()[1]).toMatchObject({ target: "remote", input: { op: "createFromSessions", projectId: "fresh", projectRevision: 1, generation: "g2", sessions: [{ id: "Highlands", stamp: "idle-version" }] } });
+  });
+
+  it("keeps the manual form on refusal, locks lost saves and never navigates over another page on a late receipt", async () => {
+    local.decider = { enabled: false, revision: 0 };
+    local.discovery = scan("skipped");
+    await openProjects();
+    await click(en.manual.new);
+    await click(en.cancel);
+    expect(container.querySelector(nameInput)).toBeNull();
+    await click(en.manual.new);
+    await change(nameInput, "A private project");
+    send = async (view, input) => ({ ...view, receipt: { requestId: input.requestId, status: "rejected" } });
+    await click(en.manual.create);
+    expect(find<HTMLInputElement>(nameInput).value).toBe("A private project");
+    let resolve!: (view: CouncilSnapshot) => void;
+    send = () => new Promise(done => resolve = done);
+    await click(en.manual.create);
+    expect(button(en.manual.create).disabled).toBe(true);
+    await click(en.briefs);
+    const input = mutations()[1]!.input;
+    if ("requestId" in input)
+      await act(async () => resolve({ ...local, receipt: { requestId: input.requestId, status: "saved", entryId: "issue" } }));
+    expect(find("nav [aria-current]").textContent).toBe(en.briefs);
+    expect(container.querySelector(".cc-detail")).toBeNull();
+    await click(en.projects);
+    await click(en.manual.new);
+    await change(nameInput, "An uncertain save");
+    send = async () => {
+      throw new Error("lost");
+    };
+    await click(en.manual.create);
+    expect(button(en.manual.create).disabled).toBe(true);
+    expect(JSON.stringify(localStorage)).not.toContain("An uncertain save");
+    expect(mutations()).toHaveLength(3);
+  });
+
+  it("does not expose new actions to older hosts and respects pause, revision, automatic filing and read-only state", async () => {
+    await openProjects();
+    expect(container.querySelector(".cc-new-project")).toBeNull();
+    await tap(".cc-projects > button");
+    expect(container.querySelector(".cc-related")).toBeNull();
+    remote.decider = { enabled: true, revision: 2 };
+    remote.autoOrganize = true;
+    remote.discovery = scan("skipped");
+    await change(host, peerKey(device));
+    await click(en.projects);
+    await tap(".cc-projects > button");
+    expect(find(".cc-related").textContent).toContain(en.manual.automatic);
+    await click(en.manual.find);
+    expect(find(".cc-related").textContent).toContain(en.decider.history);
+    remote.projects[0]!.revision++;
+    await click(en.refresh);
+    expect(container.textContent).not.toContain(confirmFind);
+    remote.projects[0]!.paused = true;
+    await click(en.refresh);
+    expect(button(en.manual.find).disabled).toBe(true);
+    remote.projects[0]!.paused = false;
+    await click(en.refresh);
+    await render({ ...device, control: "standby" });
+    expect(button(en.manual.find).disabled).toBe(true);
+    await click(en.back);
+    expect(button(en.manual.new).disabled).toBe(true);
+    expect(scans()).toEqual([]);
+  });
+
+  it("asks before first Decider use or a broad rescan and reports an empty scoped page after a refresh race", async () => {
+    local.discovery = scan("new");
+    local.decider = { enabled: true, revision: 1 };
+    await render(device, true, true);
+    await render();
+    await advance(3000);
+    expect(scans()).toEqual([]);
+    expect(find(".cc-generating").textContent).toContain(en.decider.history);
+    discover = async view => ({ ...view, discovery: scan("ready") });
+    await click(en.scan.start);
+    expect(scans()[0]!.input).toMatchObject({ action: "start" });
+    await tap(".cc-projects > button");
+    await click(en.manual.find);
+    let resolve!: (view: CouncilSnapshot) => void;
+    discover = () => new Promise(done => resolve = done);
+    await click(confirmFind);
+    local.discovery = scan("ready", { targetId: "issue", generation: "g2" });
+    await click(en.refresh);
+    await act(async () => resolve(local));
+    discover = async view => view;
+    await advance(1000);
+    expect(find(".cc-discovery").textContent).toContain(en.scan.none);
+    expect(find(".cc-discovery h2").textContent).toContain(local.projects[0]!.name);
+    expect(scans().filter(({ input }) => "action" in input && input.action === "restart")).toHaveLength(1);
+    await click(en.scan.all);
+    expect(scans().pop()?.input).toMatchObject({ action: "poll" });
+    discover = async view => ({ ...view, discovery: scan("ready", { generation: "g3" }) });
+    await click(`Confirm: ${en.scan.all}`);
+    expect(scans().pop()?.input).toEqual({ op: "discoverProjects", scopeId: local.scopeId, action: "restart", generation: "g2" });
+    expect(find(".cc-discovery").textContent).toContain(en.scan.empty);
+  });
+
+  it("retries a failed targeted job only with a live project, and never widens a skip to a restart", async () => {
+    local.decider = { enabled: true, revision: 2 };
+    local.discovery = scan("error", { targetId: "issue" });
+    local.projects[0]!.paused = true;
+    await render();
+    expect(find(".cc-generating").textContent).toContain(en.scan.changed);
+    local.projects[0]!.paused = false;
+    await click(en.refresh);
+    discover = async view => ({ ...view, discovery: scan("running", { targetId: "issue", generation: "scoped" }) });
+    await click(en.scan.retry);
+    expect(scans()[0]?.input).toMatchObject({ action: "restart", projectId: "issue", projectRevision: 2 });
+    discover = async view => ({ ...view, discovery: scan("skipped") });
+    await click("Skip");
+    expect(scans()[1]?.input).toEqual({ op: "discoverProjects", scopeId: local.scopeId, action: "skip", generation: "scoped" });
+  });
+
+  it("rejects a concurrent restart, mixed destinations and stale generations rather than showing unrelated suggestions", async () => {
+    local.decider = { enabled: false, revision: 0 };
+    local.discovery = scan("skipped");
+    await openProjects();
+    for (const [targetId, projectId, generation] of [["store", "store", "g2"], ["issue", "store", "g2"], ["issue", "issue", "g1"]]) {
+      await tap(".cc-projects > button");
+      await click(en.manual.find);
+      discover = async view => ({ ...view, discovery: scan("ready", { targetId, generation: "g2", groups: [{ ...group("Wrong"), projectId, generation }] }) });
+      await click(confirmFind);
+      expect(find(".cc-generating h1").textContent).toBe(en.scan.error);
+      expect(container.textContent).not.toContain("Notes for Wrong");
+      await click(en.scan.retry);
+      expect(scans().pop()?.input).toEqual({ op: "discoverProjects", scopeId: local.scopeId, action: "poll", generation: "g1", page: 0 });
+      await click(en.scan.continue);
+      await click(en.projects);
+    }
+    expect(mutations()).toEqual([]);
+  });
+
+  it("keeps a removed target’s empty page explicitly scoped", async () => {
+    local.decider = { enabled: false, revision: 0 };
+    local.discovery = scan("ready", { targetId: "gone" });
+    await openProjects();
+    expect(find(".cc-discovery").textContent).toContain(en.scan.none);
   });
 
   it.each(["en", "zh"])("previews the %s demo directions and confirms the exact existing project, revision and generation", async (lang) => {

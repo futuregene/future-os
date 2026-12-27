@@ -1,5 +1,6 @@
 import type { CouncilMemory, CouncilPhase, CouncilProject } from "@future-os/remote-protocol";
 import { useState } from "react";
+import { deciderHistory, useCouncilConfirm } from "./Decider";
 import { Text, View } from "react-native";
 import { Action, Card, Content, Field, Pick, confirmAction, labels, time, useStyles, useWords } from "./ui";
 import { isResult, projectFor, questions, type ScreenProps } from "./routes";
@@ -37,7 +38,51 @@ export function SessionDetail({ c, push, sessionId }: ScreenProps & { sessionId:
   </Content>;
 }
 
-export function Project({ c, projectId, push, back, covered }: ScreenProps & { projectId: string; covered: boolean }) {
+export function NewProject({ c, back, created }: Pick<ScreenProps, "c" | "back"> & { created(id?: string): void }) {
+  const s = useStyles(); const w = useWords();
+  const [name, setName] = useState("");
+  const [goal, setGoal] = useState("");
+  const [description, setDescription] = useState("");
+  const duplicate = c.data.projects.some(p => p.name.trim().toLowerCase() === name.trim().toLowerCase());
+  const disabled = !name.trim() || duplicate || !c.data.decider || c.blocked("saveProject");
+  async function save() {
+    if (disabled) return;
+    const receipt = await c.send({ op: "saveProject", name: name.trim(), goal: goal.trim(), description: description.trim(), brief: "", paused: false });
+    if (receipt) created(receipt.entryId);
+  }
+  return <Content>
+    <Text accessibilityRole="header" style={s.hero}>{w("新建项目", "New project")}</Text>
+    <Text style={s.hint}>{w("创建时不会扫描会话。保存后，在项目里点「查找相关会话」即可查看建议。", "Creating a project won’t scan history. After saving, tap Find related conversations in the project to review suggestions.")}</Text>
+    <Field label={w("项目名称（必填）", "Project name (required)")} value={name} onChangeText={setName} maxLength={120} editable={!c.busy} />
+    {duplicate && <Text style={s.warn}>{w("已有同名项目，请换个名称。", "That project name is already in use.")}</Text>}
+    <Field label={w("一句话目标", "Short goal")} value={goal} onChangeText={setGoal} maxLength={240} editable={!c.busy} />
+    <Field label={w("描述", "Description")} value={description} onChangeText={setDescription} maxLength={1000} multiline editable={!c.busy} />
+    <Action testID="council-create-project" primary disabled={disabled} label={w("创建项目", "Create project")} onPress={() => void save()} />
+    <Action label={w("取消", "Cancel")} disabled={c.busy} onPress={back} />
+  </Content>;
+}
+
+type Find = (project: CouncilProject) => void;
+function FindRelated({ c, project, find }: Pick<ScreenProps, "c"> & { project: CouncilProject; find?: Find }) {
+  const s = useStyles(); const w = useWords();
+  const label = w("查找相关会话", "Find related conversations");
+  const disabled = !find || project.paused || c.locked || !c.data.agentAvailable;
+  const ask = useCouncilConfirm(c, disabled);
+  function confirm() {
+    const message = [project.name,
+      w("只查找未归档、未归属的会话。将替换上次建议。确认加入前不会改动会话归属。", "Search unarchived, unassigned conversations only. This replaces previous suggestions. Nothing moves or joins the project until you confirm."),
+      c.data.decider?.enabled ? deciderHistory(w) : w("在工作电脑上查找。", "The search runs on your work computer.")];
+    ask(label, message.join("\n"), () => find!(project));
+  }
+  return <View style={s.inset}>
+    <Action testID="council-find-related" label={label} onPress={confirm} disabled={disabled} />
+    {c.data.autoOrganize !== undefined && <Text style={s.hint}>{c.data.autoOrganize
+      ? w("自动整理已开启。今后相关的新会话可以自动加入未暂停的项目。", "Automatic filing is on. Related new conversations can join active projects automatically.")
+      : w("想让新会话自动加入？在「军机处设置」中开启「自动整理会话」。", "For future conversations, turn on Organize conversations automatically in Council settings.")}</Text>}
+  </View>;
+}
+
+export function Project({ c, projectId, push, back, covered, find }: ScreenProps & { projectId: string; covered: boolean; find?: Find }) {
   const s = useStyles(); const w = useWords(); const l = labels(w);
   const p = c.data.projects.find(x => x.id === projectId);
   const [edit, setEdit] = useState<CouncilProject>();
@@ -71,6 +116,7 @@ export function Project({ c, projectId, push, back, covered }: ScreenProps & { p
     <Text style={s.hero}>{p.name}</Text>
     <Text style={s.text}>{p.goal || p.description}</Text>
     {p.paused && <Text style={s.warn}>{w("已暂停新委托，之前的工作可能还在进行。", "New work paused. Existing work may continue.")}</Text>}
+    {c.data.decider && <FindRelated c={c} project={p} find={covered ? undefined : find} />}
     {!!view.streams.length && <WorkstreamFilters view={view} select={select} />}
     <View style={s.wrap}>
       <Action primary label={w("新工作", "New work")} onPress={() => push({ page: "compose", target: { projectId } })} />

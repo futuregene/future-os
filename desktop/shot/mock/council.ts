@@ -152,7 +152,11 @@ export function councilShot(input: CouncilRequest, host = "local"): CouncilSnaps
   const state = hosts.get(host) ?? exampleCouncil(host, params.get("lang") === "en");
   if (!hosts.has(host)) {
     state.enabled = params.has("council");
-    if (params.has("suggestions")) {
+    if (params.has("decider")) {
+      state.decider = { enabled: false, revision: 0 };
+      state.autoOrganize = false;
+    }
+    if (params.has("suggestions") || state.decider) {
       const project = state.projects[0]!;
       const session = { id: "map", title: params.get("lang") === "en" ? "Trail map annotations" : "步道地图标注", cwd: "studio", updatedAtMs: state.sessions[0]!.updatedAtMs, status: "idle" as const, submitStamp: "map-v1" };
       state.discovery = {
@@ -175,6 +179,32 @@ export function councilShot(input: CouncilRequest, host = "local"): CouncilSnaps
   hosts.set(host, state);
   if (input.op === "enable")
     state.enabled = input.enabled;
+  if (input.op === "setDecider")
+    state.decider = { enabled: input.enabled, revision: input.revision + 1 };
+  if (input.op === "setAutoOrganize")
+    state.autoOrganize = input.enabled;
+  if (input.op === "saveProject" && !input.id) {
+    const { name, description, goal, brief, paused } = input;
+    state.projects.unshift({ id: `project-${state.projects.length}`, name, goal, description, brief, paused, sessionIds: [], revision: 1, participation: "decisions", workstreamRevision: 0 });
+  }
+  if (input.op === "discoverProjects" && input.action === "restart") {
+    const scan = state.discovery!;
+    const project = state.projects.find(p => p.id === input.projectId) ?? state.projects[0]!;
+    scan.generation = `${scan.generation}-next`;
+    scan.targetId = input.projectId;
+    scan.groups = scan.groups.map(group => ({ ...group, generation: scan.generation, name: project.name, projectId: project.id, projectRevision: project.revision, workstreams: project.workstreams?.map(s => s.name) }));
+  }
+  if (input.op === "createFromSessions" && input.projectId) {
+    const project = state.projects.find(p => p.id === input.projectId)!;
+    const scan = state.discovery!;
+    for (const session of scan.groups[0]!.sessions) {
+      project.sessionIds.push(session.id);
+      state.sessions.push(session);
+    }
+    project.revision++;
+    scan.count = 0;
+    scan.groups = [];
+  }
   if (input.op === "improvement") {
     const item = state.improvements?.find(i => i.id === input.id && i.revision === input.revision);
     if (item) {
@@ -217,11 +247,11 @@ export function councilShot(input: CouncilRequest, host = "local"): CouncilSnaps
   }
   if (input.op === "suggest") {
     const projectId = input.projectId ?? state.projects.find(p => input.text.includes(p.name))?.id;
-    result.suggestion = { projectId, reason: input.projectId ? "explicit" : projectId ? "name" : "none", alternatives: [], model: state.models[0] };
+    result.suggestion = { projectId, reason: input.projectId ? "explicit" : projectId ? "name" : "none", alternatives: [], model: state.models[0], decider: state.decider?.enabled };
   }
   if (input.op === "status" || !state.enabled)
     Object.assign(result, { projects: [], sessions: [], entries: [], receipts: [], duties: [], memories: [], models: [], improvements: [] });
   if ("requestId" in input)
-    result.receipt = { requestId: input.requestId, status: input.op === "answer" ? "accepted" : "saved" };
+    result.receipt = { requestId: input.requestId, status: input.op === "answer" ? "accepted" : "saved", entryId: input.op === "saveProject" ? state.projects[0]!.id : undefined };
   return result;
 }

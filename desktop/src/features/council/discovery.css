@@ -1,3 +1,8 @@
+.cc-create-project, .cc-ideas:has(+ .cc-projects) { margin-bottom: 1rem; }
+.cc .cc-create-project .cc-row label { flex-basis: 16rem; }
+.cc .cc-create-project input { width: 100%; }
+.cc .cc-related { border-block: 1px solid var(--cc-line); padding-block: 1rem; }
+.cc .cc-related > small { flex-basis: 16rem; }
 .cc-counts { font-variant-numeric: tabular-nums; }
 .cc-counts strong { color: var(--cc-action); font-weight: 600; }
 .cc-counts small { margin-top: .25rem; }

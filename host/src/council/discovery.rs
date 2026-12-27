@@ -1,7 +1,10 @@
 //! First visit builds a review list, never memberships. All history and analysis
-//! stay on the selected host. Only a short topic, session ids and version fences
+//! stay local unless the user opts into Future Decider. Only suggested labels and version fences
 //! survive a run. Verify visibility again for every page, even after a restart.
+mod classify;
 mod cluster;
+pub(super) mod matching;
+use super::decisions::{self, JOB};
 pub(super) mod organize;
 mod planner;
 #[cfg(test)]
@@ -28,7 +31,7 @@ const BATCH: usize = 4;
 // A foreground request has already opened and initialized the account ledger.
 // Polling and the worker must not race each other through the DDL migrations
 // on every progress update, or recreate a removed account database.
-async fn database<T: Send + 'static>(
+pub(super) async fn database<T: Send + 'static>(
     who: &Account,
     f: impl FnOnce(&mut Connection) -> Result<T> + Send + 'static,
 ) -> Result<T> {
@@ -76,7 +79,8 @@ pub(super) fn init(db: &Connection) -> Result<()> {
           DELETE FROM council_suggestions;
           UPDATE council_discovery SET generation='', state='new', updated=0, counters='{}';
         END;")
-        .map_err(storage)
+        .map_err(storage)?;
+    matching::init(db)
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -95,6 +99,7 @@ struct Job {
     generation: String,
     state: String,
     counts: Counts,
+    target: Option<String>,
 }
 
 impl Job {
@@ -112,12 +117,16 @@ impl Job {
         Ok(Self {
             generation,
             state,
+            target: matching::target(db)?,
             counts: serde_json::from_str(&counts).map_err(|_| STORAGE)?,
         })
     }
 
     fn summary(&self) -> Value {
         let mut data = json!(self.counts);
+        if let Some(target) = &self.target {
+            data["targetId"] = json!(target);
+        }
         data["generation"] = json!(self.generation);
         data["state"] = json!(self.state);
         data["pages"] = json!(self.counts.count.div_ceil(PAGE));
@@ -132,7 +141,16 @@ pub(super) fn summary(db: &Connection) -> Result<Value> {
     Ok(Job::load(db)?.summary())
 }
 
+#[cfg(test)]
 fn begin(db: &mut Connection, action: &str, expected: &str) -> Result<Option<String>> {
+    begin_for(db, action, expected, None)
+}
+fn begin_for(
+    db: &mut Connection,
+    action: &str,
+    expected: &str,
+    target: Option<(String, i64)>,
+) -> Result<Option<String>> {
     mutate(db, |tx| {
         require_enabled(tx)?;
         let current = Job::load(tx)?;
@@ -160,6 +178,9 @@ fn begin(db: &mut Connection, action: &str, expected: &str) -> Result<Option<Str
             params![id, state, now()],
         )
         .map_err(storage)?;
+        if let Some((project, revision)) = target {
+            matching::set(tx, &id, &project, revision)?;
+        }
         Ok((state == "running").then_some(id))
     })
 }
@@ -219,6 +240,7 @@ fn publish(
     versions: HashMap<String, String>,
 ) -> Result<()> {
     mutate(db, |tx| {
+        matching::name(tx)?;
         let owned = assigned(tx)?;
         let mut insert = tx
             .prepare("INSERT INTO council_suggestions(position,name,members) VALUES(?1,?2,?3)")
@@ -344,7 +366,14 @@ async fn scan_with(who: &Account, generation: &str, model: Option<planner::Plann
     let mut docs = Vec::new();
     let mut window = Vec::new();
     let mut plan = planner::Plan::default();
-    let existing = database(who, |db| organize::targets(db)).await?;
+    let (existing, target, revision) = database(who, |db| {
+        let tx = db.transaction().map_err(storage)?;
+        let target = matching::name(&tx)?;
+        let existing = organize::targets(&tx, target.as_deref())?;
+        Ok((existing, target, super::consent(&tx)?))
+    })
+    .await?;
+    let guided = model.is_some() || revision.is_some();
     let mut versions = HashMap::new();
     for batch in ids.chunks(BATCH) {
         progress(who, generation, &counts).await?;
@@ -360,10 +389,10 @@ async fn scan_with(who: &Account, generation: &str, model: Option<planner::Plann
                 Ok(Ok(Some(row))) if !row.turns.is_empty() => {
                     counts.messages += row.messages;
                     counts.partial += usize::from(row.partial);
-                    if owned.contains(id) {
+                    if owned.contains(id) || (target.is_some() && row.stamp.is_none()) {
                         continue;
                     }
-                    if model.is_some() {
+                    if guided {
                         window.push(planner::Input::from_history(id.clone(), &row, None));
                     } else {
                         docs.push(local_document(id.clone(), &row, false));
@@ -374,17 +403,47 @@ async fn scan_with(who: &Account, generation: &str, model: Option<planner::Plann
                 _ => counts.failed += 1,
             }
         }
-        if let Some(planner) = &model {
-            if counts.processed != counts.total && !counts.processed.is_multiple_of(planner::BATCH)
-            {
-                continue;
+        if guided
+            && (counts.processed == counts.total || counts.processed.is_multiple_of(planner::BATCH))
+        {
+            let mut names = plan.targets(&existing);
+            // A new account has no options to choose from. Seed the very
+            // first comparison with local candidates, never persisted as
+            // real projects without review. Do not expand a targeted search.
+            if revision.is_some() && names.is_empty() && target.is_none() && model.is_none() {
+                let seed = local_plan(window.iter().map(matching::offline).collect());
+                names = seed.targets(&[]);
+                names.retain(|p| p.name != "未命名项目");
             }
-            let names = plan.targets(&existing);
-            let proposals = planner
-                .plan(&window, &names, || progress(who, generation, &counts))
-                .await?;
-            planner::merge(&mut plan.groups, proposals.groups);
-            plan.streams.extend(proposals.streams);
+            let mut selected = planner::Plan::default();
+            if let Some(revision) = revision {
+                progress(who, generation, &counts).await?;
+                selected = JOB
+                    .scope(
+                        decisions::Job::Discovery(generation.to_owned()),
+                        matching::choose(who, revision, &window, &names),
+                    )
+                    .await?;
+                window = matching::novel(&window, &selected);
+            }
+            // A targeted scan never turns an abstention into a positive. A
+            // general scan may still discover genuinely new projects locally.
+            if target.is_none() || revision.is_none() {
+                if let Some(planner) = &model {
+                    let local = planner
+                        .plan(&window, &names, || progress(who, generation, &counts))
+                        .await?;
+                    if revision.is_some() {
+                        matching::add_new(&mut selected, local, &names);
+                    } else {
+                        selected = local;
+                    }
+                } else {
+                    docs.extend(window.iter().map(matching::offline));
+                }
+            }
+            planner::merge(&mut plan.groups, selected.groups);
+            plan.streams.extend(selected.streams);
             window.clear();
         }
     }
@@ -392,12 +451,22 @@ async fn scan_with(who: &Account, generation: &str, model: Option<planner::Plann
     if counts.failed > 0 && counts.failed + counts.excluded == counts.total {
         return Err(STORAGE.into());
     }
-    if model.is_none() {
-        plan = crate::runtime::run_blocking(move || local_plan(docs))
-            .await
-            .map_err(|_| STORAGE)?;
+    if !docs.is_empty() {
+        let focus = target.clone();
+        let local = crate::runtime::run_blocking(move || match focus {
+            Some(name) => matching::local(docs, &name),
+            None => local_plan(docs),
+        })
+        .await
+        .map_err(|_| STORAGE)?;
+        if revision.is_some() {
+            matching::add_new(&mut plan, local, &existing);
+        } else {
+            plan = local;
+        }
     }
     reuse_names(&mut plan.groups, &existing);
+    matching::restrict(&mut plan, target.as_deref());
     let generation = generation.to_owned();
     database(who, move |db| {
         publish(db, &generation, counts, plan, versions)
@@ -456,6 +525,7 @@ async fn verify(group: Suggestion) -> Option<(String, Vec<Value>)> {
 }
 
 pub(super) async fn request(who: Account, req: Value, local: bool) -> Result<Value> {
+    let target = matching::parse(&req)?;
     let action = super::field(&req, "action")?.to_owned();
     let expected = req["generation"].as_str().ok_or(INVALID)?.to_owned();
     let index = match req.get("page") {
@@ -466,7 +536,9 @@ pub(super) async fn request(who: Account, req: Value, local: bool) -> Result<Val
             .ok_or(INVALID)? as usize,
     };
     if action != "poll" {
-        if let Some(generation) = database(&who, move |db| begin(db, &action, &expected)).await? {
+        if let Some(generation) =
+            database(&who, move |db| begin_for(db, &action, &expected, target)).await?
+        {
             crate::runtime::spawn(run(who.clone(), generation));
         }
     }
@@ -543,6 +615,14 @@ pub(super) async fn request(who: Account, req: Value, local: bool) -> Result<Val
                 if let [project] = matches.as_slice() {
                     suggestion["projectId"] = project["id"].clone();
                     suggestion["projectRevision"] = project["revision"].clone();
+                }
+                if job
+                    .target
+                    .as_ref()
+                    .is_some_and(|id| suggestion["projectId"] != *id)
+                {
+                    stale += 1;
+                    continue;
                 }
                 if has_plan {
                     suggestion["generation"] = job.generation.clone().into();

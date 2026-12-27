@@ -1,5 +1,33 @@
 {
+  "decider": {
+    "title": "Decider",
+    "hint": "Off by default. Decider helps file conversations. In Automatic mode, it can choose an eligible model for new work without you asking for a suggestion. Both suggestions and automatic selection can send a draft excerpt and candidate model names to the Future platform and use account credits. Default, fixed and existing conversation models stay unchanged.",
+    "ask": "Enable Decider on {{host}}?",
+    "consent": "For history searches and automatic filing, the Future platform receives cleaned workspace names, conversation titles, request excerpts, project names, goals, descriptions and workstream names. Routing suggestions can also share project names and conversation titles.\n\nIn Automatic mode, Decider can choose an eligible model for new work even if you don’t ask for a suggestion. Both suggestions and automatic selection can send a draft excerpt, the phase and candidate model names to the Future platform. Each call uses account credits. Decider won’t change your default model, a fixed choice or the model in an existing conversation.",
+    "enable": "Enable Decider",
+    "history": "Decider can send cleaned workspace names, titles, request excerpts and project details to the Future platform. This uses account credits.",
+    "routing": "On {{host}}, Decider can send a draft excerpt, phase, project names, conversation titles and candidate model names to the Future platform. This uses account credits.",
+    "suggest": "Council can suggest an eligible model for each phase. You decide whether to use it.",
+    "auto": "Decider can choose among eligible models for a new conversation. If it doesn’t choose, Council uses the first eligible model. With no eligible model, the phase can’t start.",
+    "dispatch": "Decider may send a draft excerpt, phase and candidate model names to the Future platform to select a model automatically. This uses account credits.",
+    "improved": "Refined by Decider"
+  },
+  "manual": {
+    "new": "New project",
+    "create": "Create project",
+    "hint": "Only the name is required. Creating a project won’t scan history. Open the project and choose “Find related conversations” when you’re ready.",
+    "find": "Find related conversations",
+    "replace": "Search unarchived conversations that aren’t in a project? This replaces the previous suggestions. Nothing moves until you confirm what to add.",
+    "future": "For future conversations, turn on “Organize conversations automatically” in Settings → Council.",
+    "automatic": "Automatic filing is on. Council can add future conversations that clearly match this project."
+  },
   "scan": {
+    "ask": "Search history with Decider?",
+    "start": "Search history",
+    "all": "Rescan for all projects",
+    "related": "Related conversations · {{name}}",
+    "review": "Choose the conversations to add to this project. Nothing is added until you confirm.",
+    "none": "No more related conversations to add on this page.",
     "title": "Organizing past conversations",
     "hint": "Council starts with the workspace, title and up to two of your first messages that explain the task. It may read more of your messages if needed, but never uses assistant replies.",
     "sessions": "{{processed}} / {{total}} conversations processed",

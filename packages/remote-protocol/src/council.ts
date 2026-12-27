@@ -180,6 +180,7 @@ export interface CouncilPhasePreference {
   revision: number;
 }
 export interface CouncilSuggestion {
+  decider?: boolean;
   reason: 'explicit' | 'reference' | 'name' | 'ambiguous' | 'none';
   projectId?: string;
   sessionId?: string;
@@ -197,6 +198,7 @@ export interface CouncilImprovement {
   state: 'suggested' | 'active' | 'withdrawn';
 }
 export interface CouncilDiscovery {
+  targetId?: string;
   generation: string;
   state: 'new' | 'running' | 'ready' | 'skipped' | 'error';
   total: number;
@@ -212,6 +214,7 @@ export interface CouncilDiscovery {
   groups: { name: string; sessions: CouncilSession[]; workstreams?: string[]; projectId?: string; projectRevision?: number; generation?: string }[];
 }
 export interface CouncilSnapshot {
+  decider?: { enabled: boolean; revision: number };
   /** Opaque version keys only, never brief titles or choices. Missing means not yet known. */
   briefKeys?: string[];
   /** Host-scoped opt-in for automatic filing. An older host omits this. */
@@ -242,6 +245,7 @@ export interface CouncilSnapshot {
   agentAvailable: boolean;
 }
 export type CouncilMutation =
+  | { op: 'setDecider'; enabled: boolean; revision: number }
   | ({ op: 'workstream'; projectId: string; revision: number } & (
     | { action: 'create'; name: string }
     | { action: 'rename'; id: string; name: string }
@@ -271,7 +275,7 @@ export type CouncilMutation =
   | { op: 'savePolicy'; policy: CouncilPolicy }
   | { op: 'trialControl'; id: string; revision: number; action: 'shadow' | 'start' | 'promote' | 'reject' | 'revoke' };
 export type CouncilRequest = { op: 'status' } | { op: 'snapshot'; scopeId: string; projectId?: string; receiptIds?: string[] }
-  | { op: 'discoverProjects'; scopeId: string; action: 'start' | 'poll' | 'restart' | 'skip'; generation: string; page?: number }
+  | { op: 'discoverProjects'; scopeId: string; projectId?: string; projectRevision?: number; action: 'start' | 'poll' | 'restart' | 'skip'; generation: string; page?: number }
   | { op: 'preview'; scopeId: string; id: string; revision: number; artifactId: string }
   | { op: 'suggest'; scopeId: string; text: string; phase: CouncilPhase; intent: 'explore' | 'delegate'; projectId?: string; references?: CouncilReference[] }
   | (CouncilMutation & { requestId: string; scopeId: string });

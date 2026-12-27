@@ -68,6 +68,7 @@ fn leases_are_opt_in_durable_and_die_on_generation_scope_or_either_switch() {
 #[test]
 fn busy_front_of_catalog_does_not_hide_backlog() {
     let mut job = Claim {
+        revision: None,
         token: String::new(),
         cursor: String::new(),
     };

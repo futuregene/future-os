@@ -15,7 +15,7 @@ import { Generating, useDiscovery } from "./Discovery";
 import { Board } from "./Board";
 import { Focus } from "./Brief";
 import { Compose, EntryDetail } from "./Work";
-import { Memory, Project, SessionDetail } from "./Projects";
+import { Memory, NewProject, Project, SessionDetail } from "./Projects";
 import { Duties, DutyForm } from "./Duties";
 import { Guide, useGuide } from "./Guide";
 import { useSource, type SourceProps } from "./Source";
@@ -213,7 +213,11 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
             behind a conversation or brief, but drop it when popped or changing hosts. */}
         {stack.map((item, index) => (item === route || item.page === "project") &&
           <View key={`${index}:${item.page}`} style={[StyleSheet.absoluteFill, item !== route && { display: "none" }, guide.visible && { opacity: 0 }]}>
-            <Detail covered={item !== route || !!source.active || !!guide.visible} route={item} {...common} />
+            {item.page === "newProject" ? <NewProject {...common} created={id => {
+              Keyboard.dismiss();
+              setStack(old => old[old.length - 1] !== item ? old : id ? [{ page: "project", projectId: id }] : []);
+            }} /> : <Detail covered={item !== route || !!source.active || !!guide.visible} route={item} {...common}
+              find={scan.canFind ? project => { setStack([]); setTab("projects"); scan.find(project); } : undefined} />}
           </View>)}
       </View>}
     </Surface>
@@ -221,14 +225,14 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
     {source.overlay}
   </View>;
 }
-function Detail({ route, covered, ...props }: ScreenProps & { route: Route; covered: boolean }) {
+function Detail({ route, covered, find, ...props }: ScreenProps & { route: Route; covered: boolean; find?: ReturnType<typeof useDiscovery>["find"] }) {
   const s = useStyles(); const w = useWords(); const l = labels(w);
   const { c, push } = props;
   switch (route.page) {
     case "focus": return <Focus {...props} covered={covered} batch={route.batch} />;
     case "compose": return <Compose {...props} target={route.target} />;
     case "entry": return <EntryDetail {...props} entry={route.entry} />;
-    case "project": return <Project key={route.projectId} {...props} projectId={route.projectId} covered={covered} />;
+    case "project": return <Project key={route.projectId} {...props} projectId={route.projectId} covered={covered} find={find} />;
     case "session": return <SessionDetail {...props} sessionId={route.sessionId} />;
     case "memory": return <Memory {...props} projectId={route.projectId} />;
     case "duties": return <Duties {...props} />;
