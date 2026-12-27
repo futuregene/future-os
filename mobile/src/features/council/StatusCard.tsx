@@ -3,7 +3,7 @@ import { Text, View } from "react-native";
 import { Activity, Bot, Check, CircleHelp, Clock, FileCheck, Inbox, MessagesSquare, PackageOpen, ShieldAlert, TriangleAlert } from "lucide-react-native";
 import { councilIsDelivery, type CouncilEntry, type CouncilReceipt, type CouncilSession } from "@future-os/remote-protocol";
 import { useTheme } from "../../theme/ThemeContext";
-import { Card, labels, useStyles, useWords } from "./ui";
+import { Card, labels, useInk, useStyles, useWords } from "./ui";
 
 // Surface, outline, badge and badge ink. Quiet states never dim the card text.
 const colors = {
@@ -42,7 +42,7 @@ export function entryStatus(entry: CouncilEntry): CardStatus {
   if ((entry.status === "delivered" || entry.status === "verified") && !councilIsDelivery(entry)) return "check";
   return entry.status;
 }
-function useStatus(raw: CardStatus) {
+function useStatus(raw: CardStatus, neutral = false) {
   // Older history pages can omit a status. Never imply a successful outcome.
   const status = Object.prototype.hasOwnProperty.call(states, raw) ? raw : "unknown";
   const w = useWords();
@@ -54,7 +54,14 @@ function useStatus(raw: CardStatus) {
     excerpt: w("助手回复摘录 · 还不是成品", "Run excerpt · not delivered"), check: w("待核对", "Check needed"),
   }[status];
   const [tone, Icon] = states[status];
-  const [backgroundColor, borderColor, badge, ink] = colors[useTheme().scheme][tone];
+  // The combined inbox mixes many states. Keep the paper uniform and use
+  // the small marker, not the whole card, to distinguish calls for action.
+  const paper = useInk();
+  const palette = colors[useTheme().scheme];
+  const [backgroundColor, borderColor, badge, ink] = neutral
+    ? [paper.card, paper.line, tone === "choice" ? paper.wash : paper.page,
+        tone === "alert" ? paper.warning : tone === "choice" ? paper.accent : paper.muted] as const
+    : palette[tone];
   const s = useStyles();
   return { text, surface: { backgroundColor, borderColor }, badge: <View testID={`council-status-${status}`} style={[s.row, {
     maxWidth: "100%", gap: 5, paddingVertical: 4, paddingHorizontal: 9, borderRadius: 9, backgroundColor: badge,
@@ -68,10 +75,10 @@ export function StatusBadge({ status }: { status: CardStatus }) {
   return useStatus(status).badge;
 }
 
-export function StatusCard({ status, source, children, label, onPress }: PropsWithChildren<{
-  status: CardStatus; source?: ReactNode; label?: string; onPress(): void;
+export function StatusCard({ status, source, children, label, onPress, neutral }: PropsWithChildren<{
+  status: CardStatus; source?: ReactNode; label?: string; neutral?: boolean; onPress(): void;
 }>) {
-  const s = useStyles(); const state = useStatus(status);
+  const s = useStyles(); const state = useStatus(status, neutral);
   return <Card label={label} value={label && state.text} surface={state.surface} onPress={onPress}>
     <View style={s.wrap}>{state.badge}{source}</View>
     {children}

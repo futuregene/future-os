@@ -25,7 +25,7 @@ In the conversation list, choose **All desktops → Council**. With multiple pai
 
 ## Read Today and answer a brief
 
-**Start with Decision cards.** Read the status and project on each card. Amber means a decision is waiting; a teal Invitation asks you to join in. Gray Verified items need no reply. An ended run alone is not a verified result. Review red permission requests separately in the original conversation.
+**Start with Decision cards.** Read the status and project on each card. Invitations ask you to join in. Verified items need no reply. On the phone’s combined board, all cards share one background. A soft green badge marks decisions, and warm text flags permission requests or issues. An ended run alone is not a verified result. Review permissions separately in the original conversation.
 
 - **Desktop and remote desktop:** Switch from the default grid to **Compact list** to scan more items, or choose **Card grid** to switch back. Open a card for the full text. **Review one by one** takes you through human choices, not queued auto-replies. Open an auto-reply card separately to inspect it.
 - **Phone:** Start in one column. In a single computer’s **All items**, choose **Grid** when screen width and text size allow. The combined briefing reminds you to check the computer’s name. After hiding the tip, tap the question mark there to see it again.

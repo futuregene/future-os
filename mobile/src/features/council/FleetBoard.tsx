@@ -39,13 +39,13 @@ function OriginCard({ feed, title, project, detail, note, warning, status, onPre
 }) {
   const s = useStyles();
   const label = `${feed.name} · ${title}`;
-  const source = <Text style={s.deviceName}>{feed.name}{!!project && <Text style={s.hint}> · {project}</Text>}</Text>;
+  const source = <Text style={s.hint}>{feed.name}{!!project && <Text style={s.hint}> · {project}</Text>}</Text>;
   const body = <>
-    <View style={s.row}><Text style={[s.title, s.fill]} numberOfLines={3}>{title}</Text><Text style={s.accent}>›</Text></View>
+    <View style={s.row}><Text style={[s.title, s.fill]} numberOfLines={3}>{title}</Text><Text style={s.hint}>›</Text></View>
     {!!detail && <Text style={s.hint} numberOfLines={2}>{detail}</Text>}
     {!!note && <Text style={warning ? s.warn : s.hint}>{note}</Text>}
   </>;
-  return status ? <StatusCard label={label} status={status} source={source} onPress={onPress}>{body}</StatusCard>
+  return status ? <StatusCard neutral label={label} status={status} source={source} onPress={onPress}>{body}</StatusCard>
     : <Card label={label} onPress={onPress}>{source}{body}</Card>;
 }
 
@@ -124,22 +124,22 @@ function Board({ feeds, tab, covered, open, review, browse }: Props) {
       results.length && w(`${results.length} 份成果`, `Results: ${results.length}`),
       duties.length && w(`${duties.length} 件照看事项请核对`, `Checks to review: ${duties.length}`)].filter(Boolean).join(" · ");
     return <>
-      <View testID="council-fleet-daily" style={s.inset}>
+      <View testID="council-fleet-daily" style={[s.inset, { backgroundColor: ink.card }]}>
         <View style={s.row}>
           <Text accessibilityRole="header" style={[s.hint, s.fill]}>
             {new Date(now).toLocaleDateString()}
             {!!count && w(` · ${count} 件待答`, ` · ${count} waiting`)}
           </Text>
           {tips.requested === false && <Pressable testID="council-fleet-tips" accessibilityRole="button" accessibilityLabel={w("查看提示", "Show tips")} onPress={tips.replay} style={s.touch}>
-            <CircleHelp color={ink.accent} size={18} />
+            <CircleHelp color={ink.muted} size={18} />
           </Pressable>}
           {!!count && <Action testID="council-fleet-review" primary label={w("开始答复", "Review →")} onPress={() => review(manual)} />}
         </View>
         {!!summary && <Text style={s.hint}>{summary}</Text>}
         {!!tips.requested && <View style={s.row}>
-          <Text style={[s.accent, s.fill]}>{w("先看电脑名。点开奏折比较选项，提交后才会把答复发回原电脑。", "Check the computer name. Open a brief to compare options. Only Submit sends your reply back to that computer.")}</Text>
+          <Text style={[s.hint, s.fill]}>{w("先看电脑名。点开奏折比较选项，提交后才会把答复发回原电脑。", "Check the computer name. Open a brief to compare options. Only Submit sends your reply back to that computer.")}</Text>
           <Pressable testID="council-fleet-tips" accessibilityRole="button" accessibilityLabel={w("关闭提示", "Hide tips")} onPress={tips.close} style={s.touch}>
-            <X color={ink.accent} size={18} />
+            <X color={ink.muted} size={18} />
           </Pressable>
         </View>}
         {!count && !summary && <Text style={s.hint}>{w("已收到的消息里，暂时没有需要你处理的事。点「交代工作」就可以开始。", "No pending items in the loaded records. Tap New work to get started.")}</Text>}
