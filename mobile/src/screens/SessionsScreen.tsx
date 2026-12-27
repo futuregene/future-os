@@ -99,7 +99,7 @@ function deferPresentation(action: () => void): void {
 }
 
 export function SessionsScreen({ onManageDesktops, onOpenApps = () => {}, onOpenCouncil, onCouncilStartup, onInteract, active = true }: {
-  onOpenCouncil?(desktopId: string): void;
+  onOpenCouncil?(desktopId: string, all?: boolean): void;
   onCouncilStartup?: CouncilStartup;
   onInteract?(): void;
   onManageDesktops(): void;
@@ -1225,6 +1225,7 @@ export function SessionsScreen({ onManageDesktops, onOpenApps = () => {}, onOpen
         {active && !settingsOpen && onOpenCouncil && councilTarget ? (
           <DesktopScope desktopId={councilTarget} key={councilTarget}>
             <CouncilHomeEntry desktopId={councilTarget} onOpen={onOpenCouncil} onInteract={onInteract}
+              all={scopedFilter.kind === "all" && remote.desktops.length > 1}
               onStartup={scopedPeerId ? undefined : onCouncilStartup} />
           </DesktopScope>
         ) : null}

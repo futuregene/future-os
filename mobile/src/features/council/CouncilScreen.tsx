@@ -1,11 +1,14 @@
+import type { CouncilSnapshot } from "@future-os/remote-protocol";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PropsWithChildren, type ComponentRef } from "react";
 import { ActivityIndicator, BackHandler, Keyboard, KeyboardAvoidingView, Platform, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Activity, ArrowUp, ChevronDown, ChevronLeft, Ellipsis, Folder, Plus, RefreshCw, ScrollText, X } from "lucide-react-native";
 import { DesktopScope, useRemoteControls } from "../../remote/RemoteContext";
-import { readableDeviceName } from "../../remote/deviceName";
+import { computerLabel } from "../../remote/deviceName";
 import { useKeyboardHeight } from "../../lib/useKeyboardHeight";
 import { SelectionSheet } from "../../components/SelectionSheet";
+import { Fleet } from "./CouncilFleet";
+import { ownerKey, type Step } from "./fleet";
 import { useGate } from "./Gate";
 import { problem, useCouncil, type Controller } from "./useCouncil";
 import { Action, Brand, Card, Content, Disclosure, confirmAction, labels, time, useInk, useStyles, useWords } from "./ui";
@@ -23,15 +26,42 @@ interface Props extends SourceProps {
   desktopId: string;
   startup?: { pairId: string; scopeId: string };
   onBack(): void;
-  onSettings(): void;
+  all?: boolean;
+  initial?: Route;
+  base?: CouncilSnapshot;
+  label?: string;
+  step?: Step;
+  onSettings(desktopId?: string, pairId?: string): void;
   onSwitch(id: string): void;
 }
 export function CouncilScreen(props: Props) {
   const { desktops } = useRemoteControls();
+  if (props.all) return <Unified {...props} />;
   const desktop = desktops.find(item => item.desktopId === props.desktopId);
   // DesktopScope otherwise falls back to the open machine for an unknown ID.
   if (!desktop || (props.startup && desktop.pairId !== props.startup.pairId)) return <Unavailable onBack={props.onBack} />;
   return <DesktopScope key={JSON.stringify([desktop.desktopId, desktop.pairId])} desktopId={desktop.desktopId}><BoundScreen {...props} /></DesktopScope>;
+}
+function Unified(props: Props) {
+  // Startup permission belongs to the exact reader on which it was enabled.
+  // Once the user is in the overview, that computer is no longer special.
+  const [entered, enter] = useState(!props.startup);
+  const { desktops } = useRemoteControls();
+  if (!entered) {
+    if (!desktops.some(d => d.desktopId === props.desktopId && d.pairId === props.startup!.pairId)) return <Unavailable onBack={props.onBack} />;
+    return <DesktopScope desktopId={props.desktopId}><CheckLaunch {...props} enter={enter} /></DesktopScope>;
+  }
+  return <Fleet onBack={props.onBack} settings={device => props.onSettings(device.desktopId, device.pairId)}
+    detail={({ owner, route }, back, feed, step) => <CouncilScreen key={JSON.stringify([ownerKey(owner), step?.index])}
+      desktopId={owner.desktopId} startup={owner} initial={route} step={step} label={feed.name} base={feed.data}
+      onBack={back} onSwitch={props.onSwitch} onSettings={() => props.onSettings(owner.desktopId, owner.pairId)}
+      onOpenSession={props.onOpenSession} renderChat={props.renderChat} />} />;
+}
+function CheckLaunch({ desktopId, startup, onBack, enter }: Props & { enter(value: boolean): void }) {
+  const gate = useGate(desktopId);
+  const valid = gate.verified && gate.allowed && gate.readable && gate.status?.scopeId === startup!.scopeId && gate.pairId === startup!.pairId;
+  useEffect(() => { if (valid) enter(true); }, [valid, enter]);
+  return gate.checking ? <ActivityIndicator /> : <Unavailable onBack={onBack} />;
 }
 function Unavailable({ onBack }: Pick<Props, "onBack">) {
   const w = useWords(); const insets = useSafeAreaInsets();
@@ -60,7 +90,7 @@ function BoundScreen(props: Props) {
   const [error, setError] = useState(false);
   const revoked = remote.phase === "revoked" || remote.phase === "unpaired";
   const wrongAccount = props.startup && status && props.startup.scopeId !== status.scopeId;
-  const active = allowed && !!status && !wrongAccount && !revoked && !standby && (!desktopOnline || supported);
+  const active = allowed && !!status && (!props.initial || (gate.verified && gate.readable && desktopOnline)) && !wrongAccount && !revoked && !standby && (!desktopOnline || supported);
   const { onBack } = props;
   useEffect(() => {
     if (active) return;
@@ -88,9 +118,10 @@ function BoundScreen(props: Props) {
   </Content></Surface>;
 }
 
-function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwitch, onBack, onSettings }: Props & { gate: ReturnType<typeof useGate>; scopeId: string }) {
+function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwitch, onBack, onSettings, initial, step, label, base }: Props & { gate: ReturnType<typeof useGate>; scopeId: string }) {
   const s = useStyles(); const w = useWords(); const ink = useInk();
-  const [stack, setStack] = useState<Route[]>([]);
+  const host = label ?? gate.target;
+  const [stack, setStack] = useState<Route[]>(initial ? [initial] : []);
   const [tab, setTab] = useState<Tab>("today");
   const [examplesHidden, hideExamples] = useState(false);
   const [menu, setMenu] = useState<"devices" | "more" | "intent">();
@@ -104,15 +135,15 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
   const [scanFocus, setScanFocus] = useState<string>();
   const focus = [...stack].reverse().find(item => item.page === "memory" || (paged && item.page === "project"));
   const projectId = focus && "projectId" in focus ? focus.projectId : scanFocus;
-  const state = useCouncil(desktopId, scopeId, gate.desktopOnline && gate.readable && !gate.failed, remote.councilRequest, projectId, gate.refresh);
+  const state = useCouncil(desktopId, scopeId, gate.desktopOnline && gate.readable && !gate.failed, remote.councilRequest, projectId, gate.refresh, base);
   if (!paged && state.data?.moreHistory !== undefined) setPaged(true);
-  const source = useSource({ desktopId, remote, onOpenSession, renderChat, refresh: state.refresh, brief: route?.page === "focus" });
-  const scan = useDiscovery({ desktopId, board: state.data, synced: state.synced, request: remote.councilRequest, refresh: state.refresh, setTab,
+  const source = useSource({ desktopId, remote, fleetPairId: label ? gate.pairId : undefined, onOpenSession, renderChat, refresh: state.refresh, brief: route?.page === "focus" });
+  const scan = useDiscovery({ desktopId, board: initial ? undefined : state.data, synced: state.synced, request: remote.councilRequest, refresh: state.refresh, setTab,
     visible: !route && !source.active && state.online && state.fresh && !state.loading && !state.busy, projects: tab === "projects" });
   // A focused scan must start on the exact board the user confirmed. A
   // navigation-triggered global refresh would invalidate it before dispatch.
   if (scanFocus && !scan.generating) setScanFocus(undefined);
-  const guide = useGuide(!!state.data && !!state.journal && !scan.generating, !!scan.status && tab === "projects");
+  const guide = useGuide(!initial && !!state.data && !!state.journal && !scan.generating, !!scan.status && tab === "projects");
   const { anchors: { start, more, compose, brief, project, watch }, measure } = guide;
   // Only a foreground, uncovered Today/All board counts. Never acknowledge
   // the gate's status keys: the actual snapshot may have changed since then.
@@ -120,7 +151,7 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
   const reader = scan.enabled && !scan.generating && guide.visible === false && !menu && tab === "today"
     && gate.verified && !gate.checking && !state.locked && !state.memoryProject ? gate.reader : undefined;
   const push = (r: Route) => { Keyboard.dismiss(); setStack(old => [...old, r]); };
-  const back = () => { Keyboard.dismiss(); if (route) setStack(old => old.slice(0, -1)); else onBack(); };
+  const back = () => { Keyboard.dismiss(); if (route && (!initial || stack.length > 1)) setStack(old => old.slice(0, -1)); else onBack(); };
   useEffect(() => {
     const show = Keyboard.addListener("keyboardDidShow", () => setKeyboard(true));
     const hide = Keyboard.addListener("keyboardDidHide", () => setKeyboard(false));
@@ -136,12 +167,12 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
   const canOpen = (id: string) => !!id && !source.active && state.online && state.fresh && !state.busy && !state.loading && gate.allowed && gate.readable && !!desktopId
     && data?.scopeId === scopeId && remote.desktops.some(x => x.desktopId === desktopId) && data.sessions.some(x => x.id === id);
   const c: Controller | undefined = data && state.journal ? {
-    ...state, data, journal: state.journal, host: gate.target, canOpen,
+    ...state, data, journal: state.journal, host, canOpen,
     openSession: id => { if (canOpen(id) && state.live()) void source.open(id); },
   } : undefined;
   const common = c && { c, push, back };
   const menuItems = {
-    devices: remote.desktops.map(x => ({ value: x.desktopId, label: readableDeviceName(x.name) ?? x.desktopId })),
+    devices: remote.desktops.map(x => ({ value: x.desktopId, label: computerLabel(remote.desktops, x.desktopId) })),
     more: [
       { value: "refresh", label: w("重新核对", "Refresh") }, { value: "drafts", label: w("本机草稿", "Local drafts") },
       { value: "receipts", label: w("发送记录", "Receipts") }, { value: "duties", label: w("长期照看", "Ongoing duties") },
@@ -176,10 +207,10 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
       <View style={s.head}>
         <Pressable accessibilityRole="button" accessibilityLabel={w("返回", "Back")} style={s.touch} onPress={back}><ChevronLeft size={22} color={ink.ink} /></Pressable>
         <Brand heading={guide.unfold ? "unfold" : "still"} ref={start} onLayout={measure} />
-        <Pressable accessibilityRole="button" accessibilityLabel={`${w("工作电脑", "Work computer")} · ${gate.target}`} onPress={() => setMenu("devices")} style={[s.row, s.fill, s.device]}>
-          <Text numberOfLines={1} ellipsizeMode="middle" style={s.deviceName}>{gate.target}</Text><ChevronDown size={15} color={ink.accent} />
-        </Pressable>
-        {!scan.generating && <Pressable ref={more} onLayout={measure} accessibilityRole="button" accessibilityLabel={w("更多", "More")} style={s.touch} onPress={() => setMenu("more")}><Ellipsis size={21} color={ink.ink} /></Pressable>}
+        {initial ? <Text testID="fleet-destination" numberOfLines={1} style={[s.fill, s.deviceName, { textAlign: "right", paddingHorizontal: 8 }]}>{host}</Text> : <Pressable accessibilityRole="button" accessibilityLabel={`${w("工作电脑", "Work computer")} · ${host}`} onPress={() => setMenu("devices")} style={[s.row, s.fill, s.device]}>
+          <Text numberOfLines={1} ellipsizeMode="middle" style={s.deviceName}>{host}</Text><ChevronDown size={15} color={ink.accent} />
+        </Pressable>}
+        {!initial && !scan.generating && <Pressable ref={more} onLayout={measure} accessibilityRole="button" accessibilityLabel={w("更多", "More")} style={s.touch} onPress={() => setMenu("more")}><Ellipsis size={21} color={ink.ink} /></Pressable>}
       </View>
       {menu && <SelectionSheet visible title={menu === "devices" ? w("工作电脑", "Work computer") : menu === "intent" ? w("想做点什么？", "What would you like to do?") : w("更多", "More")}
         options={menuItems[menu]} selectedValue={menu === "devices" ? desktopId : null} onSelect={select} onClose={() => setMenu(undefined)} closeLabel={w("关闭", "Close")} emptyLabel={w("暂无可用设备", "No devices")} />}
@@ -200,7 +231,7 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
       {state.busy || (state.loading && !c) ? <ActivityIndicator color={ink.accent} /> : null}
       {!!state.notice && <View style={[s.note, s.row]}><Text accessibilityLiveRegion="polite" style={[s.text, s.fill]}>{state.notice}</Text><Pressable style={s.touch} accessibilityRole="button" accessibilityLabel={w("关闭", "Close")} onPress={state.dismiss}><X color={ink.accent} size={18} /></Pressable></View>}
       {scan.generating ? <Generating scan={scan} /> : common && c && <View style={s.fill}>
-        <View style={[s.fill, route && !guide.visible && { display: "none" }]}>
+        {!initial && <View style={[s.fill, route && !guide.visible && { display: "none" }]}>
           <Board {...common} scan={scan} tab={tab} key={tab} reader={reader} covered={boardCovered}
             openProjects={() => setTab("projects")} examplesHidden={examplesHidden} hideExamples={hideExamples} />
           <View style={s.foot} onLayout={measure}>
@@ -214,7 +245,7 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
               <Icon size={17} color={tab === name ? ink.accent : ink.muted} /><Text style={tab === name ? s.actionText : s.hint}>{label}</Text>
             </Pressable>)}</View>}
           </View>
-        </View>
+        </View>}
         {/* Each project visit owns its filter, draft and reading position. Keep it mounted
             behind a conversation or brief, but drop it when popped or changing hosts. */}
         {stack.map((item, index) => (item === route || item.page === "project") &&
@@ -222,7 +253,7 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
             {item.page === "newProject" ? <NewProject {...common} created={id => {
               Keyboard.dismiss();
               setStack(old => old[old.length - 1] !== item ? old : id ? [{ page: "project", projectId: id }] : []);
-            }} /> : <Detail covered={item !== route || !!source.active || !!guide.visible} route={item} {...common}
+            }} /> : <Detail step={step} covered={item !== route || !!source.active || !!guide.visible} route={item} {...common}
               find={scan.canFind ? project => { setScanFocus(projectId); setStack([]); setTab("projects"); scan.find(project); } : undefined} />}
           </View>)}
       </View>}
@@ -231,11 +262,11 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
     {source.overlay}
   </View>;
 }
-function Detail({ route, covered, find, ...props }: ScreenProps & { route: Route; covered: boolean; find?: ReturnType<typeof useDiscovery>["find"] }) {
+function Detail({ route, covered, find, step, ...props }: ScreenProps & { step?: Step; route: Route; covered: boolean; find?: ReturnType<typeof useDiscovery>["find"] }) {
   const s = useStyles(); const w = useWords(); const l = labels(w);
   const { c, push } = props;
   switch (route.page) {
-    case "focus": return <Focus {...props} covered={covered} batch={route.batch} />;
+    case "focus": return <Focus {...props} step={step} covered={covered} batch={route.batch} />;
     case "compose": return <Compose {...props} target={route.target} />;
     case "entry": return <EntryDetail {...props} entry={route.entry} />;
     case "project": return <Project key={route.projectId} {...props} projectId={route.projectId} covered={covered} find={find} />;

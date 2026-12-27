@@ -51,7 +51,7 @@ function AppContent() {
   const styles = useStyles();
   const { colors } = useTheme();
   const remote = useRemote();
-  const [screen, setScreen] = useState<"main" | "desktops" | "pair" | "apps" | { council: string; settings?: boolean; startup?: { pairId: string; scopeId: string } }>("main");
+  const [screen, setScreen] = useState<"main" | "desktops" | "pair" | "apps" | { council: string; all?: boolean; settings?: { desktopId: string; pairId: string }; startup?: { pairId: string; scopeId: string } }>("main");
   // One chance per cold start, tied to the first selection, never a peer
   // from the list filter or a later successful reconnect.
   const launch = useRef<{ desktopId?: string; pairId?: string; ready?: boolean } | null>({});
@@ -77,15 +77,15 @@ function AppContent() {
     const links = Linking.addEventListener("url", cancelLaunch);
     return () => { state.remove(); links.remove(); };
   }, [cancelLaunch]);
-  const startCouncil = useCallback((desktopId: string, pairId: string, scopeId?: string) => {
+  const startCouncil = useCallback((desktopId: string, pairId: string, scopeId?: string, all?: boolean) => {
     const intent = launch.current;
     cancelLaunch();
     if (intent?.ready && intent.desktopId === desktopId && intent.pairId === pairId && scopeId && AppState.currentState === "active")
-      setScreen({ council: desktopId, startup: { pairId, scopeId } });
-  }, [cancelLaunch]);
+      setScreen({ council: desktopId, all: all && remote.desktops.length > 1, startup: { pairId, scopeId } });
+  }, [cancelLaunch, remote.desktops.length]);
   useEffect(() => {
     if (typeof screen !== "object" || !screen.settings) return;
-    const back = BackHandler.addEventListener("hardwareBackPress", () => { setScreen({ ...screen, settings: false }); return true; });
+    const back = BackHandler.addEventListener("hardwareBackPress", () => { setScreen({ ...screen, settings: undefined }); return true; });
     return () => back.remove();
   }, [screen]);
   const showDesktops = () => setScreen("desktops");
@@ -121,18 +121,30 @@ function AppContent() {
     );
   }
   if (typeof screen === "object" && screen.settings) {
-    const device = remote.desktops.find(item => item.desktopId === screen.council);
-    if (device && (!screen.startup || screen.startup.pairId === device.pairId)) return <DesktopScope desktopId={device.desktopId} key={device.pairId}>
-      <SettingsScreen deviceId={device.desktopId} initialPage="council" onClose={() => setScreen({ ...screen, settings: false })} />
+    const { desktopId, pairId } = screen.settings;
+    const device = remote.desktops.find(item => item.desktopId === desktopId && item.pairId === pairId);
+    if (device) return <DesktopScope desktopId={device.desktopId} key={device.pairId}>
+      <SettingsScreen deviceId={device.desktopId} initialPage="council" onClose={() => setScreen({ ...screen, settings: undefined })} />
     </DesktopScope>;
   }
   if (typeof screen === "object") return <CouncilScreen
     desktopId={screen.council}
     startup={screen.startup}
-    onSettings={() => setScreen({ ...screen, settings: true })}
+    all={screen.all}
+    onSettings={(desktopId, pairId) => {
+      if (screen.all && (!desktopId || !pairId)) return;
+      const target = remote.desktops.find(item => item.desktopId === (desktopId ?? screen.council));
+      if (target && (!pairId || pairId === target.pairId) && (screen.all || !screen.startup || screen.startup.pairId === target.pairId))
+        setScreen({ ...screen, settings: { desktopId: target.desktopId, pairId: target.pairId } });
+    }}
     onSwitch={council => setScreen({ council })}
     onBack={() => setScreen("main")}
-    onOpenSession={sessionId => openSessionOnDesktop(screen.council, sessionId)}
+    onOpenSession={(sessionId, owner, current) => {
+      if (!screen.all && !owner) return openSessionOnDesktop(screen.council, sessionId);
+      if (!owner || !current || !remote.desktops.some(d => d.desktopId === owner.desktopId && d.pairId === owner.pairId))
+        return Promise.reject(new Error("stale_desktop"));
+      return openSessionOnDesktop(owner.desktopId, sessionId, { pairId: owner.pairId, current });
+    }}
     renderChat={returnAction => <ChatScreen returnAction={returnAction} />}
   />;
   if (screen === "desktops") return <DesktopsScreen onAdd={() => setScreen("pair")} onBack={() => setScreen("main")} onOpenConversation={openFromDevices} />;
@@ -162,7 +174,7 @@ function AppContent() {
           active={!inChat}
           onManageDesktops={showDesktops}
           onOpenApps={() => setScreen("apps")}
-          onOpenCouncil={council => setScreen({ council })}
+          onOpenCouncil={(council, all) => setScreen({ council, all })}
           onCouncilStartup={normalLaunch ? startCouncil : undefined}
           onInteract={cancelLaunch}
         />

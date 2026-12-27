@@ -8,7 +8,7 @@ import { ChevronRight } from "lucide-react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { CouncilHomeEntry } from "../../features/council/HomeEntry";
 import { CouncilIcon } from "../../features/council/CouncilIcon";
-import { acknowledgeBriefs, readerKey, readStartup } from "../../features/council/reader";
+import { acknowledgeBriefs, readerKey, readStartup, readStartupMode, saveStartup } from "../../features/council/reader";
 
 const reader = readerKey("mac", "pair", "shot");
 const entry = (onOpen = jest.fn(), onInteract = jest.fn(), onStartup?: jest.Mock) =>
@@ -101,6 +101,21 @@ test("startup shortcut is opt-in, reversible, isolated to the verified reader an
   expect(open).not.toHaveBeenCalled();
   expect(launch.mock.calls).toEqual([["mac", "pair", undefined]]);
   expect(api.mock.calls).toEqual([["mac", { op: "status" }]]);
+});
+
+test("a single desktop still opens only that host after a unified opt-in; re-enabling here saves single", async () => {
+  await saveStartup(reader, true, true);
+  const launch = jest.fn(); const open = jest.fn();
+  await mount(entry(open, jest.fn(), launch));
+  expect(launch.mock.calls).toEqual([["mac", "pair", "shot"]]);
+  await openSettings();
+  expect(toggle()).toMatchObject({ value: true, accessibilityLabel: "Open Council on startup" });
+  await change(false); await change(true);
+  expect(await readStartupMode(reader)).toBe("single");
+  expect(await AsyncStorage.getItem(`${reader}:startup`)).toBe("1");
+  await press("Close");
+  await press(get("open-council")!.props.accessibilityLabel);
+  expect(open.mock.calls).toEqual([["mac"]]);
 });
 
 test("lost verification dismisses the startup dialog; a new scope needs its own explicit tap", async () => {

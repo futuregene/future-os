@@ -8,7 +8,7 @@ import { LanguageSettings } from "../../i18n/LanguageSettings";
 import { getTaskFinishedReminders, initializeTaskFinishedReminders, setTaskFinishedReminders, subscribeTaskFinishedReminders } from "../../notifications/preferences";
 import { AppearanceSettings } from "../../theme/AppearanceSettings";
 import { PeerIconChip } from "../../remote/PeerIconChip";
-import { readableDeviceName } from "../../remote/deviceName";
+import { computerLabel, readableDeviceName } from "../../remote/deviceName";
 import { useRemoteControls } from "../../remote/RemoteContext";
 import type { DesktopSettings, RemoteBuiltinProvider, RemoteCustomProvider } from "../../remote/types";
 import { VERSION } from "../../version.generated";
@@ -136,7 +136,7 @@ export function SettingsScreen({ deviceId, initialPage, onClose, onCheckUpdate, 
   const writing = useRef(false);
   useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
   const device = deviceId ? remote.desktops.find(item => item.desktopId === deviceId) : undefined;
-  const deviceName = device ? readableDeviceName(device.name) ?? device.desktopId : t("desktops.title");
+  const deviceName = device ? computerLabel(remote.desktops, device.desktopId) : t("desktops.title");
   // Which of the two surfaces this stack is: this phone's own settings, or one
   // paired desktop's.
   const deviceMode = deviceId !== undefined;
@@ -444,7 +444,7 @@ export function SettingsScreen({ deviceId, initialPage, onClose, onCheckUpdate, 
             <SettingsSection title={t("desktopSettings.thisPhone")}>
               <SettingsLink label={t("appearance.title")} onPress={() => push({ name: "appearance" })} />
               <SettingsLink label={t("language.title")} onPress={() => push({ name: "language" })} />
-              {phoneCouncil && <SettingsLink label={t("desktopSettings.council")} detail={readableDeviceName(phoneTarget.name) ?? phoneTarget.desktopId}
+              {phoneCouncil && <SettingsLink label={t("desktopSettings.council")} detail={computerLabel(remote.desktops, phoneTarget.desktopId)}
                 onPress={() => openPage("council")} />}
               {/* Deliberately never disabled: following the official account needs no
                   desktop connection, unlike every other row that used to be here. */}

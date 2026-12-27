@@ -35,6 +35,66 @@ export function councilScene(zh: boolean): CouncilSnapshot {
   };
 }
 
+/** Two independent editions. Deliberately reuse even the brief and receipt IDs:
+ * the phone must never de-duplicate them or answer on the other computer. */
+export function councilFleetHost(zh: boolean, desktopId: string, edition: "spring" | "summer") {
+  let scene = councilScene(zh);
+  scene.scopeId = `shot-${desktopId}`;
+  const project = scene.projects[0]!;
+  const cover = scene.sessions[0]!;
+  const press = scene.sessions[1]!;
+  const proof = scene.entries[0]!;
+  const duty = scene.duties[0]!;
+  const updated = Date.now() - (edition === "summer" ? 4 : 2) * 60_000;
+  press.updatedAtMs = updated;
+  proof.updatedAtMs = updated - 60_000;
+  cover.updatedAtMs = updated - 8 * 60_000;
+  duty.expiresAtMs = updated + 30 * 86_400_000;
+  if (edition === "summer") {
+    project.participation = "decisions";
+    project.goal = zh ? "完成夏刊摄影特辑的选片和配色" : "Select photos and colors for the summer issue";
+    project.brief = zh ? "保留原片，先做低分辨率预览。" : "Keep the originals and preview at low resolution.";
+    project.workstreams![1]!.name = zh ? "调色" : "Color";
+    cover.title = zh ? "夏刊选片" : "Summer photo selection";
+    cover.question = {
+      id: "cover-1", mode: "single", phase: "plan", title: zh ? "夏刊头图用哪张照片？" : "Which photo should lead the summer issue?",
+      context: zh ? "两张都已获授权，横版裁切后仍能看清步道。" : "Both photos are licensed and keep the trail visible in a wide crop.",
+      options: [
+        { id: "lake", label: zh ? "湖边栈道" : "Lakeside path", note: zh ? "右侧可以留给标题。" : "Room for a headline on the right." },
+        { id: "forest", label: zh ? "林中小径" : "Forest walk", note: zh ? "光影更鲜明。" : "Stronger light and shadow." },
+      ],
+    };
+    press.title = zh ? "校准照片色彩" : "Calibrate photo colors";
+    proof.title = zh ? "夏刊跨页预览" : "Summer spread preview";
+    proof.text = zh ? "已按跨页尺寸裁切六张样图。" : "Cropped six sample photos to fit the spread.";
+    proof.evidence = zh ? "六张预览均已导出，原片未改动。" : "Six previews exported. Originals unchanged.";
+    duty.title = zh ? "图片授权检查" : "Photo licensing check";
+    duty.check = zh ? "核对新增照片的署名与使用范围" : "Check credits and usage rights for each new photo";
+    duty.health = "healthy";
+    duty.coverage = "fresh";
+    duty.lastCheckMs = proof.updatedAtMs;
+  }
+  cover.runId = "cover-run";
+  cover.briefKey = "cover-brief";
+  scene.briefKeys = [cover.briefKey];
+  scene.receipts = [{ requestId: "proof-request", status: "accepted", sessionId: press.id, entryId: proof.id, runId: proof.runId }];
+  const request = async (target: string, input: CouncilRequest): Promise<CouncilSnapshot> => {
+    if (target !== desktopId) throw new Error("COUNCIL_SCOPE");
+    if (input.op === "status") return { ...scene, projects: [], sessions: [], entries: [], duties: [], receipts: [] };
+    if (input.scopeId !== scene.scopeId) throw new Error("COUNCIL_SCOPE");
+    if (input.op === "snapshot") return scene;
+    if (input.op !== "answer") throw new Error("COUNCIL_READ_ONLY");
+    const session = scene.sessions.find(item => item.id === input.sessionId);
+    if (!session?.question || session.question.id !== input.questionId) throw new Error("COUNCIL_STALE");
+    const receipt = { requestId: input.requestId, status: "accepted" as const, sessionId: session.id, runId: "layout-run" };
+    scene = { ...scene, briefKeys: [], receipts: [receipt, ...scene.receipts], sessions: scene.sessions.map(item => item !== session ? item : {
+      ...item, status: "running", question: undefined, briefKey: undefined, runId: receipt.runId,
+    }) };
+    return { ...scene, receipt };
+  };
+  return { request, edition, history: scene, get sessions() { return scene.sessions; } };
+}
+
 // &next=1 runs after the review/execute demo so the portrait links to the
 // actual work shown in that scene. Do not add capabilities to legacy hosts.
 function nextExample(scene: CouncilSnapshot) {
