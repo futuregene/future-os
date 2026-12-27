@@ -23,10 +23,13 @@ const history = "Recent auto-replies · 1 ›";
 
 test("new assignments carry the chosen role but never grant tools in lead, and legacy hosts cannot drop a restriction", async () => {
   await demo(); await compose("Check the proof");
+  expect(field("What counts as done? (optional)")).toBeUndefined();
   expect(messages()).not.toContain("My role"); await press("More options");
   await pick("My role · Follow settings", "unknown", "lead");
   expect(messages()).toContain("No tools or automatic review");
   await input("What counts as done? (optional)", "All pages checked");
+  await press("More options"); expect(messages()).toContain("All pages checked"); expect(messages()).toContain("No tools or automatic review");
+  expect(mutations()).toEqual([]);
   setResponse({ ...response, workControl: undefined }); await more("refresh");
   expect(action("Send").props.disabled).toBe(true); expect(messages()).toContain("honor the role");
   setResponse({ ...response, workControl: true }); await more("refresh"); await press("Send");

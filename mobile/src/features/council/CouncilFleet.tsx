@@ -5,7 +5,7 @@ import { PackageOpen, ChevronDown, ChevronLeft, Ellipsis, Folder, Plus, ScrollTe
 import { DesktopScope, useRemoteControls } from "../../remote/RemoteContext";
 import { computerLabel } from "../../remote/deviceName";
 import { SelectionSheet } from "../../components/SelectionSheet";
-import { Action, Brand, Content, useFleetOutline, useInk, useStyles, useWords } from "./ui";
+import { Action, Brand, Content, useCompactHeader, useFleetOutline, useInk, useStyles, useWords } from "./ui";
 import { ownerKey, type Origin, type Feed, type Progress, type Step, type Ticket, type Visit } from "./fleet";
 import { FleetFeed, deviceKey, type Device, type Reading } from "./FleetFeed";
 import { ReviewSummary } from "./ReviewSummary";
@@ -89,6 +89,10 @@ export function Fleet({ onBack, settings, detail }: {
     computer: w("打开单台电脑", "Open one computer"), more: w("更多", "More"), settings: w("设置哪台电脑？", "Which computer’s settings?") };
   const status = { ready: w("已连接", "Connected"), offline: w("离线", "Offline"), blocked: w("暂时无法查看", "No control"), failed: w("没能获取最新消息", "Couldn’t refresh"),
     loading: w("正在连接", "Connecting"), disabled: w("未登录或未启用", "Signed out or off"), unsupported: w("需要更新", "Update needed") };
+  const compact = useCompactHeader();
+  const synced = `${feeds.length}/${machines.length}`;
+  const connection = focused ? status[focused.reading.state] : w(`已连接 ${synced} 台电脑`, `${synced} computers synced`);
+  const indicator = compact && !focused ? w(`${synced} 已连接`, `${synced} synced`) : connection;
   const options = menu === "more" ? [
     { value: "refresh", label: w("刷新", "Refresh") }, { value: "computer", label: titles.computer },
     { value: "settings", label: w("每台电脑的设置", "Computer settings") },
@@ -119,25 +123,29 @@ export function Fleet({ onBack, settings, detail }: {
       {!covered && <View style={[s.head, outline]}>
         <Pressable accessibilityLabel={w("返回", "Back")} accessibilityRole="button" style={s.touch} onPress={leave}><ChevronLeft color={ink.ink} size={22} /></Pressable>
         <Brand heading="unfold" />
-        <Pressable accessibilityLabel={titles.filter} testID="fleet-filter" accessibilityRole="button" style={[s.row, s.fill, s.device]} onPress={() => setMenu("filter")}>
-          <Text style={s.deviceName} numberOfLines={1}>{focused?.device.name ?? w("全部电脑", "All")}</Text><ChevronDown size={15} color={ink.accent} />
+        <Pressable accessibilityLabel={titles.filter} accessibilityValue={{ text: `${focused?.device.name ?? all} · ${connection}` }} testID="fleet-filter" accessibilityRole="button" style={[s.row, s.fill, s.device]} onPress={() => setMenu("filter")}>
+          <View style={{ flexShrink: 1 }}>
+            <Text style={s.deviceName} numberOfLines={1} ellipsizeMode="middle">{focused?.device.name ?? w("全部电脑", "All")}</Text>
+            <Text style={s.hint} numberOfLines={1}>{indicator}</Text>
+          </View>
+          <ChevronDown size={15} color={ink.accent} />
+        </Pressable>
+        <Pressable testID="fleet-new-work" accessibilityRole="button" accessibilityLabel={w("交代工作", "New work")} accessibilityState={{ disabled: !visible.length }}
+          style={[s.touch, !visible.length && s.disabled]} disabled={!visible.length}
+          onPress={() => { if (focused && visible[0]) open(visible[0], { page: "compose", target: {} }); else setMenu("work"); }}>
+          <Plus size={21} color={ink.accent} />
         </Pressable>
         <Pressable accessibilityLabel={titles.more} accessibilityRole="button" style={s.touch} onPress={() => setMenu("more")}><Ellipsis color={ink.ink} size={21} /></Pressable>
       </View>}
       {menu && <SelectionSheet key={menu} visible title={titles[menu]} options={options} selectedValue={menu === "filter" ? filter : null}
         onClose={() => setMenu(undefined)} onSelect={select} closeLabel={w("关闭", "Close")} emptyLabel={w("没有可用电脑", "No computers available")} />}
-      <View style={[s.row, { paddingHorizontal: 15 }]}>
-        <Text numberOfLines={1} style={[s.fill, s.hint]}>{focused ? status[focused.reading.state] : w(`已连接 ${feeds.length}/${machines.length} 台电脑`, `${feeds.length}/${machines.length} computers synced`)}</Text>
-        <Action compact testID="fleet-new-work" label={w("交代工作", "New work")} disabled={!visible.length} icon={<Plus size={16} color={ink.accent} />}
-          onPress={() => { if (focused && visible[0]) open(visible[0], { page: "compose", target: {} }); else setMenu("work"); }} />
-      </View>
       {recipient && <View style={[s.note, s.row, outline]}>
         <Text style={[s.accent, s.fill]} accessibilityLiveRegion="polite">{notice.kind === "idea"
           ? w(`想法已保存在「${recipient.name}」，没有开始工作。`, `Idea saved on ${recipient.name}. No work started.`)
           : w(`「${recipient.name}」已收到。交付后可在「成果」查看。`, `${recipient.name} received your request. Deliveries will appear in Results.`)}</Text>
         <Action compact label={w("知道了", "Dismiss")} onPress={() => notify(undefined)} />
       </View>}
-      {unavailable && <Pressable accessibilityLabel={w("查看连接状态", "Check connections")} style={[s.note, outline]} accessibilityRole="button" onPress={() => setMenu("filter")}>
+      {unavailable && <Pressable accessibilityLabel={w("查看连接状态", "Check connections")} style={[s.control, s.note, outline]} accessibilityRole="button" onPress={() => setMenu("filter")}>
         <Text style={s.hint} numberOfLines={2}>{(focused ? [focused] : machines).filter(m => m.reading.state !== "ready").map(m => `${m.device.name} · ${status[m.reading.state]}`).join("　")}</Text>
       </Pressable>}
       {visible.length ? <>

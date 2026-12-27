@@ -27,7 +27,8 @@ test("Results retains read work, puts excerpts below deliveries, and never treat
     { ...entry, id: "hidden", folded: true }, { ...entry, id: "missing", evidence: "" }, { ...entry, id: "new", title: "Revised proof", updatedAtMs: entry.updatedAtMs + 1 });
   await mount(screen()); expect(deliveries()).toEqual(["new", "proof"]);
   await tab(2); expect(deliveries()).toEqual(["new", "proof", "quote"]);
-  for (const text of ["Studio · Trail journal · Print proof", "Read", entry.evidence!, "Reply excerpts · unverified", "Only a note"]) expect(messages()).toContain(text);
+  for (const text of ["Studio", "Trail journal", "Read", entry.evidence!, "Reply excerpts · unverified", "Only a note"]) expect(messages()).toContain(text);
+  expect(messages()).not.toContain("Studio · Trail journal · Print proof");
   expect(messages()).not.toContain("Which cover"); await openCard("Revised proof");
   expect(action("Record outcome")).toBeUndefined(); expect(field("Feedback · r3")).toBeDefined();
   await press("Back"); expect(deliveries()).toEqual(["new", "proof", "quote"]); expect(mutations()).toEqual([]);
@@ -77,5 +78,14 @@ test("a quiet day shows the delivery once without another panel or a sign-off re
   expect(deliveries()).toEqual(["proof"]);
   expect(count()).toBe("1");
   expect(messages()).not.toContain("Daily briefing");
+  expect(mutations()).toEqual([]);
+});
+
+test("reading results and activity gives the composer space back without losing the draft", async () => {
+  await mount(screen()); await input("Local draft", "For tomorrow");
+  await tab(2); expect(field("Local draft")).toBeUndefined();
+  await tab(0); expect(field("Local draft").props.value).toBe("For tomorrow");
+  await press("Activity"); expect(field("Local draft")).toBeUndefined();
+  await press("Back"); expect(field("Local draft").props.value).toBe("For tomorrow");
   expect(mutations()).toEqual([]);
 });

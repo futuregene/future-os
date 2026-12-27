@@ -47,9 +47,9 @@ export function ProjectCard({ desk, project }: ProjectProps) {
       <small className="cc-project-counts">
         {[
           t(paused ? "state.paused" : `participation.${participation}`),
-          profile && t("portrait.work", { n: profile.workCount }),
-          t("outputCount", { n: results }),
-          t("dutyCount", { n: active }),
+          profile?.workCount && t("portrait.work", { n: profile.workCount }),
+          results && t("outputCount", { n: results }),
+          active && t("dutyCount", { n: active }),
         ].filter(Boolean).join(" · ")}
       </small>
     </button>

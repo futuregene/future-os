@@ -74,7 +74,12 @@ it("requires a unique trimmed name, submits only saveProject, opens the receiptâ
   await input("Project name (required)", "  "); expect(action("Create project").props.disabled).toBe(true);
   await press("Create project"); expect(mutations()).toEqual([]);
   await input("Project name (required)", " TRAIL Journal "); expect(messages()).toContain("name is already in use");
-  await input("Project name (required)", " Iris "); await input("Short goal", " Paint "); await input("Description", " Flowers ");
+  await input("Project name (required)", " Iris ");
+  const optional = "Goal and description (optional)";
+  expect(field("Short goal")).toBeUndefined(); await press(optional);
+  await input("Short goal", " Paint "); await input("Description", " Flowers ");
+  await press(optional); expect(messages()).toContain("Flowers"); expect(mutations()).toEqual([]);
+  await press(optional); expect(field("Short goal").props.value).toBe(" Paint "); await press(optional);
   const submit = action("Create project").props.onPress;
   api.mockImplementationOnce(async (_, req) => ({ ...response, projects: [...response.projects, { ...response.projects[0]!, id: "new", name: "Iris", sessionIds: [] }],
     receipt: { requestId: "requestId" in req ? req.requestId : "", status: "saved", entryId: "new" } }));

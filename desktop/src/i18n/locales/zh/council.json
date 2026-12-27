@@ -76,6 +76,8 @@
     }
   },
   "reflection": {
+    "comparisons": "按项目查看建议对比",
+    "reviewDetails": "审阅模型与依据",
     "recent": "最近的决定",
     "category": {
       "layout": "版式",
@@ -273,7 +275,6 @@
     "scope": "试算不改变选择",
     "basis": "查看来源与算式"
   },
-  "product": "FutureOS",
   "briefs": "奏折",
   "today": "今日奏折",
   "all": "全部奏折",
@@ -321,7 +322,7 @@
   "noThread": "未找到对应的本机会话。请刷新后重试。",
   "enable": "启用军机处",
   "intro": "集中查看各项目的成果和需要你决定的事。助手会按你的目标，在已有权限内工作。军机处根据工作区、标题和你发的消息归类，不参考助手回复。首次建议由你确认。新账号首次扫描后，归属明确的会话可按本地规则自动整理。",
-  "settingsAdvanced": "高级设置",
+  "settingsAdvanced": "高级设置：自动整理、模型与学习",
   "settingsUnsaved": "有未保存的更改",
   "coordinatorAuto": "已开启自动选派，按阶段分工。没有合适的模型时，不会改用总管。",
   "modelStats": {
@@ -480,6 +481,7 @@
   "feedback": "指出问题或提个建议",
   "feedbackHint": "只提交文字和版本 {{build}}，不附加日志或截图，不自动派工。",
   "sendFeedback": "提交反馈",
+  "organizeEntry": "整理记录与查看详情",
   "mark": {
     "pinnedOn": "置顶",
     "pinnedOff": "取消置顶",
@@ -494,6 +496,7 @@
   "chooseProject": "请先选择项目",
   "projectHint": "交代一件新工作即可开始，无需手动建项。",
   "unassigned": "尚未归入项目的会话",
+  "assignment": "调整会话归属",
   "assign": "更改归属",
   "detach": "解除归属",
   "history": "工作与会话",
@@ -670,6 +673,8 @@
   "references": "添加参考记录",
   "removeRef": "移除：{{title}}",
   "refHint": "只发送标题和编号。原记录有变动时请重新选择。",
+  "sharing": "将跨项目分享引用的标题与编号。",
+  "checkSharing": "请展开「项目与选项」，检查跨项目引用。",
   "cross": "允许把这些标题和编号分享给「{{project}}」",
   "suggest": "查看分工建议",
   "suggestion": {

@@ -104,7 +104,7 @@ export function Memory({ desk, projectId }: { desk: Desk; projectId: string }) {
       <small>{t(board.peer ? "remoteMemory" : "memoryHint")}</small>
       {items.map(item => (
         <article className="cc-panel cc-pad cc-stack" key={`${item.id}:${item.revision}`}>
-          <small>{[t(`memoryKind.${item.kind}`), t(`state.${item.state}`), t(item.access), item.required && t("required"), t("revision", { n: item.revision })].filter(Boolean).join(" · ")}</small>
+          <small>{[t(`memoryKind.${item.kind}`), t(`state.${item.state}`), t(item.access), item.required && t("required")].filter(Boolean).join(" · ")}</small>
           <p>{item.text}</p>
           <small>
             {t("source")}
@@ -115,6 +115,7 @@ export function Memory({ desk, projectId }: { desk: Desk; projectId: string }) {
           </small>
           <details>
             <summary>{t("scopeEdit")}</summary>
+            <small>{t("revision", { n: item.revision })}</small>
             <MemoryForm desk={desk} projectId={projectId} item={item} />
           </details>
           <Confirm

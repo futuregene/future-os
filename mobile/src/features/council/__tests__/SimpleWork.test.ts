@@ -4,6 +4,7 @@ import { TextInput } from "react-native";
 
 test("one sentence starts ordinary work without choosing technical settings", async () => {
   await compose("Make a packing list");
+  await pick("How to help · Do the work", "unsupported");
   expect(messages()).toContain("What do you need?");
   expect(messages()).toContain("More options");
   expect(messages()).not.toContain("Workspace on host");

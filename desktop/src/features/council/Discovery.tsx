@@ -14,7 +14,7 @@ function Counts({ discovery }: { discovery: Discovery }) {
         <span className="cc-end">{t("scan.messages", { n: messages })}</span>
       </div>
       {discovery.generating && <progress max={total || 1} value={total ? processed : undefined} aria-label={t("scan.title")} />}
-      <small>{t("scan.details", { excluded, partial, failed })}</small>
+      {!!(excluded || partial || failed) && <small>{t("scan.details", { excluded, partial, failed })}</small>}
     </div>
   );
 }

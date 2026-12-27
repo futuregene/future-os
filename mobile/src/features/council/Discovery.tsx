@@ -130,8 +130,8 @@ export function Generating({ scan }: { scan: Scan }) {
   const prompt = scan.decider && state === "new" && !error;
   const cannotRetry = !!status.targetId && (!scan.target || scan.target.paused);
   return <Content testID="council-generating">
-    <View style={[s.group, { paddingTop: 36 }]}>
-      <Text accessibilityRole="header" style={s.hero}>{prompt ? w("整理历史会话？", "Organize conversation history?") : w("正在整理历史会话", "Organizing conversation history")}</Text>
+    <View style={s.group}>
+      <Text accessibilityRole="header" style={s.title}>{prompt ? w("整理历史会话？", "Organize conversation history?") : w("正在整理历史会话", "Organizing conversation history")}</Text>
       {scan.target && <Text style={s.title}>{scan.target.name}</Text>}
       <Text style={s.text}>{w("工作电脑先看工作区、会话标题和你最早说明需求的两条消息，不足两条也可以。需要时再看你后续的消息，不读助手回复。", "Your work computer starts with the workspace, title and up to two of your earliest messages that describe the task. It can read more of your messages if needed, never assistant replies.")}</Text>
       <Card>

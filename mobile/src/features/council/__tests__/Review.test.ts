@@ -59,7 +59,10 @@ test("a dismissed execution confirmation cannot survive a local change back to s
   const confirm = dialogs(); await demo(); await mount(settings()); await press(openAuto); await press("Edit review settings");
   await press(execute); await press(save); await press("Suggest only"); await confirm();
   expect(mutations()).toEqual([]); expect(messages()).not.toContain("excerpts of the original task");
-  await press(execute); await press(save); await press("Edit review settings"); await confirm();
+  await press(execute); await input(limit, "7"); await press(save); await press("Edit review settings"); await confirm();
+  expect(mutations()).toEqual([]);
+  await press(openAuto); await press(openAuto); await press("Edit review settings");
+  expect(field(limit).props.value).toBe("7"); expect(action(execute).props.selected).toBe(true);
   expect(mutations()).toEqual([]);
 });
 

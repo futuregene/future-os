@@ -282,7 +282,6 @@ function Surface({ council, parked = false, covered, workspacePaths = [], onExit
               <CouncilIcon size={32} className={first ? undefined : "cc-opening"} />
               {t("brand")}
             </button>
-            <small className="cc-fos">{t("product")}</small>
             {desk && !generating && (
               <nav>
                 {tabs.map(([name, Icon]) => (

@@ -61,7 +61,8 @@ function Board({ feeds, tab, covered, unavailable, openActivity, open, review, b
   const s = useStyles(); const w = useWords(); const l = labels(w);
   const [limits, setLimits] = useState<Record<string, number>>({});
   const tips = useTips(fleetTipsKey); const ink = useInk(); const outline = useFleetOutline();
-  const partial = unavailable || feeds.some(({ data }) => data.partial || data.moreHistory || data.historyPage || !data.agentAvailable);
+  const partialFeed = feeds.some(({ data }) => data.partial || data.moreHistory || data.historyPage || !data.agentAvailable);
+  const partial = unavailable || partialFeed;
   const today = tab === "today";
   const tickets = useMemo(() => today ? collect<Question>(feeds, questions).sort((a, b) =>
     councilBriefOrder(a.item.reminder?.dueMs, a.item.invitation, b.item.reminder?.dueMs, b.item.invitation)) : [], [feeds, today]);
@@ -92,7 +93,7 @@ function Board({ feeds, tab, covered, unavailable, openActivity, open, review, b
     if (!rows.length) return null;
     const limit = limits[id] ?? size;
     return <Fragment key={id}>
-      <Text accessibilityRole="header" style={s.title}>{title} · {rows.length}</Text>
+      {id !== "decisions" && <Text accessibilityRole="header" style={s.title}>{title} · {rows.length}</Text>}
       {rows.slice(0, limit).map(render)}
       {limit < rows.length && <Action label={`${w("查看更多", "Show more")} · ${title}`} onPress={() => setLimits({ ...limits, [id]: limit + 12 })} />}
     </Fragment>;
@@ -132,11 +133,10 @@ function Board({ feeds, tab, covered, unavailable, openActivity, open, review, b
   function inbox() {
     const count = decisions.length;
     return <>
-      <View testID="council-fleet-daily" style={[s.inset, outline, { borderWidth: 1 }]}>
+      <View testID="council-fleet-daily" style={[outline, { gap: 2 }]}>
         <View style={s.row}>
-          <Text accessibilityRole="header" style={[s.hint, s.fill]}>
-            {new Date(now).toLocaleDateString()}
-            {!!count && w(` · ${count} 件待答`, ` · ${count} waiting`)}
+          <Text accessibilityRole="header" style={[s.title, s.fill]}>
+            {count ? w(`${count} 件待决定`, `Decisions · ${count} waiting`) : w("今日奏折", "Today")}
           </Text>
           {tips.requested === false && <Pressable testID="council-fleet-tips" accessibilityRole="button" accessibilityLabel={w("查看提示", "Show tips")} onPress={tips.replay} style={s.touch}>
             <CircleHelp color={ink.muted} size={18} />
@@ -144,7 +144,7 @@ function Board({ feeds, tab, covered, unavailable, openActivity, open, review, b
           {!!manual.length && <Action testID="council-fleet-review" primary={!!count} label={w("开始答复", "Review →")} onPress={() => review(manual)} />}
         </View>
         {!!tips.requested && <View style={s.row}>
-          <Text style={[s.hint, s.fill]}>{w("在「成果」看各台电脑的交付。邀请可选，提交后才会把答复发回原电脑。设置和权限按电脑分开。", "Find deliveries in Results. Invitations are optional. Only Submit sends your reply to the original computer. Settings and permissions stay separate.")}</Text>
+          <Text style={[s.hint, s.fill]}>{w("先看电脑名。提交才会回复原电脑，邀请可跳过。", "Check the computer. Only Submit sends a reply. Invitations are optional.")}</Text>
           <Pressable testID="council-fleet-tips" accessibilityRole="button" accessibilityLabel={w("关闭提示", "Hide tips")} onPress={tips.close} style={s.touch}>
             <X color={ink.muted} size={18} />
           </Pressable>
@@ -177,7 +177,7 @@ function Board({ feeds, tab, covered, unavailable, openActivity, open, review, b
         const count = p.portrait?.delivered ?? councilOutcomes(feed.data.entries).deliveries.filter(e => e.projectId === p.id).length;
         const checks = feed.data.duties.filter(d => d.projectId === p.id && d.state !== "ended").length;
         return <OriginCard key={projectKey(feed, p.id)} feed={feed} title={p.name} project={p.paused ? w("已暂停", "Paused") : l[p.participation]}
-          detail={p.goal || p.description || p.brief} note={`${w("会话", "Conversations")} ${p.sessionIds.length} · ${w("成果", "Results")} ${count} · ${w("照看", "Duties")} ${checks}`}
+          detail={p.goal || p.description || p.brief} note={[p.sessionIds.length && `${w("会话", "Conversations")} ${p.sessionIds.length}`, count && `${w("成果", "Results")} ${count}`, checks && `${w("照看", "Duties")} ${checks}`].filter(Boolean).join(" · ")}
           onPress={() => open(feed, { page: "project", projectId: p.id })} />;
       }, 10)}
       {section("loose", w("未归属的会话", "Unassigned conversations"), loose, sessionRow)}
@@ -194,8 +194,6 @@ function Board({ feeds, tab, covered, unavailable, openActivity, open, review, b
     const sent = collect(feeds, d => d.reviewPolicy && d.briefReviews ? d.briefReviews.filter(r => r.status === "sent") : []).sort(newest);
     return <>
       <Text accessibilityRole="header" style={s.title}>{w("运行中", "Activity")}</Text>
-      <View style={s.wrap}>{feeds.map(feed => <Action key={feed.reader} label={`${w("发送记录", "Receipts")} · ${feed.name}`}
-        onPress={() => open(feed, { page: "receipts" })} />)}</View>
       {!partial && !approvals.length && !work.length && !live.length && <Text style={s.hint}>{w("已载入的记录里暂无进行中的工作", "No active work in the loaded records")}</Text>}
       {section("permissions", w("需要授权", "Permissions"), approvals, sessionRow)}
       {section("work", w("工作进展", "Work in progress"), work, row => row.feed.data.workControl && row.item.control ?
@@ -204,6 +202,8 @@ function Board({ feeds, tab, covered, unavailable, openActivity, open, review, b
       {section("sent", w("最近自动答复", "Recent auto-replies"), sent, ({ feed, item }) => <OriginCard key={key(feed, item.id)} feed={feed} project={projectName(feed, item.projectId)}
         title={[item.title, item.label].filter(Boolean).join(" → ")} detail={item.reason} note={time(item.updatedAtMs)} onPress={() => open(feed, { page: "replies", reviewId: item.id })} />)}
       {section("live", w("活跃会话", "Active conversations"), live, sessionRow)}
+      <View style={s.wrap}>{feeds.map(feed => <Action key={feed.reader} label={`${w("发送记录", "Receipts")} · ${feed.name}`}
+        onPress={() => open(feed, { page: "receipts" })} />)}</View>
       {section("receipts", w("发送记录", "Receipts"), receipts, ({ feed, item: r }) => {
         const title = feed.data.entries.find(e => e.id === r.entryId)?.title ?? feed.data.sessions.find(x => x.id === r.sessionId)?.title;
         return <OriginCard key={key(feed, r.requestId)} feed={feed} title={title ?? w("发送记录", "Receipt")} note={w("发送记录", "Receipt")} status={r.status} onPress={() => open(feed, { page: "receipts" })} />;
@@ -212,7 +212,7 @@ function Board({ feeds, tab, covered, unavailable, openActivity, open, review, b
   }
 
   return <Content testID="council-fleet-board" covered={covered} onViewport={today ? reading.onViewport : undefined}>
-    {partial && <Text style={s.hint}>{w("这里只显示部分记录。想看更早的内容，请打开对应电脑。", "Loaded records only. Open a computer for more history.")}</Text>}
+    {partialFeed && <Text style={s.hint}>{w("仅显示已载入的记录", "Loaded records only")}</Text>}
     {today ? inbox() : tab === "activity" ? activity() : tab === "projects" ? projects() : <>
       {!results.length && <Text style={s.hint}>{w("已载入的记录里还没有交付的成果。", "No deliveries in the loaded records.")}</Text>}
       {section("results", w("成果", "Results"), results, outcome, 12)}

@@ -14,13 +14,10 @@ function Context({ brief }: { brief: ReturnType<typeof councilBrief> }) {
   const s = useStyles(); const w = useWords();
   const { request, accept, goal, background, brief: scope } = brief;
   return <>
-    {!!background && <View style={s.inset}>
-      <Text style={s.accent}>{w("事情的来龙去脉", "What led here")}</Text>
-      <Text selectable style={s.text}>{background}</Text>
-    </View>}
     {!!request && <View><Text style={s.accent}>{w("原来的委托", "Your request")}</Text><Text selectable style={s.text}>{request}</Text></View>}
     {!!accept && <View><Text style={s.accent}>{w("怎样才算做好", "What the result needs to meet")}</Text><Text selectable style={s.text}>{accept}</Text></View>}
-    {!!(goal || scope) && <Disclosure label={w("项目目标与约定", "Project goals and limits")}>
+    {!!(background || goal || scope) && <Disclosure label={w("背景与项目约定", "Background and project details")}>
+      {!!background && <Text selectable style={s.text}>{background}</Text>}
       {!!goal && <Text selectable style={s.text}>{goal}</Text>}
       {!!scope && <Text selectable style={s.text}>{scope}</Text>}
     </Disclosure>}
@@ -107,7 +104,8 @@ export function Focus({ c, batch, back, covered, step }: ScreenProps & { batch: 
   // A successful handoff normally removes the question from the live list.
   // Keep its matching receipt visible, never the old draft or send controls.
   if (review && review.execute && review.status === "sent") return <Content key={key} testID="council-brief" covered={covered}>
-    <Text accessibilityRole="header" style={s.hero}>{q.title}</Text>
+    <Text style={s.accent}>{[c.host, project?.name].filter(Boolean).join(" · ")}</Text>
+    <Text accessibilityRole="header" style={s.title}>{q.title}</Text>
     {result}
     {source}
     <Action label={w("继续查看 →", "Continue →")} onPress={() => { setSent(n => n + 1); next("sent"); }} />
@@ -131,7 +129,7 @@ export function Focus({ c, batch, back, covered, step }: ScreenProps & { batch: 
         <Text style={s.accent}>{[current.invitation ? w("一起选", "Invitation") : w("待决定", "Decision"), project?.name, brief.phase && labels(w)[brief.phase]].filter(Boolean).join(" · ")}</Text>
         {size > 1 && <Text style={s.hint}>{position + 1} / {size}</Text>}
       </View>
-      <Text accessibilityRole="header" style={s.hero}>{q.title}</Text>
+      <Text accessibilityRole="header" style={s.title}>{q.title}</Text>
       {sleeping && <Text style={s.hint}>{w("稍后至", "Snoozed until")} {time(wake)}</Text>}
       {dueMs !== undefined && <Text style={s.warn}>{w("截止", "Due")} {time(dueMs)}{tooLate && w(" · 一小时后会错过期限", " · An hour would miss the deadline")}</Text>}
       {stale && <Text accessibilityRole="alert" style={s.warn}>{w("暂时无法确认原题。它可能已被回复或移到别处。原稿已保留，不会带到新题。", "We can’t confirm this question. It may have been answered or moved. Your draft stays here, not on a new question.")}</Text>}
@@ -139,9 +137,9 @@ export function Focus({ c, batch, back, covered, step }: ScreenProps & { batch: 
       {!!q.context && q.context.trim() !== q.title.trim() && <Text selectable style={s.text}>{q.context}</Text>}
       {!stale && result}
       {!stale && <Context brief={brief} />}
-      {source}
-      {!stale && q.brief && <Estimate question={q} />}
       <Choices question={q} disabled={stale || waiting || c.busy} selected={selected} choose={ids => c.edit(key, { selected: ids })} />
+      {!stale && q.brief && <Estimate question={q} />}
+      {source}
       <Field multiline label={w("补充说明（可不填）", "Add a note (optional)")} value={text} editable={!c.busy && !stale} onChangeText={value => c.edit(key, { text: value })} />
       <View style={s.wrap}>
         <Action label={sleeping ? w("取消稍后", "Unsnooze") : w("一小时后提醒", "Snooze for 1 hour")} disabled={noSnooze} onPress={() => void remind()} />

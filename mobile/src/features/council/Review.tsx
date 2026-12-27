@@ -96,7 +96,7 @@ export function RecentReplies({ c, push, reviewId }: ScreenProps & { reviewId?: 
   const w = useWords(); const s = useStyles();
   const rows = c.data.reviewPolicy && c.data.briefReviews?.filter(item => item.status === "sent" && (!reviewId || item.id === reviewId)).sort((a, b) => b.updatedAtMs - a.updatedAtMs);
   return <Content testID="council-reply-history">
-    <Text style={s.hero}>{w("最近自动答复", "Recent auto-replies")}</Text>
+    <Text accessibilityRole="header" style={s.title}>{w("最近自动答复", "Recent auto-replies")}</Text>
     <Text style={s.hint}>{c.host} · {w("每条只能评价一次。选「不合适」会把当前适用范围内的自动答复改为只建议。", "Rate each reply once. Poor fit changes auto-replies to suggestions in the current review scope.")}</Text>
     {!rows?.length && <Text style={s.warn}>{w("此记录暂不可用。", "Record unavailable.")}</Text>}
     {rows?.map(item => {
@@ -128,7 +128,17 @@ export function ReviewSettings({ c, policy, confirm }: SettingsProps) {
     if (c.blocked("setReviewPolicy")) return;
     void c.send({ op: "setReviewPolicy", revision, mode: "off", projectId: "", model: "", dailyLimit, learn: false, ...(allProjects && { global: true }) });
   }
-  const form = <ReviewForm key={revision} c={c} policy={policy} confirm={confirm} allProjects={allProjects} turnOff={turnOff} />;
+  // Keep edits above the legacy disclosures, but not the consent ticket:
+  // closing an editor invalidates its dialog, and a new revision resets the draft.
+  const models = [...new Set(c.data.models.filter(reviewModel))];
+  const initial = (): ReviewDraft => ({
+    revision, mode: mode === "off" ? "draft" : mode, global: allProjects, projectId,
+    model: model || models.find(id => id === recommended) || "", limit: String(dailyLimit),
+    learn: mode !== "off" && learn, semantic: mode !== "off" && policy.semantic === true,
+  });
+  const [draft, setDraft] = useState(initial);
+  if (draft.revision !== revision) setDraft(initial());
+  const form = <ReviewForm draft={draft} edit={setDraft} models={models} key={revision} c={c} policy={policy} confirm={confirm} allProjects={allProjects} turnOff={turnOff} />;
   const history = !!reviews?.length && <Disclosure label={w("最近的审阅", "Recent reviews")}>
     <Text style={s.hint}>{allProjects ? w("每条只能评价一次。标为「不合适」会让所有项目的自动批复改为只建议。", "Rate each review once. A poor fit switches automatic replies to suggestions only across all projects.")
       : w("每条只能评价一次。标为「不合适」会停止该项目的代答，改为只建议。", "Rate each review once. A poor fit switches auto-reply to suggestions only for that project.")}</Text>
@@ -139,7 +149,10 @@ export function ReviewSettings({ c, policy, confirm }: SettingsProps) {
     {history}
   </View>;
   return <View testID="council-review-settings" style={s.panel}>
-    <Disclosure label={`${w("AI 审阅奏折", "AI brief review")} · ${modes(w)[mode]}`}>
+    <Disclosure label={`${w("AI 审阅奏折", "AI brief review")} · ${modes(w)[mode]}`} summary={mode !== "off" && <>
+      <Text style={s.hint}>{projectName(c, projectId)} · {w(`今日付费审阅 ${today}/${dailyLimit} 次`, `${today}/${dailyLimit} paid reviews today`)}</Text>
+      {mode === "execute" && <Text style={s.warn}>{toolUse(w)}</Text>}
+    </>}>
       {mode !== "off" && <View style={s.inset}>
         <Text style={s.accent}>{projectName(c, projectId)} · {model}</Text>
         <Text style={s.hint}>{w(`今日 ${today}/${dailyLimit} 次`, `${today}/${dailyLimit} today`)} · {learning(w, learn)}{learn && w(` · ${examples} 条`, ` · ${examples} examples`)}</Text>
@@ -156,18 +169,16 @@ export function ReviewSettings({ c, policy, confirm }: SettingsProps) {
 
 type ReviewMode = Exclude<CouncilReviewPolicy["mode"], "off">;
 const recommended = "future/gpt-6.3-astra";
-function ReviewForm({ c, policy, confirm, allProjects, turnOff }: SettingsProps & { allProjects: boolean; turnOff(): void }) {
+type ReviewDraft = {
+  revision: number; mode: ReviewMode; global: boolean; projectId: string; model: string; limit: string; learn: boolean; semantic: boolean;
+};
+function ReviewForm({ c, policy, confirm, allProjects, turnOff, draft: current, edit, models }: SettingsProps & {
+  allProjects: boolean; turnOff(): void; draft: ReviewDraft; edit(value: ReviewDraft): void; models: string[];
+}) {
   const w = useWords(); const s = useStyles();
   const projects = c.data.projects.filter(p => !p.paused);
-  const models = [...new Set(c.data.models.filter(reviewModel))];
-  const [mode, setMode] = useState<ReviewMode>(policy.mode === "off" ? "draft" : policy.mode);
+  const { mode, global, projectId, model, limit, learn, semantic } = current;
   const execute = mode === "execute";
-  const [global, setGlobal] = useState(allProjects);
-  const [projectId, setProject] = useState(policy.projectId);
-  const [model, setModel] = useState(policy.model || models.find(id => id === recommended) || "");
-  const [limit, setLimit] = useState(String(policy.dailyLimit));
-  const [learn, setLearn] = useState(policy.mode !== "off" && policy.learn);
-  const [semantic, setSemantic] = useState(policy.mode !== "off" && policy.semantic === true);
   const advice = w("也为非标准问题提供建议", "Suggest answers to non-standard questions");
   const adviceScope = w("仅提供建议，并与你的选择对照。使用同一审阅额度，不扩大自动答复或工具权限。", "Advice and comparison with your choices only. Uses the same review budget. No additional automatic replies or tool permissions.");
   const project = projects.find(p => p.id === projectId);
@@ -215,19 +226,18 @@ function ReviewForm({ c, policy, confirm, allProjects, turnOff }: SettingsProps 
     });
   }
   const projectPicker = <>
-    <Pick title={w("审阅项目", "Review project")} value={projectId} options={projects.map(p => ({ label: p.name, value: p.id }))} onSelect={setProject} />
+    <Pick title={w("审阅项目", "Review project")} value={projectId} options={projects.map(p => ({ label: p.name, value: p.id }))} onSelect={projectId => edit({ ...current, projectId })} />
     {!project && <Text style={s.warn}>{w("请选择未暂停的项目。", "Choose an active project.")}</Text>}
   </>;
-  const modelPicker = <>
-    <Pick title={w("审阅模型", "Review model")} value={model} options={models.map(value => ({ label: policy.supportsGlobal && value === recommended ? `${value} · ${w("推荐", "Recommended")}` : value, value }))} onSelect={setModel} />
-    {!models.includes(model) && <Text style={s.warn}>{w("请选择可用的 Future 平台模型。", "Choose an available Future platform model.")}</Text>}
-  </>;
+  const modelPicker =
+    <Pick title={w("审阅模型", "Review model")} value={model} options={models.map(value => ({ label: policy.supportsGlobal && value === recommended ? `${value} · ${w("推荐", "Recommended")}` : value, value }))} onSelect={model => edit({ ...current, model })} />;
+  const modelWarning = !models.includes(model) && <Text style={s.warn}>{w("请选择可用的 Future 平台模型。", "Choose an available Future platform model.")}</Text>;
   const options = <>
-    <Field label={w("每日付费审阅上限（1–30）", "Daily paid review limit (1–30)")} keyboardType="number-pad" value={limit} onChangeText={setLimit} />
+    <Field label={w("每日付费审阅上限（1–30）", "Daily paid review limit (1–30)")} keyboardType="number-pad" value={limit} onChangeText={limit => edit({ ...current, limit })} />
     <Text style={validLimit ? s.hint : s.warn}>{validLimit ? cost : w("请输入 1 到 30 的整数。", "Enter a whole number from 1 to 30.")}</Text>
-    <Action label={learning(w, learn)} selected={learn} onPress={() => setLearn(!learn)} />
+    <Action label={learning(w, learn)} selected={learn} onPress={() => edit({ ...current, learn: !learn })} />
     <Text style={s.hint}>{preferences}</Text>
-    {policy.semantic !== undefined && <SettingsSwitch label={advice} description={adviceScope} value={semantic} onChange={setSemantic} />}
+    {policy.semantic !== undefined && <SettingsSwitch label={advice} description={adviceScope} value={semantic} onChange={semantic => edit({ ...current, semantic })} />}
     {!!policy.insights?.length && <Disclosure label={w("我常做的决定", "Recurring decisions")}>
       <Text style={s.hint}>{w("只统计你亲自答复的记录。重复指同项目、同阶段再次遇到这类问题。", "Manual replies only. Repeats count later decisions of the same kind in the same project and stage.")}</Text>
       {policy.insights.map(row => <View key={slot(row.projectId, row.category)}>
@@ -243,6 +253,7 @@ function ReviewForm({ c, policy, confirm, allProjects, turnOff }: SettingsProps 
     const target = global ? all : project?.name || w("请选择项目", "Choose a project");
     const savedTarget = allProjects ? all : projectName(c, policy.projectId);
     const active = policy.mode !== "off";
+    const budget = validLimit ? w(`每天最多 ${limit} 次付费审阅`, `Up to ${limit} paid reviews a day`) : w("请核对审阅上限", "Check the review limit");
     return <View testID="council-review-form" style={s.group}>
       <SettingsSwitch label={modes(w).execute} value={execute} disabled={execute ? blocked : invalid}
         description={`${execute ? savedTarget : target} · ${w("仅限符合条件的新委托。原会话可用已有工具权限继续工作。审阅消耗积分。",
@@ -252,24 +263,25 @@ function ReviewForm({ c, policy, confirm, allProjects, turnOff }: SettingsProps 
           if (enabled) requestConsent("execute");
           else turnOff();
         }} />
-      {modelPicker}
+      {modelWarning}
       {active && <>
-        <Text style={s.accent}>{modes(w)[policy.mode]} · {savedTarget} · {w(`今日 ${today}/${dailyLimit} 次`, `${today}/${dailyLimit} today`)}{model !== policy.model && ` · ${policy.model}`}</Text>
+        <Text style={s.accent}>{modes(w)[policy.mode]} · {savedTarget} · {w(`今日 ${today}/${dailyLimit} 次`, `${today}/${dailyLimit} today`)} · {policy.model}</Text>
         {policy.learn && <Text style={s.hint}>{clearCounts(w)}</Text>}
         {!execute && <Action danger label={w("关闭 AI 审阅", "Turn off AI review")} disabled={blocked} onPress={turnOff} />}
         {changed && <>
-          <Text style={s.hint}>{w("待保存", "Unsaved")} · {target} · {learning(w, learn)}</Text>
+          <Text style={s.hint}>{w("待保存", "Unsaved")} · {target} · {model} · {budget} · {learning(w, learn)}</Text>
           <Action primary label={save} disabled={disabled} onPress={() => requestConsent(mode)} />
         </>}
       </>}
-      <Disclosure label={w("审阅详情与对照", "Review details and comparison")}>
+      <Disclosure label={w("审阅详情与对照", "Review details and comparison")} summary={!active && models.includes(model) && <Text style={s.hint}>{model} · {budget}</Text>}>
+        {modelPicker}
         {shadow && <View style={s.inset}>
           <Text style={s.accent}>{shadow.compared
             ? w(`手动答复 ${shadow.compared} 次，与建议一致 ${shadow.agreed} 次`, `${shadow.agreed} of ${shadow.compared} manual replies matched the suggestion`)
             : w("暂无可对照的手动答复", "No manual replies to compare yet")}</Text>
           <Text style={s.hint}>{w("只对照建议和你的实际选择。一致不代表正确，也不会自动开启执行。", "Compares suggestions with your choices. Agreement doesn’t prove correctness or enable execution.")}</Text>
         </View>}
-        <SettingsSwitch label={w("审阅所有项目", "Review all projects")} value={global} onChange={setGlobal} />
+        <SettingsSwitch label={w("审阅所有项目", "Review all projects")} value={global} onChange={global => edit({ ...current, global })} />
         {!global && projectPicker}
         <Text style={s.hint}>{scope}</Text>
         {execute && <Text style={s.warn}>{toolUse(w)}</Text>}
@@ -283,11 +295,12 @@ function ReviewForm({ c, policy, confirm, allProjects, turnOff }: SettingsProps 
   }
   return <View testID="council-review-form" style={s.group}>
     <Text style={s.hint}>{scope}</Text>
-    <View style={s.wrap}>{(["draft", "auto", "execute"] as const).map(value => <Action key={value} label={modes(w)[value]} selected={mode === value} onPress={() => setMode(value)} />)}</View>
+    <View style={s.wrap}>{(["draft", "auto", "execute"] as const).map(value => <Action key={value} label={modes(w)[value]} selected={mode === value} onPress={() => edit({ ...current, mode: value })} />)}</View>
     {execute && <Text style={s.warn}>{toolUse(w)}</Text>}
     <Text style={s.hint}>{effect(mode)}</Text>
     {projectPicker}
     {modelPicker}
+    {modelWarning}
     <Text style={s.hint}>{sharing(mode)}</Text>
     {options}
     <Action primary label={save} disabled={disabled} onPress={() => requestConsent(mode)} />

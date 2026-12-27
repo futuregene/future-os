@@ -1,4 +1,4 @@
-import { action, dialogs, field, flush, input, messages, mockRemote, mount, press, props, tab, tree } from "./harness";
+import { action, dialogs, field, flush, input, messages, mockDimensions, mockRemote, mount, press, props, tab, tree } from "./harness";
 import { createContext, createElement, useContext } from "react";
 import { act } from "react-test-renderer";
 import { AppState, BackHandler, Pressable } from "react-native";
@@ -138,6 +138,22 @@ test("a revoked pairing cannot inherit a pending batch slot or redirect to the a
   expect(messages()).toContain("Nothing was redirected");
   await act(async () => stale()); await jump("Skip this item");
   expect(tree.root.findByProps({ testID: "fleet-destination" }).props.children).toBe("Studio B");
+  expect(writes()).toEqual([]);
+});
+
+test("narrow screens give the filter the title space without losing its spoken connection status", async () => {
+  mockDimensions.width = 320;
+  await enter();
+  const filter = () => byId("fleet-filter")!.props.accessibilityValue.text;
+  expect(filter()).toBe("All computers · 5/5 computers synced");
+  expect(messages()).toContain("5/5 synced");
+  await press("Filter computers"); await pick(deviceKey(devices[1]!));
+  expect(filter()).toBe("Studio B · Connected");
+  await press("Filter computers"); await pick("");
+  mockDimensions.width = 390; mockDimensions.fontScale = 1.5; await rerender();
+  expect(messages()).toContain("5/5 synced");
+  mockDimensions.fontScale = 1; await rerender();
+  expect(messages()).toContain("5/5 computers synced");
   expect(writes()).toEqual([]);
 });
 

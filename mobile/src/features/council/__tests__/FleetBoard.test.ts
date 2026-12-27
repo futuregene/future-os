@@ -83,7 +83,7 @@ test("identical project names and ids remain separate; counts and navigation com
   await mount(board([a, b], "projects"));
   expect(titles()).toEqual(["Desk · Trail journal", "Laptop · Trail journal", "Laptop · Unfiled"]);
   expect(messages()).toContain("Loaded records only"); expect(messages()).toContain("Description");
-  expect(messages()).toContain("Results 1 · Duties 1"); expect(messages()).toContain("Results 9 · Duties 0");
+  expect(messages()).toContain("Results 1 · Duties 1"); expect(messages()).toContain("Results 9"); expect(messages()).not.toContain("Duties 0");
   await press("Laptop · Trail journal"); expect(open).toHaveBeenLastCalledWith(b, { page: "project", projectId: "atlas" });
   await press("Desk · Trail journal"); expect(open).toHaveBeenLastCalledWith(a, { page: "project", projectId: "atlas" });
   await press("Laptop · Unfiled"); expect(open).toHaveBeenLastCalledWith(b, { page: "session", sessionId: "unfiled" });

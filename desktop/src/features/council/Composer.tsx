@@ -105,6 +105,10 @@ function Input({ desk, target, invalid, draftKey, expanded, expand, initialInten
   const stale = refs.some(ref => !board.snapshot.entries.some(item => sameReference(ref, item)));
   const crossing = refs.some(ref => !project || ref.projectId !== project.id);
   const references = refs.length ? refs.map(({ id, title }) => ({ id, title })) : undefined;
+  const referenceTitles = refs.map((ref) => {
+    const source = ref.projectId !== project?.id && projects.find(p => p.id === ref.projectId)?.name;
+    return [source, ref.title].filter(Boolean).join(" · ");
+  });
   const work = intent === "delegate" || intent === "explore";
   const mayChooseModel = decider?.enabled && policy.mode === "auto" && work && !session && !model
     && policy.profiles.filter(p => !p.localOnly && p.phases.includes(phase) && models.includes(p.model)).length > 1;
@@ -242,7 +246,8 @@ function Input({ desk, target, invalid, draftKey, expanded, expand, initialInten
       </div>
       <div className="cc-footnote">
         {mayChooseModel && <small>{t("decider.dispatch")}</small>}
-        {[board.host, ...(invalid ? [t("conflict")] : destination), work && blocked && t("blocked"), work && stale && t("conflict"), work && refs.length > 0 && refs.map(ref => ref.title).join(" / "), intent === "duty" && !project && t("chooseProject"), board.problem && t("draftOnly")].filter(Boolean).join(" · ")}
+        {work && crossing && !expanded && <small className="cc-warn">{t(crossProject ? "sharing" : "checkSharing")}</small>}
+        {[board.host, ...(invalid ? [t("conflict")] : destination), work && blocked && t("blocked"), work && stale && t("conflict"), work && referenceTitles.join(" / "), intent === "duty" && !project && t("chooseProject"), board.problem && t("draftOnly")].filter(Boolean).join(" · ")}
       </div>
     </>
   );

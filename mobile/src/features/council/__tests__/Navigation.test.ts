@@ -138,9 +138,9 @@ test("only the same run contributes background and acceptance; returning from ch
   await press("Skip this time");
   expect(field("Add a note (optional)").props.value).toBe("");
   expect(messages()).toContain("Compare the actual offers");
-  expect(messages()).toContain(q.background!);
+  expect(messages()).not.toContain(q.background!);
   expect(messages()).toContain("Stay under 3000");
-  await press("Project goals and limits");
+  await press("Background and project details"); expect(messages()).toContain(q.background!);
   await press("600"); await press("Source and calculations");
   await press("Dusk. Warmer and more saturated.");
   await input("Add a note (optional)", "keep the margins");
@@ -379,7 +379,7 @@ test("the board keeps approvals separate, filters by project and background, and
   expect(messages()).toContain(q.question!.title); expect(messages()).not.toContain("Read proof");
   await input("Search goals, decisions, results or projects", ""); await press("Read");
   expect(messages()).toContain("Read proof"); expect(messages()).not.toContain("Earlier proof");
-  await pick("Folded 1", "old"); expect(action("Unfold")).toBeDefined(); await press("Back");
+  await pick("Folded 1", "old"); await press("Manage record"); expect(action("Unfold")).toBeDefined(); await press("Back");
   await press("Today"); await press("1 invitation ›"); expect(messages()).toContain(q.question!.title);
   await press("Today"); await press("2 results ›"); expect(messages()).not.toContain(q.question!.title);
   expect(mutations()).toEqual([]);

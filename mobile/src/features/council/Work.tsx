@@ -90,8 +90,8 @@ export function Compose({ c, back, push, target: initial, onDelivered }: ScreenP
     idea: w("例如：下期封面试试手绘地图。", "For example: Try a hand-drawn map on the next cover."),
     duty: w("例如：留意这个项目有没有工作出错。", "For example: Watch for tasks that fail in this project."),
   };
-  const details = [session?.title, session?.cwd ?? cwd, session ? session.model : draft.model, draft.phase && l[phase], !c.data.workControl && draft.accept,
-    ...refs.map(r => r.title)].filter(Boolean).join(" · ");
+  const details = [session?.title, session?.cwd ?? cwd, session ? session.model : draft.model, !c.data.workControl && draft.phase && l[phase], draft.accept,
+    ...refs.map(r => `${c.data.projects.find(p => p.id === r.projectId)?.name ?? r.projectId ?? w("未归属", "Unassigned")} · ${r.title}`)].filter(Boolean).join(" · ");
   const submitLabel = {
     delegate: w("交代工作", "Send"), explore: w("开始讨论", "Discuss"),
     idea: w("保存想法", "Save idea"), duty: w("下一步", "Continue"),
@@ -106,7 +106,6 @@ export function Compose({ c, back, push, target: initial, onDelivered }: ScreenP
       {dispatch && (c.data.workControl || unsupported) ? <View testID="council-work-contract" style={s.group}>
         <Text style={s.hint}>{l[phase]} · {options.find(option => option.value === involvement)?.description} {involvement !== "lead" && (restricted ? w("按项目设置，这一步只讨论，不用工具。", "Project settings limit this stage to discussion without tools.") : mode.description)}</Text>
         {unsupported && <Text style={s.warn}>{w("电脑不支持草稿里的参与方式，请先更新电脑。", "Update this computer to honor the role in your draft.")}</Text>}
-        <Field label={w("怎样算做好？（可不填）", "What counts as done? (optional)")} value={draft.accept ?? ""} onChangeText={accept => change({ accept })} />
       </View> : <Text style={s.hint}>{mode.description}</Text>}
       {!!target.workId && <Text style={s.title}>{original?.title} · {target.buildId}</Text>}
       <Pick title={w("放在哪个项目", "Project")} disabled={!!target.workId} value={projectId ?? ""} onSelect={id => choose({ projectId: id || undefined })} options={[
@@ -119,6 +118,7 @@ export function Compose({ c, back, push, target: initial, onDelivered }: ScreenP
       {dispatch && <>
         {c.data.decider?.enabled && <Text style={s.warn}>{suggestionNotice(w)}</Text>}
         <Disclosure label={w("更多选项", "More options")} summary={details ? <Text style={s.hint}>{details}</Text> : undefined}>
+          <Field label={w("怎样算做好？（可不填）", "What counts as done? (optional)")} multiline value={draft.accept ?? ""} onChangeText={accept => change({ accept })} />
           {(c.data.workControl || unsupported) && <Pick title={w("我怎么参与", "My role")} disabled={c.busy || unsupported} options={[...options]} value={involvement} onSelect={value => {
             const selected = options.find(option => option.value === value);
             if (selected) change({ involvement: selected.value });
@@ -134,7 +134,6 @@ export function Compose({ c, back, push, target: initial, onDelivered }: ScreenP
           </>}
           <Text style={s.hint}>{w("这次要做哪一步", "Stage of work")}</Text>
           <View style={s.wrap}>{(["plan", "implement", "review"] as const).map(v => <Action key={v} label={l[v]} selected={phase === v} onPress={() => change({ phase: v })} />)}</View>
-          {!c.data.workControl && !unsupported && <Field label={w("怎样算做好？（可不填）", "What counts as done? (optional)")} multiline value={draft.accept ?? ""} onChangeText={accept => change({ accept })} />}
           <ReferencePicker c={c} refs={refs} change={references => { setConsent(undefined); change({ references }); }} />
           {!target.workId && <Suggestion key={slot(key, draft.version)} c={c} target={target} text={draft.text} intent={intent} phase={phase} references={references}
             disabled={!!invalid || stale || !draft.text.trim() || c.blocked(key)} apply={applySuggestion} />}
@@ -165,6 +164,7 @@ export function EntryDetail({ c, push, entry, back }: ScreenProps & { entry: Cou
   const [outcome, setOutcome] = useState<"delivered" | "verified" | "rework" | "failed">(entry.status === "delivered" ? "verified" : "delivered");
   const [manual, setManual] = useState(false);
   const { id, projectId } = entry;
+  const project = projectId ? c.data.projects.find(p => p.id === projectId)?.name ?? w("项目不可用", "Project unavailable") : w("未归属", "Unassigned");
   const current = c.data.entries.find(e => e.id === id);
   const changed = !sameEntry(entry, current);
   const question = !changed && workQuestion(c.data, entry);
@@ -187,30 +187,31 @@ export function EntryDetail({ c, push, entry, back }: ScreenProps & { entry: Cou
   const text = c.journal.drafts[feedback]?.text ?? "";
   const mark = (flag: "seen" | "pinned" | "folded") => void c.send({ op: "mark", id, revision, [flag]: !current?.[flag] });
   return <Content>
+    {changed && <Text style={s.warn}>{w("版本或状态已变更，保留原稿。请返回查看最新记录。", "Version or status changed. Draft retained. Go back for the current record.")}</Text>}
     <Card>
-      <Text style={s.hint}>{entry.kind === "result" && entry.status === "saved" ? w("助手回复摘录 · 还不是成品", "Run excerpt · not delivered") : `${l[entry.kind]} · ${l[entry.status]}`} · {time(entry.updatedAtMs)}</Text>
-      <Text style={s.title}>{entry.title}</Text>
+      <Text style={s.accent}>{project} · {entry.kind === "result" && entry.status === "saved" ? w("助手回复摘录 · 还不是成品", "Run excerpt · not delivered") : `${l[entry.kind]} · ${l[entry.status]}`} · {time(entry.updatedAtMs)}</Text>
+      <Text accessibilityRole="header" style={s.title}>{entry.title}</Text>
       {entry.text !== entry.title && <Text selectable style={s.text}>{entry.text}</Text>}
       {!!entry.buildId && <Text selectable style={s.title}>{w("版本", "Version")} · {entry.buildId}</Text>}
       {!entry.buildId && ["work", "result"].includes(entry.kind) && <Text style={s.hint}>{w("还没有交付版本", "No build recorded")}</Text>}
       {!!entry.accept && <Text selectable style={s.text}>{w("怎样才算做好", "What you asked for")} · {entry.accept}</Text>}
       {!!entry.evidence && <Text selectable style={s.text}>{entry.evidence}</Text>}
-      {c.data.workControl && entry.control && entry.kind === "work" && <Action label={w("看进展", "Progress")} disabled={changed} onPress={() => push({ page: "work", entry, view: "progress" })} />}
-      {!!entry.runId && <Disclosure label={w("查看工作编号", "Work details")}><Text selectable style={s.hint}>{entry.runId}</Text></Disclosure>}
-      {entry.sessionId && <Action label={w("打开原会话与附件", "Open source conversation and files")} disabled={changed || !c.canOpen(entry.sessionId)} onPress={() => c.openSession(entry.sessionId!)} />}
-      {!!entry.buildId && !!entry.sessionId && (entry.kind === "work" || entry.kind === "result") && <Action disabled={changed || !c.canOpen(entry.sessionId) || projectFor(c.data, entry.sessionId)?.id !== projectId} label={w("起草试用版请求", "Draft a preview request")} onPress={() => {
-        const target = { projectId, sessionId: entry.sessionId, workId: entry.id, buildId: entry.buildId };
-        const key = composeKey(target);
-        if (!c.journal.drafts[key]) c.edit(key, {
-          intent: "explore", phase: "review",
-          text: w(`请提供版本 ${entry.buildId} 可在手机查看的预览或录屏，不要发布。`, `Please provide a phone-friendly preview or recording of build ${entry.buildId}. Do not publish.`),
-        });
-        push({ page: "compose", target });
-      }} />}
-      {projectId && <Action label={w("查看项目", "View project")} onPress={() => push({ page: "project", projectId })} />}
+      <View style={s.wrap}>
+        {c.data.workControl && entry.control && entry.kind === "work" && <Action label={w("看进展", "Progress")} disabled={changed} onPress={() => push({ page: "work", entry, view: "progress" })} />}
+        {entry.sessionId && <Action label={w("打开原会话与附件", "Open source conversation and files")} disabled={changed || !c.canOpen(entry.sessionId)} onPress={() => c.openSession(entry.sessionId!)} />}
+        {projectId && <Action label={w("查看项目", "View project")} onPress={() => push({ page: "project", projectId })} />}
+      </View>
     </Card>
     {!changed && ["work", "result"].includes(entry.kind) && <Preview c={c} entry={entry} proof={proof} />}
-    {changed && <Text style={s.warn}>{w("版本或状态已变更，保留原稿。请返回查看最新记录。", "Version or status changed. Draft retained. Go back for the current record.")}</Text>}
+    {!!entry.buildId && !!entry.sessionId && (entry.kind === "work" || entry.kind === "result") && <Action disabled={changed || !c.canOpen(entry.sessionId) || projectFor(c.data, entry.sessionId)?.id !== projectId} label={w("起草试用版请求", "Draft a preview request")} onPress={() => {
+      const target = { projectId, sessionId: entry.sessionId, workId: entry.id, buildId: entry.buildId };
+      const key = composeKey(target);
+      if (!c.journal.drafts[key]) c.edit(key, {
+        intent: "explore", phase: "review",
+        text: w(`请提供版本 ${entry.buildId} 可在手机查看的预览或录屏，不要发布。`, `Please provide a phone-friendly preview or recording of build ${entry.buildId}. Do not publish.`),
+      });
+      push({ page: "compose", target });
+    }} />}
     {entry.buildId && ["work", "result"].includes(entry.kind) && ["delivered", "verified", "rework"].includes(entry.status) && <Card>
       <Field multiline label={`${w("反馈", "Feedback")} · ${entry.buildId}`} value={text} onChangeText={value => c.edit(feedback, { text: value })} />
       <Action primary label={w("只记下意见，先不修改", "Record feedback only")} disabled={!text.trim() || changed || c.blocked(feedback)} onPress={() => void c.send({ op: "feedback", sourceId: id, revision, buildId: entry.buildId!, text }, feedback)} />
@@ -237,13 +238,16 @@ export function EntryDetail({ c, push, entry, back }: ScreenProps & { entry: Cou
         }} />
       </Disclosure>
     </Card>}
-    <View style={s.wrap}>
-      <Action label={current?.seen ? w("标为未阅", "Mark unread") : w("标为已阅", "Mark read")} disabled={changed || c.blocked("mark")} onPress={() => mark("seen")} />
-      <Action label={current?.pinned ? w("取消置顶", "Unpin") : w("置顶", "Pin")} disabled={changed || c.blocked("mark")} onPress={() => mark("pinned")} />
-      <Action label={current?.folded ? w("展开记录", "Unfold") : w("收起记录", "Fold")} disabled={changed || c.blocked("mark")} onPress={() => mark("folded")} />
-      <Action danger label={w("忘记记录", "Forget record")} disabled={changed || c.blocked("forgetEntry")} onPress={() => confirmAction(w, w("忘记记录？不会撤回已发送的内容。", "Forget record? Sent messages won’t be recalled."), `${c.host} · ${entry.title}`, () => {
-        void c.send({ op: "forgetEntry", id, projectId: projectId ?? "", revision }).then(r => { if (r) back(); });
-      })} />
-    </View>
+    <Disclosure label={w("管理记录", "Manage record")}>
+      {!!entry.runId && <Text selectable style={s.hint}>{w("运行编号", "Run")} · {entry.runId}</Text>}
+      <View style={s.wrap}>
+        <Action label={current?.seen ? w("标为未阅", "Mark unread") : w("标为已阅", "Mark read")} disabled={changed || c.blocked("mark")} onPress={() => mark("seen")} />
+        <Action label={current?.pinned ? w("取消置顶", "Unpin") : w("置顶", "Pin")} disabled={changed || c.blocked("mark")} onPress={() => mark("pinned")} />
+        <Action label={current?.folded ? w("展开记录", "Unfold") : w("收起记录", "Fold")} disabled={changed || c.blocked("mark")} onPress={() => mark("folded")} />
+        <Action danger label={w("忘记记录", "Forget record")} disabled={changed || c.blocked("forgetEntry")} onPress={() => confirmAction(w, w("忘记记录？不会撤回已发送的内容。", "Forget record? Sent messages won’t be recalled."), `${c.host} · ${entry.title}`, () => {
+          void c.send({ op: "forgetEntry", id, projectId: projectId ?? "", revision }).then(r => { if (r) back(); });
+        })} />
+      </View>
+    </Disclosure>
   </Content>;
 }

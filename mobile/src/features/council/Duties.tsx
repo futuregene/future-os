@@ -43,7 +43,7 @@ export function Duties({ c, push, dutyId }: ScreenProps & { dutyId?: string }) {
   const w = useWords(); const s = useStyles(); const l = names(w);
   const d = c.data.duties.find(x => x.id === dutyId);
   if (!d) return <Content>
-    <Text style={s.hero}>{w("长期照看", "Ongoing duties")}</Text>
+    <Text accessibilityRole="header" style={s.title}>{w("长期照看", "Ongoing duties")}</Text>
     {c.data.runHealth === true && c.data.projects.some(p => !p.paused) ? <View style={s.inset}>
       <Pick title={w("选择项目，拟定照看职责", "Draft a duty for a project")} value="" options={c.data.projects.filter(p => !p.paused).map(p => ({ value: p.id, label: p.name }))}
         onSelect={projectId => push({ page: "dutyForm", projectId })} />
@@ -62,14 +62,13 @@ export function Duties({ c, push, dutyId }: ScreenProps & { dutyId?: string }) {
   const current = d.state === "active" && d.coverage === "fresh" && c.online && c.fresh && !unsupported && sourceAvailable;
   const health = !current ? l.unknown : auto && d.health === "healthy" ? l.clear : l[d.health];
   return <Content>
-    <Text style={s.hint}>{c.host} · {p?.name} · {l[d.state]} · v{d.revision}</Text>
-    <Text style={s.hero}>{d.title}</Text>
+    <Text style={s.hint}>{c.host} · {p?.name} · {l[d.state]}</Text>
+    <Text accessibilityRole="header" style={s.title}>{d.title}</Text>
     <Card>
       <Text style={s.title}>{auto ? l.watch : d.target}</Text><Text style={s.text}>{auto ? l.scope : d.check}</Text>
       {unsupported && <Text style={s.warn}>{l.unsupported}</Text>}
       <Text style={s.hint}>{w("来源", "Source")} · {source}</Text>
-      <Text style={s.hint}>{w("报告在几小时内有效", "Report valid for (hours)")} · {d.freshnessMs / hour}</Text>
-      <Text style={s.hint}>{w("到期", "Expires")} · {time(d.expiresAtMs)}</Text>
+      <Text style={s.hint}>{w("报告在几小时内有效", "Report valid for (hours)")} · {d.freshnessMs / hour} · {w("到期", "Expires")} · {time(d.expiresAtMs)}</Text>
       <View style={s.inset}>
         <Text style={s.title}>{auto ? w("最近一次运行报告", "Latest run report") : w("验收记录", "Review evidence")}</Text>
         {d.state === "active" && <Text style={needsAttention(d) ? s.warn : s.text}>{l[d.coverage]} · {health}</Text>}
@@ -117,7 +116,7 @@ export function DutyForm({ c, back, projectId, dutyId }: ScreenProps & { project
     && (auto ? supported && sourceAvailable : check !== runCheck.check)
     && Number(hours) > 0 && Number.isSafeInteger(Number(hours) * hour) && Number(days) > 0 && Number.isSafeInteger(Number(days) * day);
   return <Content>
-    <Text style={s.hero}>{w("拟定长期职责", "Draft an ongoing duty")}</Text>
+    <Text accessibilityRole="header" style={s.title}>{w("拟定长期职责", "Draft an ongoing duty")}</Text>
     <Text style={s.hint}>{c.host} · {p?.name}</Text>
     {(supported || auto) && <View style={s.wrap}>
       <Action label={l.watch} selected={auto} disabled={!supported} onPress={() => {

@@ -52,10 +52,13 @@ test("editing an active reviewer keeps the authorized model visible until a sepa
   response.models = ["future/current", "future/proposed"];
   response.reviewPolicy = { supportsGlobal: true, global: true, projectId: "", mode: "execute", revision: 7,
     model: "future/current", learn: false, dailyLimit: 3, today: 1, examples: 0 };
-  await mount(settings()); await pick("Review model · future/current", "future/proposed");
+  await mount(settings()); await press("Review details and comparison"); await pick("Review model · future/current", "future/proposed");
   expect(messages()).toContain("1/3 today");
   expect(messages()).toContain("future/current");
   expect(messages()).toContain("Unsaved");
+  await press("Review details and comparison");
+  expect(messages()).toContain("future/current"); expect(messages()).toContain("future/proposed");
+  expect(messages()).toContain("Up to 3 paid reviews a day"); expect(mutations()).toEqual([]);
   await press("Save review settings"); expect(mutations()).toEqual([]);
   await confirm("Studio · All projects · future/proposed");
   expect(mutations()).toEqual([expect.objectContaining({ op: "setReviewPolicy", revision: 7, mode: "execute", global: true, model: "future/proposed" })]);

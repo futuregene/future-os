@@ -2,7 +2,7 @@ import type { CouncilEntry, CouncilSession } from "@future-os/remote-protocol";
 import type { BriefTone } from "./BriefState";
 import type { Desk, Question, Tab } from "./navigation";
 import { councilBriefOrder, councilOutcomes } from "@future-os/remote-protocol";
-import { Activity, ArrowRight, ChevronRight, Clock3, Layers, LayoutGrid, List, ShieldCheck, SquareChartGantt } from "lucide-react";
+import { Activity, ArrowRight, ChevronRight, Clock3, Layers, LayoutGrid, List, ShieldCheck } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { formatDateTime } from "../../lib/date";
@@ -180,11 +180,14 @@ export function Today({ desk, navigate, reading }: ListProps) {
   const questionsIn = (items: typeof cards) => items.map(({ item, tone }) => (
     <QuestionCard key={questionKey(item)} item={item} desk={desk} tone={tone} />
   ));
-  const date = new Intl.DateTimeFormat(i18n.language, { month: "long", day: "numeric", weekday: "long" });
+  const date = new Intl.DateTimeFormat(i18n.language, { month: "short", day: "numeric", weekday: "short" });
   return (
     <>
-      <header className="cc-hero">
-        <small>{date.format(board.at)}</small>
+      <header className="cc-row cc-today">
+        <h2>
+          {t("today")}
+          <small>{date.format(board.at)}</small>
+        </h2>
         <div className="cc-row cc-summary">
           {!!decisions.length && <button type="button" onClick={() => go({ kind: "review", questions: decisions })}>{t("decisionCount", { n: decisions.length })}</button>}
           {!!invites.length && <button type="button" onClick={() => go({ kind: "review", questions: invites })}>{t("inviteCount", { n: invites.length })}</button>}
@@ -202,24 +205,18 @@ export function Today({ desk, navigate, reading }: ListProps) {
           <span>{incomplete ? t("activityUnknown") : running}</span>
           <ChevronRight size={14} />
         </button>
+        <div className="cc-head cc-row cc-wall-tools">
+          <button type="button" onClick={() => navigate("all")}>{t("all")}</button>
+          {markAll}
+          {(manual.length > 0 || deliveries.length > 0) && <LayoutSwitch {...layout} />}
+          {!!manual.length && (
+            <button type="button" className="cc-link" onClick={() => go({ kind: "review", questions: manual.map(card => card.item) })}>
+              {t("focus")}
+              <ArrowRight size={15} />
+            </button>
+          )}
+        </div>
       </header>
-      <div className="cc-head cc-row cc-wall-tools">
-        <h2>
-          <SquareChartGantt size={17} />
-          {t("today")}
-        </h2>
-        <button type="button" className="cc-end" onClick={() => navigate("all")}>
-          {t("all")}
-        </button>
-        {markAll}
-        {(manual.length > 0 || deliveries.length > 0) && <LayoutSwitch {...layout} />}
-        {!!manual.length && (
-          <button type="button" className="cc-link" onClick={() => go({ kind: "review", questions: manual.map(card => card.item) })}>
-            {t("focus")}
-            <ArrowRight size={15} />
-          </button>
-        )}
-      </div>
       <div className="cc-board" ref={listRef}>
         {!!approvals.length && (
           <div className="cc-permissions">
@@ -227,6 +224,7 @@ export function Today({ desk, navigate, reading }: ListProps) {
               <button type="button" key={item.id} className="cc-panel cc-row cc-approval" data-tone="approval" onClick={() => go({ kind: "session", id: item.id })}>
                 <BriefState tone="approval" />
                 <b className="cc-grow" dir="auto">{item.title}</b>
+                <small>{owner(board, item.id)?.name}</small>
                 {t("cards.permission")}
                 <ChevronRight size={16} />
               </button>
@@ -392,7 +390,7 @@ export function ActivityList({ desk }: { desk: Desk }) {
         {t("sessions")}
       </h2>
       <div className="cc-panel cc-group">
-        {active.map(item => <Row key={item.id} title={item.title} note={[t(`state.${item.status}`), item.model, formatDateTime(new Date(item.updatedAtMs).toISOString(), i18n.language)].filter(Boolean).join(" · ")} onClick={() => go({ kind: "session", id: item.id })} />)}
+        {active.map(item => <Row key={item.id} title={item.title} note={[owner(board, item.id)?.name, t(`state.${item.status}`), formatDateTime(new Date(item.updatedAtMs).toISOString(), i18n.language)].filter(Boolean).join(" · ")} onClick={() => go({ kind: "session", id: item.id })} />)}
         {!active.length && <p className="cc-pad">{t("empty")}</p>}
       </div>
       <h2 className="cc-heading">{t("work")}</h2>

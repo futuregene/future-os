@@ -26,7 +26,7 @@ function Trial({ council, trial }: { council: Council; trial: CouncilTrial }) {
   return (
     <article className="cc-panel cc-pad cc-stack">
       <h3>{title}</h3>
-      <small>{[project?.name ?? projectId, t(`state.${status}`), t("revision", { n: revision })].join(" · ")}</small>
+      <small>{[project?.name ?? projectId, t(`state.${status}`)].join(" · ")}</small>
       <p>{evidence || t("noEvidence")}</p>
       <div className="cc-row">
         {actions[status]?.map(action => (
@@ -253,7 +253,7 @@ function Policy({ council, policy }: { council: Council; policy: CouncilPolicy }
         </div>
       </details>
       <div className="cc-row cc-save-policy" data-clean={!dirty && !invalid}>
-        <small className="cc-grow">{[council.host, t("revision", { n: policy.revision })].join(" · ")}</small>
+        <small className="cc-grow">{council.host}</small>
         {invalid && <small className="cc-warn" role="alert">{t("policyError")}</small>}
         {dirty && <button type="button" onClick={() => setDraft(policy)}>{t("resetPolicy")}</button>}
         <button className="cc-primary" type="button" disabled={!council.writable || invalid || !dirty || council.locked(save)} onClick={() => void council.mutate(save)}>{t("savePolicy")}</button>

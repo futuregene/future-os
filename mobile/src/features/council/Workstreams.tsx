@@ -54,7 +54,7 @@ export function ManageWorkstreams({ c, project, revision }: Props) {
     const receipt = await c.send(edit.id === undefined ? { ...base, action: "create", name } : { ...base, action: "rename", id: edit.id, name });
     if (receipt) setEdit(undefined);
   }
-  return <Disclosure label={w("管理工作方向", "Manage workstreams")}>
+  return <Disclosure label={w("管理工作方向", "Manage workstreams")} summary={stale && <Changed />}>
     {edit ? <Card>
       <Field label={w("方向名称", "Workstream name")} value={edit.name} editable={!c.busy} onChangeText={name => setEdit({ ...edit, name })} />
       {stale && <Changed />}
@@ -91,8 +91,10 @@ export function SessionWorkstreams({ c, project, sessionId, revision }: Props & 
     const receipt = await c.send(reset ? { ...base, action: "reset" } : { ...base, action: "set", ids });
     if (receipt) setDraft(undefined);
   }
-  return <Card>
-    <Text style={s.title}>{w("工作方向", "Workstreams")} · {manual ? w("手动", "Manual") : w("自动", "Automatic")}</Text>
+  return <Disclosure label={w("工作方向", "Workstreams")} summary={<>
+    <Text style={s.hint}>{[draft ? w("待保存", "Unsaved") : manual ? w("手动", "Manual") : w("自动", "Automatic"), ...streams.filter(x => ids.includes(x.id)).map(x => x.name)].join(" · ")}</Text>
+    {stale && <Changed />}
+  </>}>
     <Text style={s.hint}>{w("可多选，也可留空。保存后，自动整理不会改动你的选择。", "Choose any number, including none. Automatic sorting won’t change your saved selection.")}</Text>
     <View style={s.wrap}>{streams.map(x => {
       const selected = ids.includes(x.id);
@@ -105,5 +107,5 @@ export function SessionWorkstreams({ c, project, sessionId, revision }: Props & 
       {draft && <Action label={w("取消", "Cancel")} disabled={c.busy} onPress={() => setDraft(undefined)} />}
       {manual && <Action label={w("恢复自动整理", "Use automatic sorting")} disabled={blocked} onPress={() => void save(true)} />}
     </View>
-  </Card>;
+  </Disclosure>;
 }

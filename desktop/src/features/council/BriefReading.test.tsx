@@ -237,8 +237,8 @@ it("keeps real deadlines ahead of invitations and gaps even in a partial snapsho
   await render();
   expect(element(".cc-status").textContent).toContain(en.partial);
   const time = formatDateTime(new Date(view.attention[0]!.dueMs!).toISOString(), "en");
-  expect(element(".cc-hero h1")).toBeNull();
-  expect(element(".cc-hero").textContent).not.toContain(time);
+  expect(element(".cc-today h1")).toBeNull();
+  expect(element(".cc-today").textContent).not.toContain(time);
   expect(element(".cc-task .cc-due").textContent).toBe(en.cards.due.replace("{{time}}", time));
   expect(element(".cc-task").textContent).toContain(view.sessions[0]!.question!.title);
   expect(element(".cc-handled article").textContent).toContain(en.daily.accepted);
@@ -251,7 +251,7 @@ it("keeps real deadlines ahead of invitations and gaps even in a partial snapsho
   expect(open).toHaveBeenCalledWith(expect.objectContaining({ agentSessionId: "ridge" }));
   view.attention[0]!.dueMs = 10;
   await refresh();
-  expect(element(".cc-hero h1")).toBeNull();
+  expect(element(".cc-today h1")).toBeNull();
   expect(element(".cc-task .cc-due").textContent).toContain(formatDateTime(new Date(10).toISOString(), "en"));
   view.attention = [];
   await refresh();
@@ -270,11 +270,11 @@ it("shows the host deadline without declaring it overdue when the snapshot has n
   view.attention = [{ sessionId: "search", questionId: "search-v5", untilMs: 0, dueMs }];
   await render({ withoutSyncTime: true });
   const time = formatDateTime(new Date(dueMs).toISOString(), "en");
-  expect(element(".cc-hero h1")).toBeNull();
-  expect(element(".cc-hero").textContent).not.toContain(time);
+  expect(element(".cc-today h1")).toBeNull();
+  expect(element(".cc-today").textContent).not.toContain(time);
   expect(element(".cc-task .cc-due").textContent).toBe(en.cards.due.replace("{{time}}", time));
   await render();
-  expect(element(".cc-hero h1")).toBeNull();
+  expect(element(".cc-today h1")).toBeNull();
   expect(element(".cc-task .cc-due").textContent).toBe(en.cards.due.replace("{{time}}", time));
   expect(mutations()).toEqual([]);
 });
@@ -285,7 +285,7 @@ it("keeps a queued auto-reply separate from a decision, receipt or delivery and 
   view.sessions = [session];
   view.briefReviews = [{ id: "queue", status: "queued", sessionId: session.id, projectId: "store", questionId: session.question!.id, model: "example", execute: true, title: session.question!.title, updatedAtMs: 42 }];
   await render();
-  expect(element(".cc-hero h1")).toBeNull();
+  expect(element(".cc-today h1")).toBeNull();
   expect(element(".cc-automatic details").hasAttribute("open")).toBe(false);
   expect(element(".cc-automatic summary").textContent).toContain(zh.daily.queued.replace("{{n}}", "1"));
   expect(element(".cc-task").textContent).toContain(zh.briefReview.status.queued);

@@ -76,6 +76,8 @@
     }
   },
   "reflection": {
+    "comparisons": "Compare suggestions by project",
+    "reviewDetails": "Review model and reasoning",
     "recent": "Recent decisions",
     "category": {
       "layout": "Layout",
@@ -273,7 +275,6 @@
     "scope": "Exploring does not change your choice",
     "basis": "Source and calculations"
   },
-  "product": "FutureOS",
   "briefs": "Briefs",
   "today": "Today",
   "all": "All briefs",
@@ -321,7 +322,7 @@
   "noThread": "No matching local conversation. Refresh and try again.",
   "enable": "Enable Council",
   "intro": "Find results and decisions across projects. Your assistant works toward your goals within existing permissions. Council groups conversations using workspaces, titles and your messages, not assistant replies. You confirm the first suggestions. New accounts can file clear matches automatically using local rules after the first scan.",
-  "settingsAdvanced": "Advanced settings",
+  "settingsAdvanced": "Advanced settings: filing, models and learning",
   "settingsUnsaved": "Unsaved changes",
   "coordinatorAuto": "Automatic selection is on. Phase assignments take priority, with no coordinator fallback.",
   "modelStats": {
@@ -480,6 +481,7 @@
   "feedback": "Report a problem or suggest a change",
   "feedbackHint": "Only your text and version {{build}} are sent. This won’t include logs or screenshots or start work.",
   "sendFeedback": "Send feedback",
+  "organizeEntry": "Organize and view details",
   "mark": {
     "pinnedOn": "Pin",
     "pinnedOff": "Unpin",
@@ -494,6 +496,7 @@
   "chooseProject": "Choose a project first",
   "projectHint": "Hand over new work to start a project. No setup form needed.",
   "unassigned": "Unassigned conversations",
+  "assignment": "Manage conversation assignment",
   "assign": "Change assignment",
   "detach": "Unassign",
   "history": "Work and conversations",
@@ -670,6 +673,8 @@
   "references": "Add a reference",
   "removeRef": "Remove: {{title}}",
   "refHint": "Only titles and IDs are sent. Choose again if the original changes.",
+  "sharing": "Reference titles and IDs will be shared across projects.",
+  "checkSharing": "Open Project & options to check cross-project references.",
   "cross": "Share these titles and IDs with {{project}}",
   "suggest": "Suggest routing",
   "suggestion": {

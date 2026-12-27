@@ -238,12 +238,12 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
               reader={reader} covered={boardCovered || tab === "activity"} setTab={setTab} examplesHidden={examplesHidden} hideExamples={hideExamples} />
           </View>
           <View style={s.foot} onLayout={measure}>
-            <View ref={compose} onLayout={measure} style={s.inputBar}>
+            {(guide.visible || tab === "today" || tab === "projects") && <View ref={compose} onLayout={measure} style={s.inputBar}>
               <Pressable accessibilityRole="button" accessibilityLabel={w("选择帮忙方式", "Choose intent")} style={s.touch} onPress={() => setMenu("intent")}><Plus color={ink.accent} size={22} /></Pressable>
               <TextInput style={[s.field, s.flat]} accessibilityLabel={w("本机草稿", "Local draft")} placeholder={w("想让助手做什么？", "What do you need?")} placeholderTextColor={ink.muted}
                 value={draft?.text ?? ""} onChangeText={text => c.edit(key, { text })} />
               <Pressable accessibilityRole="button" accessibilityLabel={w("核对目标与内容", "Review target and content")} style={[s.touch, s.primary, { borderRadius: 14 }]} onPress={() => push({ page: "compose", target: {} })}><ArrowUp size={21} color={ink.page} /></Pressable>
-            </View>
+            </View>}
             {(!keyboard || guide.visible) && <View style={s.row}>{tabs.map(([name, label, Icon, anchor]) => <Pressable key={name} testID={`council-tab-${name}`} ref={anchor} onLayout={measure} accessibilityRole="tab" accessibilityState={{ selected: tab === name }} onPress={() => { if (name === "today" && !c.journal.all && c.page) c.setPage(0); setTab(name); }} style={[s.fill, s.touch, s.wrap]}>
               <Icon size={17} color={tab === name ? ink.accent : ink.muted} /><Text style={tab === name ? s.actionText : s.hint}>{label}</Text>
             </Pressable>)}</View>}
@@ -281,9 +281,11 @@ function Detail({ route, covered, find, step, ...props }: ScreenProps & { step?:
     case "duty": return <Duties {...props} dutyId={route.dutyId} />;
     case "dutyForm": return <DutyForm {...props} projectId={route.projectId} dutyId={route.dutyId} />;
     case "receipts": return <Content>
-      <Text style={s.hero}>{w("发送记录", "Receipts")}</Text>
+      <View style={s.row}>
+        <Text style={[s.title, s.fill]}>{w("发送记录", "Receipts")}</Text>
+        <Action label={w("重新核对", "Refresh")} onPress={() => void c.refresh()} />
+      </View>
       <Text style={s.hint}>{w("已送达不代表工作完成。", "Receipt does not mean the work is complete.")}</Text>
-      <Action label={w("重新核对", "Refresh")} onPress={() => void c.refresh()} />
       {c.journal.pending.filter(x => !c.data.receipts.some(r => r.requestId === x.requestId)).map(item => <Card key={item.requestId}><Text style={s.warn}>{l.unknown}</Text><Disclosure label={w("查看发送编号", "Delivery details")}><Text selectable style={s.hint}>{item.requestId}</Text></Disclosure></Card>)}
       {!c.data.receipts.length && !c.journal.pending.length && <Text style={s.text}>{w("还没有投递记录。", "No receipts to show yet.")}</Text>}
       {c.data.receipts.map(r => <Card key={r.requestId}><Text style={s.title}>{[l[r.status], c.data.entries.find(x => x.id === r.entryId)?.title ?? c.data.sessions.find(x => x.id === r.sessionId)?.title].filter(Boolean).join(" · ")}</Text>
@@ -296,8 +298,8 @@ function Detail({ route, covered, find, step, ...props }: ScreenProps & { step?:
     case "drafts": {
       const live = new Map(questions(c.data).map(item => [answerKey(item), item]));
       return <Content>
-        <Text style={s.hero}>{w("本机草稿", "Local drafts")}</Text>
-        <Text style={s.hint}>{c.host} · {w("失效的原题只能查看原稿，不可重发。", "Expired questions retain notes only. They cannot be resent.")}</Text>
+        <Text style={s.title}>{w("本机草稿", "Local drafts")}</Text>
+        <Text style={s.hint}>{w("失效的原题只能查看原稿，不可重发。", "Expired questions retain notes only. They cannot be resent.")}</Text>
         {!Object.keys(c.journal.drafts).length && <Text style={s.hint}>{w("暂无草稿", "No drafts")}</Text>}
         {Object.entries(c.journal.drafts).map(([key, draft]) => {
           const item = live.get(key);

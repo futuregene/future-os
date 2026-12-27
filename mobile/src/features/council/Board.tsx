@@ -90,7 +90,6 @@ export function Board({ c, push, tab, scan, reader, covered, setTab, examplesHid
   const outcome = (entry: CouncilEntry) => <OutcomeRow key={entry.id} data={data} host={c.host} entry={entry} onPress={() => push({ page: "entry", entry })} />;
   if (tab === "results") return <Content testID="council-results" covered={covered}>
     <Text accessibilityRole="header" style={s.title}>{w("成果", "Results")} · {results.length}</Text>
-    <HistoryPages c={c} />
     {!results.length && <Text style={s.hint}>{w("已载入的记录里还没有交付的成果。", "No deliveries in the loaded records.")}</Text>}
     {results.slice(0, limit).map(outcome)}
     {!!previews.length && <Text accessibilityRole="header" style={s.title}>{w("可查看的预览 · 尚未交付", "Available previews · Not delivered")}</Text>}
@@ -98,19 +97,26 @@ export function Board({ c, push, tab, scan, reader, covered, setTab, examplesHid
     {!!excerpts.length && <Text accessibilityRole="header" style={s.title}>{w("回复摘录 · 未核实", "Reply excerpts · unverified")}</Text>}
     {excerpts.slice(0, limit).map(outcome)}
     {Math.max(results.length, previews.length, excerpts.length) > limit && <Action label={w("查看更多", "Show more")} onPress={() => setLimit(limit + 30)} />}
+    <HistoryPages c={c} />
   </Content>;
   if (tab === "projects") return <Content covered={covered}>
     <View style={s.row}>
-      <Text accessibilityRole="header" style={[s.hero, s.fill]}>{w("项目", "Projects")}</Text>
+      <Text accessibilityRole="header" style={[s.title, s.fill]}>{w("项目", "Projects")}</Text>
       {data.decider && <Action testID="council-new-project" label={w("新建项目", "New project")} disabled={c.blocked("saveProject")} onPress={() => push({ page: "newProject" })} />}
     </View>
     {data.discovery && <Suggestions c={c} scan={scan} />}
     <Action primary label={w("开始一件新工作", "Start new work")} onPress={() => push({ page: "compose", target: {} })} />
     {!data.projects.length && <Text style={s.hint}>{w("从一次委托开始，无需先建项目。", "Start with an assignment. No project form required.")}</Text>}
-    {data.projects.map(p => <Card key={p.id} onPress={() => push({ page: "project", projectId: p.id })}>
-      <Text style={s.title}>{p.name}</Text><Text style={s.text}>{p.goal || p.description}</Text>
-      <Text style={s.hint}>{p.paused ? w("已暂停", "Paused") : l[p.participation]} · {w("成果", "Results")} {p.portrait?.delivered ?? results.filter(x => x.projectId === p.id).length} · {w("照看", "Duties")} {duties.filter(d => d.projectId === p.id).length}</Text>
-    </Card>)}
+    {data.projects.map(p => {
+      const count = p.portrait?.delivered ?? results.filter(x => x.projectId === p.id).length;
+      const checks = duties.filter(d => d.projectId === p.id).length;
+      const info = [p.paused && w("已暂停", "Paused"), count && `${w("成果", "Results")} ${count}`, checks && `${w("照看", "Duties")} ${checks}`].filter(Boolean).join(" · ");
+      return <Card key={p.id} onPress={() => push({ page: "project", projectId: p.id })}>
+        <View style={s.row}><Text style={[s.title, s.fill]}>{p.name}</Text><Text style={s.hint}>›</Text></View>
+        {!!(p.goal || p.description) && <Text numberOfLines={2} style={s.text}>{p.goal || p.description}</Text>}
+        {!!info && <Text style={s.hint}>{info}</Text>}
+      </Card>;
+    })}
     {!!ideas.length && <View testID="council-project-ideas" style={s.group}>
       <Text style={s.title}>{w("建议创建的项目", "Suggested projects")}</Text>
       <Text style={s.hint}>{w("按标题和文件夹整理。确认后才会创建，不移动原会话。", "Grouped by title and folder. Confirm to create a project. History stays in place.")}</Text>
@@ -152,9 +158,9 @@ export function Board({ c, push, tab, scan, reader, covered, setTab, examplesHid
       source={<Text style={s.hint}>{projectFor(data, item.session.id)?.name ?? item.session.title}</Text>}>
       {wakeAt(item) > now && <Text style={s.hint}>{w("稍后至", "Snoozed until")} {time(wakeAt(item))}</Text>}
       {item.reminder?.dueMs !== undefined && <Text style={manual.includes(item) ? s.warn : s.hint}>{w("截止", "Due")} {time(item.reminder.dueMs)}</Text>}
-      <Text style={s.title}>{item.session.question?.title}</Text>
+      <View style={s.row}><Text style={[s.title, s.fill]}>{item.session.question?.title}</Text><Text style={s.hint}>›</Text></View>
       {!!(item.session.question?.context || item.session.question?.background) && <Text style={s.text} numberOfLines={3}>{item.session.question.context || item.session.question.background}</Text>}
-      <Text style={s.actionText}>{c.journal.drafts[answerKey(item)] ? w("继续草稿 →", "Continue draft →") : w("打开奏折 →", "Open brief →")}</Text>
+      {c.journal.drafts[answerKey(item)] && <Text style={s.actionText}>{w("继续草稿 →", "Continue draft →")}</Text>}
     </StatusCard>
   </View>);
   const activity = <ActivityLink snapshots={[data]} partial={partial} onPress={() => setTab("activity")} />;

@@ -20,7 +20,7 @@ In the conversation list, choose **All desktops → Council**. With multiple pai
 
 - **2+ waiting** means at least two questions. Not every computer has returned a count. Offline or inaccessible does not mean empty, and other computers remain usable. The briefing counts loaded records only.
 - Tap **Review →** to work through briefs from different computers. Check the question and computer before submitting, snoozing or skipping. Use **Open conversation → Back to brief** to keep your place and selection. If a question has changed, return to the overview and refresh. Unconfirmed replies are not resent automatically.
-- **New work** asks for one destination unless you’ve filtered to a computer. **More → Computer settings** changes only the chosen computer. Use **More → Open one computer** to organize history, browse older records or replay the guide.
+- Tap **+** at the top right to start work. Choose a destination unless you’ve filtered to one computer. **More → Computer settings** changes only the chosen computer. Use **More → Open one computer** to organize history, browse older records or replay the guide.
 - The phone combines views only. It does not merge projects or share messages, files, permissions or project memory between computers.
 
 ## Where do I find the result?
@@ -40,7 +40,7 @@ Try “Compare these two quotes including shipping, but don’t order yet.” Th
 
 The phone’s **waiting** number counts pending questions in the latest hint, not unread items. A **green dot** means this device hasn’t shown at least one of them. Scroll to see individual cards. Opening the list doesn’t clear offscreen cards on current hosts. **Mark all briefs seen** includes filtered briefs in the current snapshot. Neither action sends an answer.
 
-1. Open a brief (**Review and reply** on desktop). Check the project, original request, deadline if shown and options. For more context, open the conversation and use **Back to brief**. If the question changed, review it again rather than reusing an old answer.
+1. Open a brief (**Review and reply** on desktop). Check the project, original request, deadline if shown and options. On the phone, expand **Background and project details** if needed. For more context, open the conversation and use **Back to brief**. If the question changed, review it again rather than reusing an old answer.
 2. Try any estimate. Changing a print run can change which printer costs less. Check the source and assumptions; changing the quantity doesn’t choose a printer or place an order. Add the quantity to your note if it matters.
 3. Choose, add a note if needed, check the recipient and submit. Or snooze the question. Handle tool approvals separately in the source conversation.
 
@@ -50,7 +50,7 @@ To see what the assistant decided for you, open Activity from Briefs. **Sent mea
 
 Try “Make a weekend camping checklist, grouped by purpose.” You don’t have to create a project or choose a model first.
 
-- **Phone:** In the combined view, tap **New work** and choose a computer. In a single computer’s Council, you can also type at the bottom and tap the arrow. Check the computer and project, then tap **Send**. Open **More options** to continue an earlier conversation.
+- **Phone:** In the combined view, tap **+** at the top right. In a single computer’s Council, type at the bottom of Briefs or Projects and tap the arrow. Results and Activity hide the input but keep your draft when you return. Open **More options** to continue an earlier conversation or describe what counts as done. Check the computer and project, then tap **Send**.
 - **Desktop:** Type at the bottom, check the destination under the input and click **Send task**. Open **+ Project & options** to change the project, conversation or how to handle the request.
 - **Not ready to act?** Choose **Discuss first** on mobile or **Explore together** on desktop to discuss without editing files. Save an idea to keep a note without starting work. A monitoring plan only starts once enabled.
 - **Specific requirements?** Include them in your request or add completion criteria in the options. Check the recipients and titles before sharing references across projects.
