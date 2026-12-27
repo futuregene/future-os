@@ -5,9 +5,10 @@ import { Activity, ChevronDown, ChevronLeft, Ellipsis, Folder, Plus, ScrollText 
 import { DesktopScope, useRemoteControls } from "../../remote/RemoteContext";
 import { computerLabel } from "../../remote/deviceName";
 import { SelectionSheet } from "../../components/SelectionSheet";
-import { Action, Brand, useInk, useStyles, useWords } from "./ui";
+import { Action, Brand, Content, useInk, useStyles, useWords } from "./ui";
 import { ownerKey, type Origin, type Feed, type Progress, type Step, type Ticket, type Visit } from "./fleet";
 import { FleetFeed, deviceKey, type Device, type Reading } from "./FleetFeed";
+import { ReviewSummary } from "./ReviewSummary";
 import { FleetBoard } from "./FleetBoard";
 import { answerKey, questions, type Route, type Tab } from "./routes";
 
@@ -31,6 +32,7 @@ export function Fleet({ onBack, settings, detail }: {
   const [tab, selectTab] = useState<Tab>("today");
   const [menu, setMenu] = useState<Menu>();
   const [visit, show] = useState<Visit>();
+  const [notice, notify] = useState<{ owner: Origin; kind: "idea" | "work" }>();
   const [batch, setBatch] = useState<Batch>();
   const update = useCallback((key: string, value?: Reading) => {
     setReadings(current => {
@@ -60,14 +62,20 @@ export function Fleet({ onBack, settings, detail }: {
   };
   const next = (result: Progress) => setBatch(prev => prev && prev === batch ? { ...prev, results: [...prev.results, result] } : prev);
   const step = batch && target && feed ? { reader: feed.reader, index: batch.results.length, total: batch.targets.length, next } : undefined;
+  const recipient = notice && visible.find(f => ownerKey(f) === ownerKey(notice.owner));
   const open = (feed: Feed, route?: Route) => {
-    if (active.current.includes(feed)) show({ owner: origin(feed), route });
+    if (!active.current.includes(feed)) return;
+    notify(undefined);
+    const owner = origin(feed);
+    show({ owner, route: route?.page === "compose" ? { ...route, onDelivered: kind => notify({ owner, kind }) } : route });
   };
   const review = (tickets: Ticket[]) => {
     if (!tickets.length || tickets.some(t => !active.current.includes(t.feed))) return;
+    notify(undefined);
     setBatch({ targets: tickets.map(t => ({ owner: origin(t.feed), key: answerKey(t.item), run: t.item.session.runId })), results: [] });
   };
   const ready = current && identity(current.owner);
+  const sent = batch?.results.filter(x => x === "sent").length ?? 0;
   useEffect(() => {
     if (ready) return;
     const sub = BackHandler.addEventListener("hardwareBackPress", () => { if (covered) back(); else onBack(); return true; });
@@ -76,10 +84,10 @@ export function Fleet({ onBack, settings, detail }: {
   const all = w("全部电脑", "All computers");
   const titles = { filter: w("筛选电脑", "Filter computers"), work: w("在哪台电脑上开始？", "Where should work start?"),
     computer: w("打开单台电脑", "Open one computer"), more: w("更多", "More"), settings: w("设置哪台电脑？", "Which computer’s settings?") };
-  const status = { ready: w("已同步", "Synced"), offline: w("离线", "Offline"), blocked: w("暂无控制权", "No control"), failed: w("同步失败", "Sync failed"),
+  const status = { ready: w("已连接", "Connected"), offline: w("离线", "Offline"), blocked: w("暂时无法查看", "No control"), failed: w("没能获取最新消息", "Couldn’t refresh"),
     loading: w("正在连接", "Connecting"), disabled: w("未登录或未启用", "Signed out or off"), unsupported: w("需要更新", "Update needed") };
   const options = menu === "more" ? [
-    { value: "refresh", label: w("重新核对", "Refresh") }, { value: "computer", label: titles.computer },
+    { value: "refresh", label: w("刷新", "Refresh") }, { value: "computer", label: titles.computer },
     { value: "settings", label: w("每台电脑的设置", "Computer settings") },
   ] : [
     ...(menu === "filter" ? [{ value: "", label: all }] : []),
@@ -115,28 +123,35 @@ export function Fleet({ onBack, settings, detail }: {
       {menu && <SelectionSheet key={menu} visible title={titles[menu]} options={options} selectedValue={menu === "filter" ? filter : null}
         onClose={() => setMenu(undefined)} onSelect={select} closeLabel={w("关闭", "Close")} emptyLabel={w("没有可用电脑", "No computers available")} />}
       <View style={[s.row, { paddingHorizontal: 15 }]}>
-        <Text numberOfLines={1} style={[s.fill, unavailable ? s.warn : s.hint]}>{focused ? status[focused.reading.state] : w(`已同步 ${feeds.length}/${machines.length} 台电脑`, `${feeds.length}/${machines.length} computers synced`)}</Text>
-        <Action compact label={w("新工作", "New work")} disabled={!visible.length} icon={<Plus size={16} color={ink.accent} />}
+        <Text numberOfLines={1} style={[s.fill, unavailable ? s.warn : s.hint]}>{focused ? status[focused.reading.state] : w(`已连接 ${feeds.length}/${machines.length} 台电脑`, `${feeds.length}/${machines.length} computers synced`)}</Text>
+        <Action compact testID="fleet-new-work" label={w("交代工作", "New work")} disabled={!visible.length} icon={<Plus size={16} color={ink.accent} />}
           onPress={() => { if (focused && visible[0]) open(visible[0], { page: "compose", target: {} }); else setMenu("work"); }} />
       </View>
+      {recipient && <View style={[s.note, s.row]}>
+        <Text style={[s.accent, s.fill]} accessibilityLiveRegion="polite">{notice.kind === "idea"
+          ? w(`想法已保存在「${recipient.name}」，没有开始工作。`, `Idea saved on ${recipient.name}. No work started.`)
+          : w(`「${recipient.name}」已收到。到「运行中」查看进展。`, `${recipient.name} received your request. See Activity for progress.`)}</Text>
+        <Action compact label={w("知道了", "Dismiss")} onPress={() => notify(undefined)} />
+      </View>}
       {unavailable && <Pressable accessibilityLabel={w("查看连接状态", "Check connections")} style={s.note} accessibilityRole="button" onPress={() => setMenu("filter")}>
         <Text style={s.hint} numberOfLines={2}>{(focused ? [focused] : machines).filter(m => m.reading.state !== "ready").map(m => `${m.device.name} · ${status[m.reading.state]}`).join("　")}</Text>
       </Pressable>}
       {visible.length ? <FleetBoard key={JSON.stringify([tab, filter])} feeds={visible} tab={tab} covered={covered || !!menu} open={open} review={review} browse={feed => open(feed)} />
-        : <View style={s.fill}><Action label={w("重新核对", "Refresh")} onPress={() => bump(n => n + 1)} /></View>}
+        : <View style={s.fill}><Action label={w("刷新", "Refresh")} onPress={() => bump(n => n + 1)} /></View>}
       <View style={[s.row, s.foot]}>{tabs.map(([id, label, Icon]) => <Pressable key={id} accessibilityRole="tab" accessibilityState={{ selected: id === tab }} style={[s.fill, s.touch, s.wrap]} onPress={() => selectTab(id)}>
         <Icon size={17} color={tab === id ? ink.accent : ink.muted} /><Text style={tab === id ? s.actionText : s.hint}>{label}</Text>
       </Pressable>)}</View>
     </View>
     {covered && <View style={[s.screen, StyleSheet.absoluteFill]} accessibilityViewIsModal>
-      {current && ready ? detail(current, back, ready, step) : <View style={[s.inset, padding, { margin: 16 }]}>
-        {batch && !target ? <><Text style={s.hero}>{w("本批到这里", "End of this batch")}</Text>
-          <Text style={s.text}>{w(`已送达 ${batch.results.filter(x => x === "sent").length} · 已稍后 ${batch.results.filter(x => x === "snoozed").length} · 跳过或待核对 ${batch.results.filter(x => x === "skipped" || x === "pending").length}`,
-            `Received ${batch.results.filter(x => x === "sent").length} · Snoozed ${batch.results.filter(x => x === "snoozed").length} · Skipped or unconfirmed ${batch.results.filter(x => x === "skipped" || x === "pending").length}`)}</Text></>
-          : <><Text style={s.warn}>{w("来源或原题已变化，未自动转交其他电脑。", "Source or question changed. Nothing was redirected.")}</Text>
+      {current && ready ? detail(current, back, ready, step) : <View style={[s.screen, padding]}><Content><View style={[s.inset, { gap: 16 }]}>
+        {batch && !target ? <ReviewSummary sent={sent}
+          snoozed={batch.results.filter(x => x === "snoozed").length} pending={batch.results.filter(x => x === "pending").length}
+          skipped={batch.results.filter(x => x === "skipped").length} />
+          : <><Text style={s.warn}>{w("暂时打不开原问题。没有把答复发给别的电脑。", "Source or question changed. Nothing was redirected.")}</Text>
             {target && <Action label={w("跳过这一件", "Skip this item")} onPress={() => next("skipped")} />}</>}
-        <Action primary label={w("返回汇总", "Back to overview")} onPress={back} />
-      </View>}
+        <Action primary label={w("返回首页", "Back to overview")} onPress={back} />
+        {!target && !!sent && <Action label={w("查看工作进展", "View progress")} onPress={() => { selectTab("activity"); back(); }} />}
+      </View></Content></View>}
     </View>}
   </View>;
 }

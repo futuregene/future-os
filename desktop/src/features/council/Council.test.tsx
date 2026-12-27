@@ -305,18 +305,37 @@ describe("council host gate", () => {
     expect(requests.every(r => r.target === "local")).toBe(true);
   });
 
+  it("shows an example and the real action before sending, even with options closed", async () => {
+    await render();
+    const input = find<HTMLTextAreaElement>(text);
+    expect(input.placeholder).toContain("camping");
+    expect(input.value).toBe("");
+    expect(find(".cc-compose .cc-primary").textContent).toBe("Send task");
+    expect(button("Send task").disabled).toBe(true);
+    expect(container.querySelector(".cc-compose select")).toBeNull();
+    await click("Project & options");
+    await change(".cc-compose select", "explore");
+    await click("Project & options");
+    expect(input.placeholder).toContain("Compare");
+    expect(find(".cc-footnote").textContent).toContain(en.newSession);
+    await change(text, "Compare tents");
+    expect(mutations()).toEqual([]);
+    await click("Start discussion");
+    expect(mutations()).toMatchObject([{ input: { op: "submit", intent: "explore", text: "Compare tents" } }]);
+  });
+
   it("keeps an offline draft, checks on reconnect and never auto-dispatches", async () => {
     await render();
     await change(host, peerKey(device));
     await render({ ...device, connected: false });
     await change(text, "offline instruction");
-    expect(button("Submit").disabled).toBe(true);
+    expect(button(en.submit.delegate).disabled).toBe(true);
     await render({ ...device, agentAvailable: false });
-    expect(button("Submit").disabled).toBe(true);
+    expect(button(en.submit.delegate).disabled).toBe(true);
     await render();
     expect(find<HTMLTextAreaElement>(text).value).toBe("offline instruction");
     expect(mutations()).toEqual([]);
-    await click("Submit");
+    await click(en.submit.delegate);
     expect(mutations()).toMatchObject([{ target: "remote", input: { op: "submit", scopeId: remote.scopeId, text: "offline instruction", intent: "delegate", requestId: expect.any(String) } }]);
     expect(ipc).toHaveBeenCalledWith("remote_peer_request", { desktopId: "remote", lane: "list", command: { type: "council_request", councilRequest: mutations()[0]!.input } });
   });
@@ -329,7 +348,7 @@ describe("council host gate", () => {
       finish = resolve;
     });
     await change(text, "remote only");
-    await click("Submit");
+    await click(en.submit.delegate);
     await change(host, "");
     await act(async () => finish(remote));
     expect(container.textContent).not.toContain("Remote-only project");
@@ -536,6 +555,23 @@ describe("council decisions and evidence", () => {
     expect(mutations()).toEqual([]);
   });
 
+  it("guides the reader from one brief back to the list without calling an accepted reply completed work", async () => {
+    await render();
+    expect(find(".cc-task .cc-link").textContent).toBe("Review and reply");
+    await act(async () => find(".cc-task").click());
+    expect(find(".cc-answer").textContent).toContain(en.answerHint);
+    expect(find(".cc-answer").textContent).toContain(en.unselected);
+    expect(find(".cc-source").textContent).toBe(en.conversation);
+    await act(async () => find(".cc-option").click());
+    expect(mutations()).toEqual([]);
+    await click("Send answer");
+    expect(find(".cc-detail").textContent).toContain("Activity");
+    expect(find(".cc-detail").textContent).not.toContain("Unconfirmed");
+    await click("Back to previous page");
+    expect(find(".cc-task")).toBeDefined();
+    expect(mutations()).toHaveLength(1);
+  });
+
   it("binds the real multi-select IDs, context and supplement to one question and freezes the batch", async () => {
     local.sessions[0]!.question!.mode = "multi";
     local.sessions[0]!.question!.kind = "decision";
@@ -552,7 +588,7 @@ describe("council decisions and evidence", () => {
     expect(find<HTMLTextAreaElement>(note).value).toBe("");
     expect(button("Send answer").disabled).toBe(true);
     await click("Later");
-    expect(container.textContent).toContain("Accepted: 1 · Unconfirmed: 0 · Later: 1");
+    expect(container.textContent).toContain("Accepted: 1 · Later: 1");
     expect(mutations()).toHaveLength(1);
   });
 
@@ -581,11 +617,11 @@ describe("council decisions and evidence", () => {
       find(text).dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, isComposing: true, bubbles: true }));
     });
     expect(mutations()).toHaveLength(0);
-    await click("Submit");
-    expect(button("Submit").disabled).toBe(true);
+    await click(en.submit.delegate);
+    expect(button(en.submit.delegate).disabled).toBe(true);
     await click("Refresh");
     expect(find<HTMLTextAreaElement>(text).value).toBe("do this once");
-    await click("Submit");
+    await click(en.submit.delegate);
     expect(mutations()).toHaveLength(1);
     await click("Receipts");
     expect(container.textContent).toContain("Receipt not confirmed");
@@ -595,8 +631,8 @@ describe("council decisions and evidence", () => {
     send = async (snapshot, input) => ({ ...snapshot, receipt: { requestId: input.requestId, status: "unknown" } });
     await render();
     await change(text, "original");
-    await click("Submit");
-    expect(button("Submit").disabled).toBe(true);
+    await click(en.submit.delegate);
+    expect(button(en.submit.delegate).disabled).toBe(true);
     const first = mutations()[0]!.input;
     if (first.op !== "submit")
       throw new Error("Expected a submit request");
@@ -604,7 +640,7 @@ describe("council decisions and evidence", () => {
     await click("Refresh");
     expect(find<HTMLTextAreaElement>(text).value).toBe("");
     await change(text, "second");
-    await click("Submit");
+    await click(en.submit.delegate);
     await change(text, "newer edit");
     const second = mutations()[1]!.input;
     if (second.op !== "submit")
@@ -618,9 +654,10 @@ describe("council decisions and evidence", () => {
 
   it("separates saving an idea from assigning work and binds feedback to the original build", async () => {
     await render();
+    await click(en.options);
     await change(".cc-compose select", "idea");
     await change(text, "a note, not work");
-    await click("Submit");
+    await click("Save idea");
     await act(async () => find(".cc-output").click());
     await change("textarea[aria-label='Report a problem or suggest a change']", "Check paragraph 2");
     await click("Send feedback");
@@ -682,7 +719,8 @@ describe("council decisions and evidence", () => {
     expect(input.untilMs).toBeGreaterThanOrEqual(start + 3600000);
     expect(input.untilMs).toBeLessThanOrEqual(Date.now() + 3600000);
     await click("Later");
-    expect(container.textContent).toContain("End of this batch");
+    expect(container.textContent).toContain(en.batchEnd);
+    expect(container.textContent).toContain(en.reviewLater);
     expect(container.textContent).toContain("Deferred, still unanswered: 1");
     expect(container.textContent).toContain("Later: 1");
     expect(mutations()).toHaveLength(1);
@@ -692,10 +730,10 @@ describe("council decisions and evidence", () => {
     remote.suggestion = { projectId: "issue", reason: "reference", alternatives: [], model: "studio/editor" };
     await render();
     await change(host, peerKey(device));
-    await click("Choose target and acceptance criteria");
+    await click(en.options);
     await change(text, "Draft only");
     await change("select[aria-label='Add a reference']", "lake");
-    expect(button("Submit").disabled).toBe(true);
+    expect(button(en.submit.delegate).disabled).toBe(true);
     expect(requests.some(r => r.input.op === "suggest")).toBe(false);
     await click("Suggest routing");
     expect(requests.filter(r => r.input.op === "suggest")).toEqual([{ target: "remote", input: { op: "suggest", scopeId: remote.scopeId, text: "Draft only", phase: "implement", intent: "delegate", references: [{ id: "lake", title: "Lakeside walk · Spring edition" }] } }]);
@@ -705,17 +743,17 @@ describe("council decisions and evidence", () => {
     await click("Copy draft to Remote-only project");
     expect(find<HTMLSelectElement>(model).value).toBe("studio/editor");
     expect(find<HTMLTextAreaElement>(text).value).toBe("Draft only");
-    expect(button("Submit").disabled).toBe(false);
+    expect(button(en.submit.delegate).disabled).toBe(false);
     remote.entries[1]!.revision++;
     await click("Refresh");
-    expect(button("Submit").disabled).toBe(true);
+    expect(button(en.submit.delegate).disabled).toBe(true);
     expect(button("Suggest routing").disabled).toBe(true);
     expect(mutations()).toHaveLength(0);
   });
 
   it("does not apply a late suggestion to the changed draft or silently substitute a new session", async () => {
     await render();
-    await click("Choose target and acceptance criteria");
+    await click(en.options);
     await change(text, "early");
     let finish!: (view: CouncilSnapshot) => void;
     inspect = () => new Promise((resolve) => {
@@ -735,15 +773,15 @@ describe("council decisions and evidence", () => {
   it("suggests without dispatching and submits only confirmed cross-project reference labels", async () => {
     local.suggestion = { projectId: "issue", alternatives: [], reason: "name" };
     await render();
-    await click("Choose target and acceptance criteria");
+    await click(en.options);
     await change(text, "Review for Summit editorial");
     await click("Suggest routing");
     expect(mutations()).toEqual([]);
     await click("Copy draft to Summit editorial");
     await change("select[aria-label='Add a reference']", "report");
-    expect(button("Submit").disabled).toBe(true);
+    expect(button(en.submit.delegate).disabled).toBe(true);
     await act(async () => find(".cc-routing input[type=checkbox]").click());
-    await click("Submit");
+    await click(en.submit.delegate);
     const input = mutations()[0]!.input;
     expect(input).toMatchObject({ op: "submit", projectId: "issue", crossProject: true });
     expect(input.op === "submit" && input.references).toEqual([{ id: "report", title: "Quarterly business report" }]);
@@ -785,45 +823,45 @@ describe("council decisions and evidence", () => {
 
   it("offers only registered workspaces on the selected host, not arbitrary session directories", async () => {
     await render();
-    await click("Choose target and acceptance criteria");
+    await click(en.options);
     const selector = ".cc-compose-options:first-child label:last-child select";
     expect([...find<HTMLSelectElement>(selector).options].map(option => option.value)).toEqual(["", "local-workspace"]);
     await change(host, peerKey(device));
-    await click("Choose target and acceptance criteria");
+    await click(en.options);
     expect([...find<HTMLSelectElement>(selector).options].map(option => option.value)).toEqual(["", "remote-workspace"]);
     await change(selector, "remote-workspace");
     await change(text, "work in this folder");
-    await click("Submit");
+    await click(en.submit.delegate);
     expect(mutations()).toMatchObject([{ target: "remote", input: { op: "submit", cwd: "remote-workspace", scopeId: remote.scopeId } }]);
   });
 
   it("never restores cross-project consent on returning to a target or after adding a reference", async () => {
     await render();
-    await click("Choose target and acceptance criteria");
+    await click(en.options);
     const project = ".cc-compose-options label:first-child select";
     const add = "select[aria-label='Add a reference']";
     await change(project, "issue");
     await change(text, "compare");
     await change(add, "report");
     await act(async () => find(".cc-routing input").click());
-    expect(button("Submit").disabled).toBe(false);
+    expect(button(en.submit.delegate).disabled).toBe(false);
     await change(project, "store");
     await change(project, "issue");
-    expect(button("Submit").disabled).toBe(true);
+    expect(button(en.submit.delegate).disabled).toBe(true);
     expect(find<HTMLTextAreaElement>(text).value).toBe("compare");
     await act(async () => find(".cc-routing input").click());
     await change(add, "lake");
-    expect(button("Submit").disabled).toBe(true);
+    expect(button(en.submit.delegate).disabled).toBe(true);
     expect(requests.some(r => r.input.op === "suggest")).toBe(false);
     await act(async () => find(".cc-routing input").click());
-    await click("Submit");
+    await click(en.submit.delegate);
     const input = mutations()[0]!.input;
     expect(input.op === "submit" && input.references).toEqual([{ id: "report", title: "Quarterly business report" }, { id: "lake", title: "Lakeside walk · Spring edition" }]);
   });
 
   it("keeps work drafts isolated across project selections", async () => {
     await render();
-    await click("Choose target and acceptance criteria");
+    await click(en.options);
     const selector = ".cc-compose-options label:first-child select";
     await change(selector, "issue");
     await change(text, "for editorial");
@@ -1672,12 +1710,13 @@ describe("projects, delivered work and care", () => {
   it("separates a new duty from ordinary dispatch in the global composer", async () => {
     await render();
     await change(text, "Watch issues");
+    await click(en.options);
     await change(".cc-compose select", "duty");
-    await click("Submit");
+    await click(en.chooseProject);
     expect(container.textContent).toContain("Choose a project first");
     await change(".cc-compose-options select", "issue");
     await change(text, "Watch this issue");
-    await click("Submit");
+    await click(en.submit.duty);
     expect(find<HTMLInputElement>(".cc-detail input").value).toBe("Watch this issue");
     expect(mutations()).toEqual([]);
   });
@@ -1794,6 +1833,7 @@ describe("board shortcuts and refusal recovery", () => {
     send = async (view, input) => ({ ...view, receipt: { requestId: input.requestId, status: "unknown" } });
     await click("Send answer");
     expect(container.textContent).toContain("Unconfirmed: 1");
+    expect(container.textContent).toContain(en.checkDelivery);
     expect(mutations()).toHaveLength(2);
   });
 
@@ -1802,7 +1842,7 @@ describe("board shortcuts and refusal recovery", () => {
     session.status = "idle";
     delete session.question;
     await render();
-    await click("Choose target and acceptance criteria");
+    await click(en.options);
     const project = ".cc-compose-options label:first-child select";
     await change(project, "issue");
     await change(".cc-compose-options label:nth-child(2) select", "cover");
@@ -1830,7 +1870,7 @@ describe("board shortcuts and refusal recovery", () => {
     });
     await submit();
     expect(mutations()).toEqual([]);
-    await click("Choose target and acceptance criteria");
+    await click(en.options);
     await change(".cc-compose-options:nth-child(2) label:first-child select", "review");
     await change(".cc-compose-options:nth-child(2) label:nth-child(2) select", "studio/editor");
     await change(".cc-compose-options input", "four pages");
@@ -1989,23 +2029,23 @@ describe("routing without implicit consent", () => {
 
   it("can revoke sharing consent before sending, and never adds an empty reference", async () => {
     await render();
-    await click("Choose target and acceptance criteria");
+    await click(en.options);
     await change(project, "issue");
     await change(text, "compare");
     await change(add, "");
     expect(container.querySelector(".cc-routing input")).toBeNull();
     await change(add, "report");
     await tap(".cc-routing input");
-    expect(button("Submit").disabled).toBe(false);
+    expect(button(en.submit.delegate).disabled).toBe(false);
     await tap(".cc-routing input");
-    expect(button("Submit").disabled).toBe(true);
+    expect(button(en.submit.delegate).disabled).toBe(true);
     expect(mutations()).toEqual([]);
   });
 
   it("preserves a reference-only draft when an ambiguous suggestion offers a choice of projects", async () => {
     inspect = async view => ({ ...view, suggestion: { reason: "ambiguous", alternatives: ["issue", "store"] } });
     await render();
-    await click("Choose target and acceptance criteria");
+    await click(en.options);
     await change(project, "issue");
     await change(add, "lake");
     await change(project, "");
@@ -2024,7 +2064,7 @@ describe("routing without implicit consent", () => {
 
   it("does not change an explicit project on mismatch or transport failure, or offer to copy to itself", async () => {
     await render();
-    await click("Choose target and acceptance criteria");
+    await click(en.options);
     await change(project, "store");
     await change(text, "compare");
     inspect = async () => {
@@ -2052,17 +2092,17 @@ describe("routing without implicit consent", () => {
     send = async (view, input) => ({ ...view, receipt: { requestId: input.requestId, status: "rejected", detail: "COUNCIL_STALE" } });
     await render();
     await change(host, peerKey(device));
-    await click("Choose target and acceptance criteria");
+    await click(en.options);
     await change(".cc-compose-options label:nth-child(2) select", "cover");
     await change(text, "Keep in this conversation");
-    await click("Submit");
+    await click(en.submit.delegate);
     expect(mutations()).toMatchObject([{ target: "remote", input: { op: "submit", sessionId: "cover", sessionStamp: "unassigned-version", projectId: undefined } }]);
     expect(find(".cc-status").textContent).toContain("Check for a new question");
     remote.sessions.shift();
     await click("Refresh");
     expect(find<HTMLTextAreaElement>(text).value).toBe("Keep in this conversation");
-    expect(button("Submit").disabled).toBe(true);
-    await click("Submit");
+    expect(button(en.submit.delegate).disabled).toBe(true);
+    await click(en.submit.delegate);
     expect(mutations()).toHaveLength(1);
   });
 
@@ -2073,7 +2113,7 @@ describe("routing without implicit consent", () => {
     delete session.question;
     inspect = async view => ({ ...view, suggestion: { reason: "explicit", projectId: "issue", sessionId: "cover", alternatives: [] } });
     await render();
-    await click("Choose target and acceptance criteria");
+    await click(en.options);
     await change(project, "issue");
     await change(model, "studio/editor");
     await change(text, "same project");
@@ -2082,7 +2122,7 @@ describe("routing without implicit consent", () => {
     expect(find<HTMLTextAreaElement>(text).value).toBe("same project");
     expect(container.querySelector(model)).toBeNull();
     expect(mutations()).toHaveLength(0);
-    await click("Submit");
+    await click(en.submit.delegate);
     expect(mutations()).toMatchObject([{ input: { op: "submit", sessionId: "cover", sessionStamp: "seen-cover", projectId: "issue", text: "same project", model: undefined } }]);
   });
 });
@@ -3382,7 +3422,7 @@ describe("host-scoped Decider consent and drafting", () => {
     expect(find<HTMLSelectElement>(".cc-compose-options label:first-child select").value).toBe("issue");
     expect(find<HTMLTextAreaElement>(text).value).toBe("Review both covers");
     expect(mutations()).toEqual([]);
-    await click(en.submit);
+    await click(en.submit.delegate);
     expect(mutations()).toMatchObject([{ target: "remote", input: { op: "submit", projectId: "issue", text: "Review both covers" } }]);
   });
 

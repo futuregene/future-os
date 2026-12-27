@@ -33,6 +33,7 @@ test("restored draft data rejects wrong types and duplicate receipt IDs before a
   const key = storageKey("mac", "shot");
   const pending = { requestId: "a", slot: "answer" };
   for (const invalid of [
+    { drafts: { [slot("compose")]: { text: "Draft", intent: "unsupported" } }, pending: [] },
     { drafts: { [slot("answer")]: { text: "", selected: [1] } }, pending: [] },
     { drafts: {}, pending: [pending, pending] },
     { drafts: {}, pending: [{ ...pending, expected: "guess" }] },

@@ -110,27 +110,29 @@ function Board({ feeds, tab, covered, open, review, browse }: Props) {
   function inbox() {
     const sent = collect(feeds, d => d.briefReviews?.filter(r => r.status === "sent") ?? []).sort(newest);
     const latest = sent[0];
-    const summary = [decisions.length && `${w("待决定", "Decisions")} ${decisions.length}`,
-      invitations.length && `${w("共创邀请", "Invitations")} ${invitations.length}`,
-      approvals.length && `${w("需授权", "Permissions")} ${approvals.length}`,
-      auto.length && `${w("待自动批复", "Auto-replies pending")} ${auto.length}`,
-      later.length && `${w("稍后", "Snoozed")} ${later.length}`,
-      results.length && `${w("成果", "Results")} ${results.length}`,
-      duties.length && `${w("照看待核对", "Checks to review")} ${duties.length}`].filter(Boolean).join("  ·  ");
+    const count = manual.length;
+    const summary = [approvals.length && w(`${approvals.length} 项需要授权`, `Permissions: ${approvals.length}`),
+      auto.length && w(`${auto.length} 件助手会答复`, `Auto-replies pending: ${auto.length}`),
+      later.length && w(`${later.length} 件稍后提醒`, `Snoozed: ${later.length}`),
+      results.length && w(`${results.length} 份成果`, `Results: ${results.length}`),
+      duties.length && w(`${duties.length} 件照看事项请核对`, `Checks to review: ${duties.length}`)].filter(Boolean).join(" · ");
     return <>
       <View testID="council-fleet-daily" style={s.inset}>
         <View style={s.row}>
-          <Text accessibilityRole="header" style={[s.title, s.fill]}>{w("今日简报", "Daily briefing")}</Text>
-          {manual.length > 1 && <Action testID="council-fleet-review" primary label={w("逐件看 →", "Review →")} onPress={() => review(manual)} />}
+          <Text accessibilityRole="header" style={[s.title, s.fill]}>{count
+            ? w(`${count} 件事等你答复`, count === 1 ? "1 question for you" : `${count} questions for you`)
+            : w("今日简报", "Daily briefing")}</Text>
+          {!!count && <Action testID="council-fleet-review" primary label={w("开始答复", "Review →")} onPress={() => review(manual)} />}
         </View>
-        <Text style={s.accent}>{summary || w("已载入的记录里暂无待办", "No pending items in the loaded records")}</Text>
+        {!!summary && <Text style={s.hint}>{summary}</Text>}
+        {!count && !summary && <Text style={s.hint}>{w("已收到的消息里，暂时没有需要你处理的事。点「交代工作」就可以开始。", "No pending items in the loaded records. Tap New work to get started.")}</Text>}
         {latest && <Text style={s.hint} numberOfLines={3}>{w(`最近自动答复 ${sent.length} 条 · 发送不代表完成`, `Recent auto-replies: ${sent.length} · Sent, not proof of completion`)}{"\n"}
           {latest.feed.name} · {latest.item.title}{latest.item.label && ` → ${latest.item.label}`}</Text>}
       </View>
       <Fragment key={reading.layout}>
         {section("permissions", w("需要授权", "Permissions"), approvals, sessionRow)}
-        {section("decisions", w("待决定", "Decisions"), decisions, brief)}
-        {section("invitations", w("共创邀请", "Invitations"), invitations, brief)}
+        {section("decisions", w("需要你决定", "Decisions"), decisions, brief)}
+        {section("invitations", w("想和你一起选", "Invitations"), invitations, brief)}
         {section("auto", w("等待自动批复", "Auto-reply pending"), auto, brief)}
       </Fragment>
       {section("later", w("稍后", "Snoozed"), later, brief, 2)}
@@ -176,10 +178,10 @@ function Board({ feeds, tab, covered, open, review, browse }: Props) {
   }
 
   return <Content testID="council-fleet-board" covered={covered} onViewport={today ? reading.onViewport : undefined}>
-    {partial && <Text style={s.hint}>{w("仅统计已载入的记录，更多历史请打开对应电脑。", "Loaded records only. Open a computer for more history.")}</Text>}
+    {partial && <Text style={s.hint}>{w("这里只显示部分记录。想看更早的内容，请打开对应电脑。", "Loaded records only. Open a computer for more history.")}</Text>}
     {today ? inbox() : tab === "activity" ? activity() : projects()}
     {tab !== "projects" && <>
-      {section("duties", today ? w("照看待核对", "Duties to check") : w("长期照看", "Ongoing duties"), duties, ({ feed, item: d }) => {
+      {section("duties", today ? w("请看看这些情况", "Duties to check") : w("长期照看", "Ongoing duties"), duties, ({ feed, item: d }) => {
         const states = { active: w("已启用", "Active"), draft: w("草案", "Draft"), expired: w("已到期", "Expired"), paused: w("已暂停", "Paused"), ended: w("已结束", "Ended") };
         const check = councilNeedsAttention(d);
         return <OriginCard key={key(feed, d.id)} feed={feed} title={d.title} project={projectName(feed, d.projectId)} warning={check}

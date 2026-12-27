@@ -16,7 +16,7 @@ import { answerKey, composeKey, questions, type Route, type ScreenProps, type Ta
 import { Generating, useDiscovery } from "./Discovery";
 import { Board } from "./Board";
 import { Focus } from "./Brief";
-import { Compose, EntryDetail } from "./Work";
+import { Compose, EntryDetail, workModes } from "./Work";
 import { Memory, NewProject, Project, SessionDetail } from "./Projects";
 import { Duties, DutyForm } from "./Duties";
 import { Guide, useGuide } from "./Guide";
@@ -179,10 +179,7 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
       { value: "policy", label: w("军机处设置", "Council settings") }, { value: "guide", label: w("军机处使用指南", "Council guide") },
       { value: "exit", label: w("返回会话列表", "Back to conversations") },
     ],
-    intent: [
-      { value: "idea", label: w("只记想法", "Idea only") }, { value: "explore", label: w("一起探索", "Explore together") },
-      { value: "delegate", label: w("一次委托", "Delegate once") }, { value: "duty", label: w("拟定职责", "Draft duty") },
-    ],
+    intent: workModes(w),
   };
   const key = composeKey({});
   const draft = c?.journal.drafts[key];
@@ -236,8 +233,8 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
             openProjects={() => setTab("projects")} examplesHidden={examplesHidden} hideExamples={hideExamples} />
           <View style={s.foot} onLayout={measure}>
             <View ref={compose} onLayout={measure} style={s.inputBar}>
-              <Pressable accessibilityRole="button" accessibilityLabel={w("选择意图", "Choose intent")} style={s.touch} onPress={() => setMenu("intent")}><Plus color={ink.accent} size={22} /></Pressable>
-              <TextInput style={[s.field, s.flat]} accessibilityLabel={w("本机草稿", "Local draft")} placeholder={w("想做点什么？说给我听…", "What’s on your mind?")} placeholderTextColor={ink.muted}
+              <Pressable accessibilityRole="button" accessibilityLabel={w("选择帮忙方式", "Choose intent")} style={s.touch} onPress={() => setMenu("intent")}><Plus color={ink.accent} size={22} /></Pressable>
+              <TextInput style={[s.field, s.flat]} accessibilityLabel={w("本机草稿", "Local draft")} placeholder={w("想让助手做什么？", "What do you need?")} placeholderTextColor={ink.muted}
                 value={draft?.text ?? ""} onChangeText={text => c.edit(key, { text })} />
               <Pressable accessibilityRole="button" accessibilityLabel={w("核对目标与内容", "Review target and content")} style={[s.touch, s.primary, { borderRadius: 14 }]} onPress={() => push({ page: "compose", target: {} })}><ArrowUp size={21} color={ink.page} /></Pressable>
             </View>
@@ -267,7 +264,7 @@ function Detail({ route, covered, find, step, ...props }: ScreenProps & { step?:
   const { c, push } = props;
   switch (route.page) {
     case "focus": return <Focus {...props} step={step} covered={covered} batch={route.batch} />;
-    case "compose": return <Compose {...props} target={route.target} />;
+    case "compose": return <Compose {...props} target={route.target} onDelivered={route.onDelivered} />;
     case "entry": return <EntryDetail {...props} entry={route.entry} />;
     case "project": return <Project key={route.projectId} {...props} projectId={route.projectId} covered={covered} find={find} />;
     case "session": return <SessionDetail {...props} sessionId={route.sessionId} />;

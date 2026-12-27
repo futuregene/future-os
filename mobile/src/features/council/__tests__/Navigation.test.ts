@@ -91,7 +91,7 @@ test("web replay blocks focus behind the tip, remeasures on rotation, and discar
 
 test("replaying over a brief retains its scroll, answer, and draft without a submission", async () => {
   await mount(screen()); await press("Review →");
-  await press("Dusk. Warmer and more saturated."); await input("Add a note", "hold for review");
+  await press("Dusk. Warmer and more saturated."); await input("Add a note (optional)", "hold for review");
   const brief = () => tree.root.findAllByType(ScrollView).find(x => x.props.testID === "council-brief")!;
   const original = brief();
   act(() => original.props.onScroll({ nativeEvent: { contentOffset: { y: 123 } } }));
@@ -101,7 +101,7 @@ test("replaying over a brief retains its scroll, answer, and draft without a sub
   await press("Skip");
   expect(brief()).toBe(original);
   expect(original.instance.scrollTo).toHaveBeenCalledWith({ y: 123, animated: false });
-  expect(field("Add a note").props.value).toBe("hold for review");
+  expect(field("Add a note (optional)").props.value).toBe("hold for review");
   expect(action("Submit answer").props.disabled).toBeFalsy();
   expect(mutations()).toEqual([]);
 });
@@ -133,16 +133,16 @@ test("only the same run contributes background and acceptance; returning from ch
   props.onOpenSession.mockImplementation(async (id: string) => { mockRemote.selectedSessionId = id; });
   props.renderChat.mockImplementation(action => { chat(); return action; });
   await mount(screen()); await press("Review →");
-  await input("Add a note", "not for the second question");
+  await input("Add a note (optional)", "not for the second question");
   await press("Skip this time");
-  expect(field("Add a note").props.value).toBe("");
+  expect(field("Add a note (optional)").props.value).toBe("");
   expect(messages()).toContain("Compare the actual offers");
   expect(messages()).toContain(q.background!);
   expect(messages()).toContain("Stay under 3000");
   await press("Project goals and limits");
   await press("600"); await press("Source and calculations");
   await press("Dusk. Warmer and more saturated.");
-  await input("Add a note", "keep the margins");
+  await input("Add a note (optional)", "keep the margins");
   const brief = () => tree.root.findAllByType(ScrollView).find(x => x.props.testID === "council-brief")!;
   const original = brief();
   act(() => original.props.onScroll({ nativeEvent: { contentOffset: { y: 187.75 } } }));
@@ -159,18 +159,20 @@ test("only the same run contributes background and acceptance; returning from ch
   expect(messages()).toContain("2,400 CNY");
   expect(messages()).toContain("Printer quote");
   expect(messages()).toContain(response.projects[0]!.goal);
-  expect(field("Add a note").props.value).toBe("keep the margins");
+  expect(field("Add a note (optional)").props.value).toBe("keep the margins");
   expect(api.mock.calls.at(-1)).toEqual(["mac", { op: "snapshot", scopeId: "shot" }]);
   expect(mutations()).toEqual([]);
   await press("Submit answer");
   expect(mutations()).toEqual([expect.objectContaining({ op: "answer", questionId: "cover-1", selectedIds: ["dusk"], text: "keep the margins" })]);
-  expect(messages()).toContain("Received 1 · Unconfirmed 0 · Snoozed 0 · Skipped 1");
+  expect(messages()).toContain("1 reply delivered");
+  expect(messages()).toContain("Skipped 1");
+  expect(messages()).not.toMatch(/Unconfirmed 0|Snoozed 0/);
 });
 
 test("an answer on another device during a visit invalidates old controls without replacing the old draft", async () => {
   props.onOpenSession.mockImplementation(async (id: string) => { mockRemote.selectedSessionId = id; });
   await mount(screen()); await press("Review →");
-  await press("Pine mist. Quiet hills in the morning mist."); await input("Add a note", "old");
+  await press("Pine mist. Quiet hills in the morning mist."); await input("Add a note (optional)", "old");
   const submit = action("Submit answer").props.onPress;
   const key = answerKey(questions(response)[0]!);
   await press("Open conversation");
@@ -185,7 +187,7 @@ test("an answer on another device during a visit invalidates old controls withou
   expect(mutations()).toEqual([]);
   expect((await readJournal(storageKey("mac", "shot"))).drafts[key]).toMatchObject({ selected: ["pine"], text: "old" });
   await press("Back"); await press("Review →");
-  expect(field("Add a note").props.value).toBe("");
+  expect(field("Add a note (optional)").props.value).toBe("");
   expect(action("Submit answer").props.disabled).toBeTruthy();
 });
 
@@ -257,15 +259,15 @@ test("lifecycle events recheck sign-in and invalidate old reads and confirmation
   const notify = (name: string) => act(() => { keyboard.mock.calls.find(([event]) => event === name)![1]({ endCoordinates: { height: 200 } } as never); });
   notify("keyboardDidShow"); expect(tree.root.findAllByProps({ accessibilityRole: "tab" })).toHaveLength(0);
   notify("keyboardDidHide"); expect(tree.root.findAllByProps({ accessibilityRole: "tab" }).length).toBeGreaterThan(0);
-  await press("Review →"); await input("Add a note", "keep this");
+  await press("Review →"); await input("Add a note (optional)", "keep this");
   await fire("background"); expect(action("Submit answer").props.disabled).toBeTruthy();
   await fire("active"); expect(api.mock.calls.slice(-2).map(([, req]) => req.op).sort()).toEqual(["snapshot", "status"]);
-  expect(field("Add a note").props.value).toBe("keep this");
+  expect(field("Add a note (optional)").props.value).toBe("keep this");
   await act(async () => jest.advanceTimersByTime(61_000)); expect(messages()).toContain("Last synced");
   setResponse({ ...response, scopeId: "other-account" });
   await more("refresh"); await flush();
   expect(action("Submit answer")).toBeUndefined();
-  await press("Review →"); expect(field("Add a note").props.value).toBe("");
+  await press("Review →"); expect(field("Add a note (optional)").props.value).toBe("");
   expect(mutations()).toEqual([]);
 });
 
@@ -348,7 +350,7 @@ test("an unanswered batch reports pending sends, refuses snooze and reconciles w
 test("a refused reminder leaves both the single answer and its draft available after refresh", async () => {
   response.projects[0]!.participation = "decisions";
   await mount(screen()); await tab(1); await openCard("Trail journal"); await press("Decisions 1");
-  await input("Add a note", "keep"); await press("Dusk. Warmer and more saturated.");
+  await input("Add a note (optional)", "keep"); await press("Dusk. Warmer and more saturated.");
   api.mockImplementationOnce(async (_, req) => {
     if (req.op !== "snooze") throw new Error("expected snooze");
     return { ...response, agentAvailable: false, sessions: [], receipt: { status: "rejected", requestId: req.requestId, detail: "COUNCIL_AGENT_UNAVAILABLE" } };
@@ -357,7 +359,7 @@ test("a refused reminder leaves both the single answer and its draft available a
   expect(mutations()[0]).toMatchObject({ op: "snooze", kind: "decision" });
   expect(action("Submit answer").props.disabled).toBeTruthy();
   await press("Close"); await press("Check");
-  expect(field("Add a note").props.value).toBe("keep");
+  expect(field("Add a note (optional)").props.value).toBe("keep");
   expect(action("Submit answer").props.disabled).toBeFalsy();
   await press("Submit answer"); expect(mutations()[1]).toMatchObject({ op: "answer", selectedIds: ["dusk"], text: "keep" });
 });

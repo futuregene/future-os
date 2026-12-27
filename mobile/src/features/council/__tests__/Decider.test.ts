@@ -184,7 +184,8 @@ it("warns before requesting routing, labels Decider without bypassing model, ses
   const suggestion = { ...(await shot("mac", { op: "suggest", scopeId: "shot", text: "Proof", intent: "delegate", phase: "implement" })).suggestion!, model: "team/A" };
   const confirm = dialogs(); await compose("Proof"); expect(messages()).toContain("candidate model names to the Future platform");
   expect(messages()).toContain("even if you don’t ask for a suggestion"); expect(api).toHaveBeenCalledTimes(2);
-  await press("Suggest project and model"); await input("Delegate once", "Second proof"); await confirm("draft excerpts");
+  await press("More options");
+  await press("Suggest project and model"); await input("What do you need?", "Second proof"); await confirm("draft excerpts");
   expect(api).toHaveBeenCalledTimes(2);
   for (const patch of [{ projects: [] }, { models: [] }, { decider: { enabled: true, revision: 2 } }, { policy: { ...response.policy, revision: 3 } },
     { policy: { ...response.policy, profiles: [{ model: "team/A", phases: ["implement" as const], localOnly: true }] } },
@@ -200,6 +201,7 @@ it("warns before requesting routing, labels Decider without bypassing model, ses
 
 it.each([[], ["atlas", "other"]].map(alternatives => ({ alternatives })))("accepts a checked Decider tie-break with alternatives $alternatives", async ({ alternatives }) => {
   await demo(true); const confirm = dialogs(); await compose("Which one?");
+  await press("More options");
   const suggestion = { reason: "ambiguous" as const, projectId: "atlas", alternatives, decider: true };
   for (const invalid of [{ ...suggestion, decider: false }, { ...suggestion, projectId: undefined }, { ...suggestion, projectId: "missing" }]) {
     api.mockResolvedValueOnce({ ...response, suggestion: invalid }); await press("Suggest project and model"); await confirm();

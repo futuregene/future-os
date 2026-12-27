@@ -64,7 +64,7 @@ export function Policy({ c, children }: PropsWithChildren<PolicyProps>) {
   };
   const phases = ["plan", "implement", "review"] as const;
   const valid = councilPolicyValid(current, models);
-  const options = models.map(value => ({
+  const options = [...new Set(models)].map(value => ({
     label: current.profiles.some(p => p.model === value && p.localOnly) ? `${value} · ${w("仅本机", "Local only")}` : value,
     value,
   }));

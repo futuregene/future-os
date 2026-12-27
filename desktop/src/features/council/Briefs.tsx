@@ -34,12 +34,9 @@ function QuestionCard({ item, desk, queued }: { item: Question; desk: Desk; queu
         <strong>{question.title}</strong>
         <span className="cc-excerpt">{question.context || item.context.background || item.context.request || item.summary}</span>
         <span className="cc-link">
-          {t("compare")}
+          {t("reviewReply")}
           <ArrowRight size={15} />
         </span>
-      </span>
-      <span className="cc-samples" aria-hidden="true">
-        {question.options.slice(0, 2).map(option => <span key={option.id}>{option.label}</span>)}
       </span>
     </button>
   );
