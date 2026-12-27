@@ -140,6 +140,34 @@ fn starts_only_with_host_tools_and_passes_effort_verbatim() {
 }
 
 #[test]
+fn persistent_guidance_is_local_to_the_selected_effort() {
+    let m = model(&json!({"model":"gpt-test"})).unwrap();
+    let mut target = ResolvedModelTarget::from_model(&m, String::new(), None, Some(128)).unwrap();
+    let r = request();
+    let original = thread_params(&target, &r).unwrap();
+    let host = original["developerInstructions"].as_str().unwrap();
+    assert!(host.starts_with("Host rules") && host.contains("128 tokens"));
+    assert!(!host.contains("<persistent_mode>"));
+
+    for level in [
+        "", "default", "off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
+    ] {
+        target.generation.thinking_level = "persistent".into();
+        let mut active = thread_params(&target, &r).unwrap();
+        let instructions = active["developerInstructions"].as_str().unwrap();
+        assert!(instructions.starts_with(host));
+        assert_eq!(instructions.matches("<persistent_mode>").count(), 1);
+        assert_eq!(thread_params(&target, &r).unwrap(), active);
+        active["developerInstructions"] = json!(host);
+        assert_eq!(active, original);
+
+        target.generation.thinking_level = level.into();
+        assert_eq!(thread_params(&target, &r).unwrap(), original, "{level:?}");
+    }
+    assert_eq!(r.system_prompt, "Host rules");
+}
+
+#[test]
 fn streams_public_summary_and_text_once_and_accounts_usage() {
     let mut turn = events::Turn::default();
     let mut decode = |method: &str, mut params: Value| {
