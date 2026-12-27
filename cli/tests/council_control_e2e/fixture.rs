@@ -97,7 +97,9 @@ fn configure(home: &Path, base: &str) {
 }
 
 // Run the host in a separate copy of this test binary. Both children start
-// with an allowlist, never the runner's credentials, IPC or proxy overrides.
+// with an allowlist: their own data root and the platform variables a normal
+// shell or sandbox probe needs, never the runner's credentials, IPC or proxy
+// overrides.
 fn isolated(exe: &Path, home: &Path, address: &str) -> Command {
     let mut cmd = Command::new(exe);
     cmd.env_clear()
@@ -114,8 +116,27 @@ fn isolated(exe: &Path, home: &Path, address: &str) -> Command {
         .env("RUST_LOG", "warn")
         .env("NO_PROXY", "127.0.0.1")
         .env("RUST_MIN_STACK", "8388608");
-    #[cfg(windows)]
-    cmd.env("SystemRoot", std::env::var_os("SystemRoot").unwrap());
+    // The Windows sandbox probe starts cmd/PowerShell from PATH, and Linux
+    // discovers bwrap there. Without these a normal host reports the sandbox
+    // unavailable and Council refuses tool-using dispatch.
+    for key in [
+        "PATH",
+        "PATHEXT",
+        "ComSpec",
+        "SystemRoot",
+        "SystemDrive",
+        "windir",
+        "PSModulePath",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "ProgramData",
+        "LOCALAPPDATA",
+        "APPDATA",
+    ] {
+        if let Some(value) = std::env::var_os(key) {
+            cmd.env(key, value);
+        }
+    }
     cmd
 }
 
