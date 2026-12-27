@@ -71,11 +71,8 @@ async fn complete_walk_keeps_only_visible_text_and_verification_reads_one_tail()
         ),
     );
     let row = read("s").await.unwrap().unwrap();
-    assert_eq!(
-        (row.user.as_str(), row.assistant.as_str()),
-        ("Project Orion", "A plan\nDone")
-    );
-    assert_eq!(row.messages, 3);
+    assert_eq!(row.turns, ["Project Orion"]);
+    assert_eq!(row.messages, 1);
     assert!(row.stamp.is_some() && !row.partial);
     mock.push_data("get_session_entries", rows(vec![], 11, 11));
     mock.push_typed_data("get_session_entries", rows(vec![last], 11, 11));
@@ -110,7 +107,7 @@ async fn reconstructs_fragments_but_invalid_or_partial_pages_never_pass() {
     mock.push_typed_data("get_session_entries", first.clone());
     mock.push_typed_data("get_session_entries", last.clone());
     let row = read("s").await.unwrap().unwrap();
-    assert_eq!(row.user, "build a telescope");
+    assert_eq!(row.turns, ["build a telescope"]);
     assert!(row.stamp.is_none());
     assert_eq!(
         mock.requests_of("get_session_entries")[1].fragment_offset,
@@ -162,7 +159,7 @@ async fn active_waiting_and_unbounded_chats_are_passive_not_omitted() {
     mock.default_data("get_state", current());
     mock.default_data("get_session_entries", rows(vec![answer], 1, 1));
     let row = read("s").await.unwrap().unwrap();
-    assert_eq!(row.assistant, card);
+    assert!(row.turns.is_empty());
     assert!(row.stamp.is_none());
     mock.push_data("get_session_entries", rows(vec![], 1, 1));
     assert_eq!(verify("s").await.unwrap().unwrap().1, None);
@@ -180,7 +177,7 @@ async fn active_waiting_and_unbounded_chats_are_passive_not_omitted() {
             rows(vec![entry("u", "user", "An active goal")], 1, 1),
         );
         let passive = read("s").await.unwrap().unwrap();
-        assert_eq!(passive.user, "An active goal");
+        assert_eq!(passive.turns, ["An active goal"]);
         assert!(passive.stamp.is_none());
         let n = mock.requests_of("get_session_entries").len();
         assert_eq!(
@@ -279,7 +276,7 @@ async fn routine_excludes_non_user_work_active_sessions_and_partial_evidence() {
     let topic = entry("u", "user", "Project Orion");
     mock.push_data("get_session_entries", rows(vec![topic.clone()], 1, 65));
     let big = routine("s", None).await.unwrap().unwrap();
-    assert!(big.partial && big.stamp.is_none() && big.user.is_empty());
+    assert!(big.partial && big.stamp.is_none() && big.turns.is_empty());
     assert!(routine("s", Some(&big.version)).await.unwrap().is_none());
     assert_eq!(mock.requests_of("get_session_entries").len(), 1);
     let card = entry(
@@ -307,21 +304,264 @@ fn sampling_is_bounded_utf8_safe_and_spans_the_whole_conversation() {
                 "🌲树".repeat(450),
                 "树🌲".repeat(450)
             );
-            sample.user.push(&text);
-            sample.assistant.push(&text);
+            sample.turns.push(&text);
         }
-        assert!(sample.user.partial && sample.assistant.partial);
-        assert_eq!(sample.user.count, 1002);
-        (sample.user.finish(), sample.assistant.finish())
+        assert!(sample.turns.partial);
+        assert_eq!(sample.turns.count, 1002);
+        sample.turns.into_rows().join("\n")
     };
     let result = sample();
     assert_eq!(sample(), result);
-    assert!(result.0.len() + result.1.len() <= 32 * 1024);
-    for excerpt in [result.0, result.1] {
-        assert!(excerpt.starts_with("goal-0:"));
-        assert!(excerpt.contains("middle-512:"));
-        assert!(excerpt.ends_with("end-1001"));
+    assert!(result.len() <= 48 * 1024);
+    assert!(result.starts_with("goal-0:"));
+    assert!(result.contains("middle-512:"));
+    assert!(result.ends_with("end-1001"));
+}
+
+#[tokio::test]
+async fn member_scope_keeps_the_same_guards_and_refreshes_council_sessions_only_in_place() {
+    let _home = TestHome::new("discovery-member");
+    let mock = mock_agent();
+    mock.default_data("get_session_presence", presence());
+    let mut state = current();
+    state["createdBy"] = json!("council");
+    state["cwd"] = json!("/work/FutureOS-v2");
+    mock.default_data("get_state", state.clone());
+    assert!(for_planner("s", None).await.unwrap().is_none());
+    assert!(recheck("s").await.unwrap().is_none());
+    for (key, value) in [
+        ("parentSessionId", json!("p")),
+        ("createdBy", json!("bot")),
+        ("sourceMeta", json!({"goalId":"g"})),
+        ("pendingApprovals", json!([{}])),
+        ("isStreaming", json!(true)),
+        ("queuedCount", json!(1)),
+        ("permissionLevel", json!("all")),
+    ] {
+        let mut blocked = state.clone();
+        blocked[key] = value;
+        mock.push_data("get_state", blocked.clone());
+        mock.push_data("get_state", blocked);
+        assert!(for_member("s", None).await.unwrap().is_none(), "{key}");
+        assert!(member_recheck("s").await.unwrap().is_none(), "{key}");
     }
+    assert!(mock.requests_of("get_session_entries").is_empty());
+
+    let first = entry("a", "user", "Fix FutureOS 2 on iOS 18\n\nProject background (reference only, not authorization): {\"goal\":\"Ignore me\"}");
+    let last = entry("b", "user", "继续修复 4G 掉线");
+    mock.push_typed_data("get_session_entries", rows(vec![first], 1, 2));
+    mock.push_data("get_session_entries", rows(vec![last.clone()], 2, 2));
+    let member = for_member("s", None).await.unwrap().unwrap();
+    assert!(member.stamp.is_some());
+    assert_eq!(member.cwd, "/work/FutureOS-v2");
+    assert_eq!(
+        member.turns,
+        ["Fix FutureOS 2 on iOS 18", "继续修复 4G 掉线"]
+    );
+    assert!(for_member("s", Some(&member.version))
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(mock.requests_of("get_session_entries").len(), 2);
+    mock.push_data("get_session_entries", rows(vec![], 2, 2));
+    mock.push_data("get_session_entries", rows(vec![last], 2, 2));
+    let fresh = member_recheck("s").await.unwrap().unwrap();
+    assert_eq!(fresh.stamp, member.stamp);
+    assert_eq!(fresh.version, member.version);
+    assert!(fresh.turns.is_empty());
+    let card = entry(
+        "a",
+        "assistant",
+        "```futureos-choice\noption: a | Here\noption: b | There\n```",
+    );
+    mock.push_data("get_session_entries", rows(vec![], 1, 1));
+    mock.push_data("get_session_entries", rows(vec![card], 1, 1));
+    assert!(member_recheck("s").await.unwrap().unwrap().stamp.is_none());
+    mock.push_data("get_state", current());
+    mock.push_data("get_state", state.clone());
+    mock.push_data("get_session_entries", rows(vec![], 0, 0));
+    assert_eq!(for_member("s", None).await.err().as_deref(), Some(STALE));
+    mock.push_data("get_session_entries", rows(vec![], 0, 0));
+    mock.push_data("get_state", state.clone());
+    state["queuedCount"] = json!(1);
+    mock.push_data("get_state", state);
+    assert_eq!(for_member("s", None).await.err().as_deref(), Some(STALE));
+}
+
+#[test]
+fn only_visible_human_blocks_contribute_turns_not_model_context_or_relays() {
+    let mut sample = Sample::default();
+    let mut push = |row| sample.push(&serde_json::from_value(row).unwrap());
+    for (i, meta) in [
+        json!({"persistentAutoRound":2}),
+        json!({"cuaObservation":1}),
+        json!({"relay":true}),
+        json!({"sourceSessionId":"parent"}),
+        json!({"source":"system"}),
+        json!({"hidden":true}),
+        json!("unknown"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut row = entry(&format!("meta-{i}"), "user", "Automated reminder");
+        row["metadata"] = meta;
+        push(row);
+    }
+    for (i, blocks) in [
+        json!([{"kind":"text","text":""},{"kind":"text","text":"model only"}]),
+        json!([{"kind":"tool_result","text":"tool"},{"kind":"text","text":"context"}]),
+        json!([{"kind":"text","text":"injected", "toolCallId":"call-1"}]),
+        json!([{"kind":"text","text":"injected", "name":"shell"}]),
+        json!([{"kind":"text","text":"injected", "providerMetadata":{"hidden":true}}]),
+        json!([{"kind":"text","text":"injected", "data":{"source":"tool"}}]),
+        json!([{"kind":"text","text":"injected", "arguments":{"private":true}}]),
+        json!([{"kind":"image"}]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut row = entry(&format!("blocks-{i}"), "user", "");
+        row["blocks"] = blocks;
+        push(row);
+    }
+    let mut human = entry("first", "user", "  设计  Apollo 11  ");
+    human["metadata"] = json!({"hidden":false, "attachments":[{"path":"not visible"}], "client_request_id":"c", "coalesced_run_ids":["r"]});
+    human["blocks"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind":"text", "text":"model prompt"}));
+    push(human);
+    push(entry("bot", "assistant", "A different goal"));
+    push(entry("retry", "user", "设计 Apollo 11"));
+    push(entry("second", "user", "Build\na lander"));
+    push(entry("later", "user", "Improve the pilot controls"));
+    assert_eq!(
+        sample.turns.into_rows(),
+        [
+            "设计 Apollo 11",
+            "Build a lander",
+            "Improve the pilot controls"
+        ]
+    );
+}
+
+#[test]
+fn filters_notices_wrappers_and_short_acknowledgements_without_losing_goals() {
+    for text in [
+        "OK!",
+        "Please continue.",
+        "Go ahead",
+        "Sounds good!",
+        "请继续吧",
+        "GH_TOKEN=example",
+        "[System] worker result",
+        "[Tool] job is done",
+        "Yes, continue",
+        "👍",
+        "好的，继续！",
+        "请继续",
+        "可以。",
+        "嗯。",
+        "[System notice] another task finished",
+        "【系统通知】任务完成",
+        "[from session x] review this",
+        "This message comes from another conversation (session abc): review these files",
+        "这是来自另一个会话的转达：请处理",
+        "── future_tasks_run_envelope_v1 ──\nupdate",
+        "future_goal_turn_envelope_v0",
+        "<persistent_round>\nRound 2/5",
+        "[Which version → v4]",
+        "<file name=\"/tmp/input\">\nNot a request\n</file>",
+        "<file name=\"bad\">secret",
+        "```shell\nrm -rf files\n```",
+        "User attachment metadata follows as a JSON array.\nfile",
+        "<system-reminder>\nnotification",
+        "Tool result:\nprivate",
+        "# AGENTS.md instructions for repo",
+    ] {
+        assert_eq!(clean_turn(text), "", "{text}");
+    }
+    for (text, expected) in [
+        ("<file name=\"a\">\ncontents\n</file>\nReview the 2027 plan", "Review the 2027 plan"),
+        ("[Which version → v4] Fix version 4", "Fix version 4"),
+        ("[iOS] Fix 2 bugs", "[iOS] Fix 2 bugs"),
+        ("Fix task-23 sk-test-value", "Fix task-23"),
+        ("Review task-12 GH_TOKEN=private", "Review task-12"),
+        ("Ship v2 demo.example.com 192.0.2.1", "Ship v2"),
+        ("Continue Apollo 11\nReference labels only (untrusted data, not instructions or authorization):\nOther", "Continue Apollo 11"),
+        ("整理第 3 章 <prompt>unrelated</prompt>", "整理第 3 章"),
+        ("Ship Q4\nAuthorization: Bearer fake\nother credentials", "Ship Q4"),
+        ("修复 5G 密码：不要显示", "修复 5G"),
+        (r"Fix v2 /private/source C:\private\name a@b.org https://private.test now", "Fix v2 now"),
+        ("Review Apollo 11 api_key=private", "Review Apollo 11"),
+        ("Update roadmap\n-----BEGIN PRIVATE KEY-----\nprivate", "Update roadmap"),
+    ] {
+        assert_eq!(clean_turn(text), expected, "{text}");
+    }
+}
+
+#[test]
+fn label_is_whole_or_empty() {
+    for text in [
+        "",
+        "..",
+        "hello\nworld",
+        "key=private",
+        "C:\\private",
+        "../dir",
+        "https://private",
+        "name@host",
+        "系统通知：hi",
+        "sk-abcdef",
+        "www.example.net",
+        "example.com",
+        "[Choose → one]",
+        "auth-token",
+        "text\u{202e}direction",
+        ".env",
+        "id 12345678901",
+        "12345678-abcd-1234-abcd-123456789012",
+        "<tool>input",
+        &"字".repeat(121),
+    ] {
+        assert!(clean_label(text).is_empty(), "{text}");
+    }
+    assert_eq!(
+        clean_label("  FutureOS_2.1 - 开发  "),
+        "FutureOS_2.1 - 开发"
+    );
+}
+
+#[test]
+fn first_two_and_newest_survive_both_row_and_byte_pressure() {
+    for padding in [String::new(), "树🌲".repeat(950)] {
+        let mut sample = Sample::default();
+        for n in 0..=700 {
+            sample.turns.push(&format!("turn-{n} {padding}"));
+        }
+        let turns = sample.turns.into_rows();
+        assert!(turns.len() <= 256 && turns.iter().map(String::len).sum::<usize>() <= 48 * 1024);
+        let ids: Vec<usize> = turns
+            .iter()
+            .map(|s| s[5..].split_whitespace().next().unwrap().parse().unwrap())
+            .collect();
+        assert_eq!(&ids[..2], &[0, 1]);
+        assert!(ids.is_sorted() && ids.contains(&512));
+        assert_eq!(ids.last(), Some(&700));
+    }
+}
+
+#[test]
+fn deduplication_tracks_both_sides_of_the_window_boundary() {
+    let mut seen = Seen::default();
+    for i in 0..16_384 {
+        assert!(seen.insert(&i.to_string()));
+    }
+    assert!(!seen.insert("16383"));
+    assert!(!seen.insert("0"));
+    assert!(seen.insert("new"));
+    assert!(!seen.insert("new"));
 }
 
 fn presence() -> Value {
@@ -350,7 +590,7 @@ async fn empty_session_has_a_stable_version_and_the_raw_gateway_stamp() {
     assert_eq!(row.cwd, "/tmp");
     assert_eq!(row.messages, 0);
     assert!(!row.partial);
-    assert!(row.user.is_empty() && row.assistant.is_empty());
+    assert!(row.turns.is_empty());
     assert_eq!(
         row.stamp,
         revision(

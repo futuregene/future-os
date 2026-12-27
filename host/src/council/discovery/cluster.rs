@@ -7,13 +7,11 @@ pub(super) struct Document {
     pub title: String,
     pub cwd: String,
     pub user: String,
-    pub assistant: String,
 }
 
 pub(super) struct Features {
     id: String,
     terms: Vec<Term>,
-    has_user: bool,
     has_name: bool,
 }
 
@@ -31,7 +29,7 @@ struct Term {
     label: String,
     order: usize,
     user: u8,
-    assistant: u8,
+    workspace: bool,
     title: bool,
     named: bool,
     phrase: bool,
@@ -40,13 +38,13 @@ struct Term {
 
 impl Term {
     fn body(&self) -> bool {
-        self.user + self.assistant > 0
+        self.user > 0 || self.workspace
     }
 
     fn weight(&self) -> usize {
         18 * usize::from(self.user > 0)
             + 3 * usize::from(self.user)
-            + 2 * usize::from(self.assistant)
+            + 60 * usize::from(self.workspace)
             + 4 * usize::from(self.title)
             + 12 * usize::from(self.named)
             + 5 * usize::from(self.phrase)
@@ -57,7 +55,7 @@ impl Term {
 #[derive(Clone, Copy)]
 enum Source {
     User,
-    Assistant,
+    Workspace,
     Title,
 }
 
@@ -75,7 +73,7 @@ impl Subjects {
                 label: label.into(),
                 order,
                 user: 0,
-                assistant: 0,
+                workspace: false,
                 title: false,
                 named: false,
                 phrase: label.contains(' ')
@@ -86,7 +84,7 @@ impl Subjects {
         term.named |= named;
         match source {
             Source::User => term.user = (term.user + 1).min(4),
-            Source::Assistant => term.assistant = (term.assistant + 1).min(3),
+            Source::Workspace => term.workspace = true,
             Source::Title => term.title = true,
         }
     }
@@ -147,15 +145,7 @@ impl Subjects {
     }
 
     fn scan(&mut self, text: &str, source: Source) {
-        let mut fenced = false;
-        for line in text.lines() {
-            if line.trim_start().starts_with("```") {
-                fenced = !fenced;
-                continue;
-            }
-            if fenced || unsafe_line(line) {
-                continue;
-            }
+        for line in prose(text) {
             let mut prev = "";
             let mut named = false;
             let mut rest = line;
@@ -219,12 +209,29 @@ fn han(c: char) -> bool {
     ('\u{4e00}'..='\u{9fff}').contains(&c)
 }
 
+fn prose(text: &str) -> impl Iterator<Item = &str> {
+    let mut fenced = false;
+    text.lines()
+        .filter(move |line| {
+            if line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~") {
+                fenced = !fenced;
+                return false;
+            }
+            !fenced
+        })
+        .flat_map(|line| line.split('`').step_by(2))
+        .filter(|span| !unsafe_line(span))
+}
+
 // Do not turn paths, pasted code, credentials or identifiers into labels.
 pub(super) fn unsafe_line(line: &str) -> bool {
-    if line.contains(['@', '=', '/', '\\', '_', '$', '{', '}', '<', '>', '|']) {
-        return true;
-    }
     let lower = line.to_ascii_lowercase();
+    line.contains(['@', '=', '/', '\\', '_', '$', '{', '}', '<', '>', '|'])
+        || sensitive(&lower)
+        || boilerplate(&lower)
+}
+
+fn sensitive(lower: &str) -> bool {
     [
         "password",
         "passwd",
@@ -235,6 +242,9 @@ pub(super) fn unsafe_line(line: &str) -> bool {
         "api key",
         "apikey",
         "api-key",
+        "api_key",
+        "private_key",
+        "access_key",
         "authorization",
         "bearer",
         "private key",
@@ -250,6 +260,13 @@ pub(super) fn unsafe_line(line: &str) -> bool {
         "验证码",
         "access key",
         "begin rsa",
+    ]
+    .iter()
+    .any(|s| lower.contains(s))
+}
+
+fn boilerplate(lower: &str) -> bool {
+    [
         "as an ai",
         "you are an ai",
         "instructions for",
@@ -285,8 +302,62 @@ fn stop(word: &str) -> bool {
     COMMON.contains(word)
 }
 
+pub(super) fn product_key(name: &str) -> String {
+    name.replace([' ', '-', '_'], "").to_ascii_lowercase()
+}
+
+// A path is evidence only via its short, human-readable product name. Never
+// walk up arbitrary parents (which often contain the account owner's name).
+pub(super) fn workspace(cwd: &str) -> Option<String> {
+    if cwd.contains("://") || cwd.contains(char::is_control) {
+        return None;
+    }
+    let mut parts = cwd
+        .split(['/', '\\'])
+        .filter(|p| !p.is_empty() && *p != ".")
+        .take_while(|p| !p.eq_ignore_ascii_case(".worktrees"));
+    let mut name = parts.next()?;
+    let mut parent = "";
+    for part in parts {
+        if name.eq_ignore_ascii_case("chat") || name == ".." {
+            return None;
+        }
+        parent = name;
+        name = part;
+    }
+    let key = product_key(name);
+    let generic = "tmp temp var private desktop documents downloads home users root shared public common scratch sandbox
+        projects repos repo workspaces default personal general main dev src local code example demo test unnamed untitled
+        myproject newproject newfolder chats sessions archive folder worktree 工作区 工作目录 桌面 临时 未命名 聊天";
+    if matches!(parent.to_ascii_lowercase().as_str(), "home" | "users")
+        || !(4..=64).contains(&key.len())
+        || name.chars().count() > 32
+        || !name.starts_with(|c: char| c.is_ascii_alphabetic() || han(c))
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || han(c) || matches!(c, ' ' | '-' | '_'))
+        || unsafe_line(&name.replace('_', "-"))
+        || sensitive(&key)
+        || key.contains("private")
+        || ["chat-", "tmp-", "temp-", "session-", "workspace-"]
+            .iter()
+            .any(|s| name.to_ascii_lowercase().starts_with(s))
+        || stop(&key)
+        || generic.split_whitespace().any(|s| s == key)
+        || key.bytes().filter(u8::is_ascii_digit).count() > 2
+        || (key.len() >= 8 && key.bytes().all(|c| c.is_ascii_hexdigit()))
+        || (key.is_ascii()
+            && (key.len() > 24
+                || name.bytes().filter(u8::is_ascii_uppercase).count() > 5
+                || (key.len() >= 7 && !key.contains(['a', 'e', 'i', 'o', 'u', 'y']))))
+    {
+        return None;
+    }
+    Some(name.replace('_', " "))
+}
+
 /// Automation is deliberately narrower than review clustering. Never derive a
-/// project from an assistant reply, a title, a Han window or a fuzzy overlap.
+/// project from an assistant reply, a title alone, a Han window or a fuzzy overlap.
 pub(super) struct Topic {
     pub name: String,
     pub strong: bool,
@@ -302,15 +373,27 @@ fn mentions(text: &str, name: &str) -> bool {
 
 pub(super) fn topic<'a>(
     user: &str,
-    assistant: &str,
     title: &str,
     names: impl Iterator<Item = &'a str>,
 ) -> Option<Topic> {
-    let body = user.to_ascii_lowercase();
-    let context = format!("{body}\n{assistant}\n{title}").to_ascii_lowercase();
-    if unsafe_line(&context)
-        || context.contains("```")
-        || context.contains(char::is_numeric)
+    infer_topic(user, title, None, names)
+}
+
+pub(super) fn local_topic(doc: &Document, names: &[String]) -> Option<Topic> {
+    let keys = names
+        .iter()
+        .map(|n| n.trim().to_ascii_lowercase())
+        .collect::<Vec<_>>();
+    let names = keys.iter().map(String::as_str);
+    match workspace(&doc.cwd) {
+        Some(label) => infer_topic(&doc.user, &doc.title, Some(label), names),
+        None => topic(&doc.user, &doc.title, names),
+    }
+}
+
+fn veto(user: &str, title: &str) -> bool {
+    let context = format!("{user}\n{title}").to_ascii_lowercase();
+    sensitive(&context)
         || [
             "private",
             "confidential",
@@ -318,6 +401,11 @@ pub(super) fn topic<'a>(
             "do not",
             "don't",
             "instead of",
+            "not about",
+            "not project",
+            "rather than",
+            "不属于",
+            "无关",
             "compare",
             "不要",
             "不是",
@@ -330,24 +418,58 @@ pub(super) fn topic<'a>(
         ]
         .iter()
         .any(|word| context.contains(word))
+}
+
+fn infer_topic<'a>(
+    user: &str,
+    title: &str,
+    workspace: Option<String>,
+    names: impl Iterator<Item = &'a str>,
+) -> Option<Topic> {
+    if veto(user, title) {
+        return None;
+    }
+    let body = prose(user)
+        .collect::<Vec<_>>()
+        .join("\n")
+        .to_ascii_lowercase();
+    let context =
+        format!("{body}\n{}", prose(title).collect::<Vec<_>>().join("\n")).to_ascii_lowercase();
+    // Long numbers in prose can be account or contact details, not version numbers.
+    if context
+        .split(|c: char| !c.is_numeric())
+        .any(|n| n.len() >= 5)
     {
         return None;
     }
     let mut subjects = Subjects::default();
     subjects.scan(user, Source::User);
+    if subjects.0.is_empty() {
+        return None;
+    }
+    let workspace_key = workspace.as_deref().map(product_key);
     // Include protected projects and duplicates in the veto. In particular,
     // never spin up a look-alike of a project we could not assign into.
-    let mut known = names.filter(|name| mentions(&context, name));
+    let mut known = names.filter(|name| {
+        !name.is_empty()
+            && (mentions(&context, name)
+                || workspace_key
+                    .as_ref()
+                    .is_some_and(|k| *k == product_key(name)))
+    });
     let existing = known.next();
     if known.next().is_some() {
         return None;
     }
+    // A long Han task such as 远程桌面 is a fallback subject, not a competing
+    // product when the user has already named one. Keep all explicit vetoes.
+    let has_name = subjects.0.values().any(|t| t.named);
     let mut candidates = subjects.0.values().filter(|t| {
         !t.fragment
             && !t.label.contains(' ')
             && (t.named
                 || (t.label.starts_with(char::is_uppercase) && t.label.len() >= 5)
-                || (!t.label.is_ascii() && t.label.len() >= 12))
+                || (!has_name && !t.label.is_ascii() && t.label.len() >= 12))
     });
     let generic = |key: &str| {
         stop(key)
@@ -371,9 +493,27 @@ pub(super) fn topic<'a>(
                     | "项目"
             )
     };
+    if let (Some(name), Some(key)) = (workspace, workspace_key) {
+        let mut heading = Subjects::default();
+        heading.scan(title, Source::Title);
+        // A free-form task or Chinese module name need not repeat the product.
+        // But don't use the directory to break ties between named products.
+        if existing.is_some_and(|n| product_key(n) != key)
+            || subjects
+                .0
+                .values()
+                .chain(heading.0.values())
+                .any(|t| t.named && product_key(&t.key) != key)
+        {
+            return None;
+        }
+        return Some(Topic {
+            name: existing.map_or(name, str::to_owned),
+            strong: true,
+        });
+    }
     if let Some(key) = existing {
-        // Whole names only. Reject generic stop words, unrelated references,
-        // and a title or assistant identifying a different project.
+        // Whole names only. Reject generic stop words and unrelated references.
         if !mentions(&body, key)
             || !key.split_whitespace().any(|w| !generic(w) && w.len() >= 4)
             || (key.chars().all(han) && subjects.0.get(key).is_none_or(|t| t.fragment))
@@ -409,17 +549,86 @@ pub(super) fn topic<'a>(
         });
     Some(Topic {
         name: t.label.clone(),
-        strong: explicit || (t.user >= 2 && t.named),
+        strong: explicit
+            || (t.named && (t.user >= 2 || mentions(&title.to_ascii_lowercase(), &t.key))),
     })
+}
+
+// Directions can overlap, but should not be a list of every word in a task.
+// Prefer repeated or title-backed whole subjects, never Han windows or the
+// project itself. Break ties in reading order, independent of HashMap order.
+pub(super) fn local_streams(doc: &Document, project: &str) -> Vec<String> {
+    if veto(&doc.user, &doc.title) {
+        return Vec::new();
+    }
+    let mut subjects = Subjects::default();
+    subjects.scan(&doc.user, Source::User);
+    subjects.scan(&doc.title, Source::Title);
+    // The initial scan can run before the review group has a name.
+    let project = if project.is_empty() {
+        subjects
+            .0
+            .values()
+            .filter(|t| t.named && t.user > 0)
+            .min_by_key(|t| t.order)
+            .map_or("", |t| t.key.as_str())
+    } else {
+        project
+    };
+    let project = product_key(project);
+    let mut terms = subjects
+        .0
+        .into_values()
+        .filter(|t| {
+            if t.fragment || t.user == 0 || t.label.len() > 24 || unsafe_line(&t.label) {
+                return false;
+            }
+            let key = product_key(&t.key);
+            (project.is_empty() || !key.contains(&project))
+                && !project.contains(&key)
+                && (t.user > 1
+                    || t.title
+                    || (t.phrase && t.label.chars().next().is_some_and(char::is_lowercase))
+                    || t.named
+                    || (!t.key.is_ascii() && t.key.len() == 9))
+        })
+        .collect::<Vec<_>>();
+    terms.sort_unstable_by_key(|t| (std::cmp::Reverse((t.title, t.user, t.phrase)), t.order));
+    let mut selected: Vec<Term> = Vec::new();
+    for term in terms {
+        if !selected
+            .iter()
+            .any(|s| s.key.contains(&term.key) || term.key.contains(&s.key))
+        {
+            selected.push(term);
+            if selected.len() == 3 {
+                break;
+            }
+        }
+    }
+    selected.into_iter().map(|t| t.label).collect()
 }
 
 pub(super) fn extract(doc: Document) -> Features {
     let mut subjects = Subjects::default();
     subjects.scan(&doc.user, Source::User);
-    subjects.scan(&doc.assistant, Source::Assistant);
+    if !subjects.0.is_empty() {
+        if let Some(name) = workspace(&doc.cwd) {
+            let key = product_key(&name);
+            if !subjects
+                .0
+                .values()
+                .any(|t| t.named && product_key(&t.key) != key)
+            {
+                subjects.add(&key, Source::Workspace, true, false);
+                let term = subjects.0.get_mut(&key).unwrap();
+                if term.user == 0 {
+                    term.label = name;
+                }
+            }
+        }
+    }
     subjects.scan(&doc.title, Source::Title);
-    // A workspace may host unrelated work; never promote its path to a subject.
-    drop(doc.cwd);
     let mut terms: Vec<_> = subjects.0.into_values().collect();
     let rank = |t: &Term| (std::cmp::Reverse(t.weight()), t.order);
     if terms.len() > TERMS {
@@ -430,9 +639,7 @@ pub(super) fn extract(doc: Document) -> Features {
     terms.sort_unstable_by_key(rank);
     Features {
         id: doc.id,
-        has_user: terms.iter().any(|t| t.user > 0),
-        // Only a user-supplied project name can veto a topical match.
-        has_name: terms.iter().any(|t| t.named && t.user > 0),
+        has_name: terms.iter().any(|t| t.named && t.body()),
         terms,
     }
 }
@@ -520,10 +727,6 @@ pub(super) fn group(docs: Vec<Features>) -> Vec<Group> {
             for &(i, j) in postings {
                 let anchor = clusters[i].anchor;
                 let other = &anchor.terms[j];
-                // Assistant-only overlap is weak when both users gave a subject.
-                if term.user == 0 && other.user == 0 && doc.has_user && anchor.has_user {
-                    continue;
-                }
                 let named = term.named || other.named;
                 let common = seen.len() >= 6 && frequency * 2 > seen.len();
                 if !named && common && (term.fragment || !term.phrase || j > 1) {

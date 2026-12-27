@@ -27,7 +27,7 @@ async fn discovers_from_body_without_a_prompt_then_checks_every_version_again() 
     let text =
         "Project MeadowLark. Prepare the spring exhibition. Never forward this full sentence.";
     mock.default_data("get_session_entries",json!({"total":1,"nextOffset":1,"hasMore":false,"entries":[{
-        "id":"turn","kind":"assistant","role":"assistant","runId":"r","run":{"status":"completed"},"createdAtMs":1,
+        "id":"turn","kind":"user","role":"user","runId":"r","run":{"status":"completed"},"createdAtMs":1,
         "blocks":[{"kind":"text","text":text}]
     }]}));
     let start = json!({"op":"discoverProjects","action":"start","generation":""});
@@ -174,5 +174,54 @@ async fn a_replaced_account_file_cannot_be_followed_by_a_background_read() {
     std::fs::remove_file(&account.path).unwrap();
     std::fs::rename(&original, &account.path).unwrap();
     assert_eq!(result.unwrap_err(), STORAGE);
+    sign_out().await;
+}
+
+#[tokio::test]
+async fn current_project_is_offered_as_an_append_not_a_second_project() {
+    let _home = TestHome::new("project-append");
+    let mock = mock_agent();
+    session(&mock);
+    let scope = login().await;
+    enable(&scope).await;
+    mock.default_data("get_session_entries",json!({"total":1,"nextOffset":1,"entries":[{"id":"turn","kind":"user","role":"user","run":{"status":"completed"},"createdAtMs":1,"blocks":[{"kind":"text","text":"Project MeadowLark: organize the spring show"}]}]}));
+    send(
+        &scope,
+        json!({"op":"discoverProjects","action":"start","generation":""}),
+    )
+    .await
+    .unwrap();
+    let initial = poll(&scope).await;
+    let name = &initial["discovery"]["groups"][0]["name"];
+    assert!(name.as_str().unwrap().contains("MeadowLark"));
+    let who = account::verified().await.unwrap().unwrap();
+    let db = open(&who.path).unwrap();
+    db.execute(
+        "INSERT INTO council_projects VALUES('p',2,?,'','','', 'decisions',0)",
+        [name.as_str().unwrap()],
+    )
+    .unwrap();
+    let result = poll(&scope).await;
+    let group = &result["discovery"]["groups"][0];
+    assert_eq!(group["projectId"], "p");
+    assert_eq!(group["projectRevision"], 2);
+    db.execute("UPDATE council_suggested_streams SET names='not JSON'", [])
+        .unwrap();
+    assert_eq!(
+        send(
+            &scope,
+            json!({"op":"discoverProjects","action":"poll","generation":""})
+        )
+        .await
+        .unwrap_err(),
+        STORAGE
+    );
+    // Pre-upgrade suggestions do not have stream metadata and cannot append.
+    db.execute("DELETE FROM council_suggested_streams", [])
+        .unwrap();
+    let legacy = poll(&scope).await;
+    let old = &legacy["discovery"]["groups"][0];
+    assert!(old.get("generation").is_none() && old.get("projectId").is_none());
+    assert_eq!(old["workstreams"], json!([]));
     sign_out().await;
 }

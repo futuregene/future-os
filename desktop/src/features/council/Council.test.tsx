@@ -1272,6 +1272,159 @@ describe("work settings", () => {
   });
 });
 
+describe("project workstreams", () => {
+  const all = "[data-workstream='']";
+  const layout = "[data-workstream='layout']";
+  const routes = "[data-workstream='routes']";
+  const selected = () => find(".cc-streams [aria-pressed=true]").dataset.workstream;
+  async function open() {
+    await render();
+    await click("Projects");
+    await tap(".cc-projects button");
+  }
+
+  it("counts each current conversation once and restores the filter, position and draft after reading a session or brief", async () => {
+    const project = local.projects[0]!;
+    project.workstreams![0]!.sessionIds.push("cover", "search");
+    project.workstreams!.push({ id: "empty", name: "Empty", sessionIds: ["gone"] });
+    project.sessionIds.push("other");
+    local.sessions.push({ ...local.sessions[0]!, id: "other", title: "Unsorted", question: { ...local.sessions[0]!.question!, title: "Unsorted question" } });
+    local.entries.push({ ...local.entries[1]!, id: "other-result", title: "Unsorted result", sessionId: "other" });
+    await open();
+    expect(selected()).toBe("");
+    expect([all, layout, routes].map(s => find(s).lastChild!.textContent)).toEqual(["3", "1", "2"]);
+    expect(find(".cc-detail").textContent).toContain("Unsorted question");
+    expect(find(".cc-detail").textContent).toContain("Unsorted result");
+    await tap(layout);
+    expect(find(".cc-detail").textContent).not.toContain("Unsorted");
+    expect(find(".cc-history").children).toHaveLength(1);
+    expect(find(".cc-history").textContent).toContain("Page design · Route stories");
+    expect(find(".cc-detail").textContent).toContain(local.entries[1]!.title);
+    await change(text, "Keep this draft");
+    find(".cc-scroll").scrollTop = 123;
+    await tap(".cc-history button");
+    expect(find(".cc-session-streams").textContent).toContain("Page design");
+    await click("Back");
+    expect(selected()).toBe("layout");
+    expect(find(".cc-scroll").scrollTop).toBe(123);
+    expect(find<HTMLTextAreaElement>(text).value).toBe("Keep this draft");
+    await tap(".cc-detail > .cc-item:nth-of-type(2)");
+    expect(find(".cc-brief h1").textContent).toBe(local.sessions[0]!.question!.title);
+    await click("Back");
+    expect(selected()).toBe("layout");
+    await tap(routes);
+    expect(find(".cc-history").children).toHaveLength(2);
+    await tap("[data-workstream='empty']");
+    expect(find(".cc-detail").querySelector(".cc-item")).toBeNull();
+    expect(find(".cc-history").textContent).toBe(en.stream.empty);
+    expect(button("Remove project").disabled).toBe(true);
+    await tap(all);
+    expect(find(".cc-history").textContent).toContain("Unsorted");
+    expect(mutations()).toEqual([]);
+  });
+
+  it("uses the workstream revision for management, confirms removal and drops a stale filter without moving the project", async () => {
+    const project = local.projects[0]!;
+    const name = ".cc-stream-manager input";
+    const rename = "input[aria-label='New name for Page design']";
+    await open();
+    await tap(layout);
+    await tap(".cc-stream-manager summary");
+    await change(name, "   ");
+    expect(button(en.stream.create).disabled).toBe(true);
+    await change(name, "  Translation  ");
+    await click(en.stream.create);
+    await change(rename, "  Print  ");
+    await click(en.stream.rename);
+    project.workstreamRevision = 6;
+    project.workstreams![0]!.name = "Print";
+    await click("Refresh");
+    expect(selected()).toBe("layout");
+    expect(find(layout).textContent).toContain("Print");
+    expect(find<HTMLInputElement>(name).value).toBe("");
+    await click(en.stream.remove);
+    expect(mutations()).toHaveLength(2);
+    await click("Confirm: Remove workstream");
+    project.workstreams!.shift();
+    project.workstreamRevision = 7;
+    await click("Refresh");
+    expect(selected()).toBe("");
+    expect(find(".cc-history").textContent).toContain(local.sessions[0]!.title);
+    const base = { op: "workstream", projectId: "issue", revision: 5 };
+    expect(mutations().map(r => r.input)).toMatchObject([
+      { ...base, action: "create", name: "Translation" },
+      { ...base, action: "rename", id: "layout", name: "Print" },
+      { ...base, action: "remove", id: "layout", revision: 6 },
+    ]);
+  });
+
+  it("saves an exact manual set including none, refreshes stale edits and resets even after all directions disappear", async () => {
+    const project = local.projects[0]!;
+    const first = ".cc-session-streams input";
+    await open();
+    await tap(layout);
+    await tap(".cc-history button");
+    await tap(first);
+    await tap(".cc-session-streams label:last-child input");
+    await click(en.stream.save);
+    project.manualWorkstreams = ["cover"];
+    project.workstreams!.forEach(s => s.sessionIds = []);
+    project.workstreamRevision = 6;
+    await click("Refresh");
+    expect(find(".cc-session-streams").textContent).toContain(en.stream.manual);
+    await tap(first);
+    await tap(".cc-session-streams label:last-child input");
+    await click(en.stream.save);
+    project.workstreamRevision = 7;
+    delete project.workstreams;
+    await click("Refresh");
+    await click(en.stream.reset);
+    project.manualWorkstreams = [];
+    project.workstreamRevision = 8;
+    await click("Refresh");
+    expect(container.querySelector(".cc-session-streams")).toBeNull();
+    const base = { op: "workstream", projectId: "issue", sessionId: "cover" };
+    expect(mutations().map(r => r.input)).toMatchObject([
+      { ...base, action: "set", revision: 5, ids: [] },
+      { ...base, action: "set", revision: 6, ids: ["layout", "routes"] },
+      { ...base, action: "reset", revision: 7 },
+    ]);
+  });
+
+  it("keeps unconfirmed changes locked by project without storing names and never leaks filters across hosts", async () => {
+    send = async () => {
+      throw new Error("response lost");
+    };
+    await open();
+    await tap(layout);
+    await change(".cc-stream-manager input", "Confidential label");
+    await click(en.stream.create);
+    expect(find(".cc-status").textContent).toContain(en.unconfirmed);
+    expect(button(en.stream.remove).disabled).toBe(true);
+    expect(JSON.stringify(localStorage)).not.toContain("Confidential label");
+    await change(host, peerKey(device));
+    await click("Projects");
+    await tap(".cc-projects button");
+    expect(selected()).toBe("");
+    expect(button(en.stream.remove).disabled).toBe(false);
+    await render({ ...device, control: "standby" });
+    expect(button(en.stream.remove).disabled).toBe(true);
+    await tap(layout);
+    await tap(".cc-history button");
+    expect(button(en.stream.save).disabled).toBe(true);
+    expect(mutations()).toHaveLength(1);
+  });
+
+  it("hides filtering and membership on old hosts even if names remain in a partial projection", async () => {
+    delete local.projects[0]!.workstreamRevision;
+    await open();
+    expect(container.querySelector(".cc-streams, .cc-stream-manager")).toBeNull();
+    expect(find(".cc-history").textContent).not.toContain("Page design");
+    await tap(".cc-history button:last-child");
+    expect(container.querySelector(".cc-session-streams")).toBeNull();
+  });
+});
+
 describe("projects, delivered work and care", () => {
   it("opens a project decision directly, edits its agreement, and requires a separate choice to reassign the conversation", async () => {
     await render();
@@ -1623,7 +1776,7 @@ describe("changing projections", () => {
     expect(find(".cc-task + .cc-task").textContent).toContain("printer sent two quotes");
     await click("All briefs");
     const filter = ".cc-filters select[aria-label=Filter]";
-    for (const [value, count] of [["decision", 1], ["invite", 1], ["output", 2], ["unseen", 15]] as const) {
+    for (const [value, count] of [["decision", 1], ["invite", 1], ["output", 2], ["unseen", local.sessions.length + local.entries.length - 1]] as const) {
       await change(filter, value);
       expect(container.querySelectorAll(".cc-tile")).toHaveLength(count);
     }
@@ -2269,6 +2422,66 @@ describe("history discovery", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     localStorage.removeItem(councilTourKey);
+  });
+
+  it.each(["en", "zh"])("previews the %s demo directions and confirms the exact existing project, revision and generation", async (lang) => {
+    const original = window.location.href;
+    try {
+      window.history.replaceState({}, "", `?council=1&lang=${lang}&suggestions=1`);
+      local = councilShot({ op: "snapshot", scopeId: `shot-ideas-${lang}` }, `ideas-${lang}`);
+    }
+    finally {
+      window.history.replaceState({}, "", original);
+    }
+    localStorage.setItem(councilTourKey, "1");
+    await render();
+    await click("Projects");
+    const project = local.projects[0]!;
+    const label = `Add to ${project.name} (1)`;
+    expect(find(".cc-idea").textContent).toContain(project.workstreams!.map(s => s.name).join(" · "));
+    expect(find(".cc-idea").querySelector("input:not([type=checkbox])")).toBeNull();
+    await click(label);
+    expect(mutations()).toEqual([]);
+    await click(`Confirm: ${label}`);
+    expect(mutations()).toMatchObject([{ input: { op: "createFromSessions", projectId: "issue", projectRevision: 2, generation: "spring", name: project.name, sessions: [{ id: "map", stamp: "map-v1" }] } }]);
+    expect(mutations()[0]!.input).not.toHaveProperty("workstreams");
+  });
+
+  it("invalidates confirmation across scans and project revisions and blocks missing, paused or outdated targets", async () => {
+    const project = local.projects[0]!;
+    const idea = { ...group(project.name), projectId: project.id, projectRevision: project.revision, generation: "g1" };
+    local.discovery = scan("ready", { count: 1, pages: 1, groups: [idea] });
+    localStorage.setItem(councilTourKey, "1");
+    await render();
+    await click("Projects");
+    const label = `Add to ${project.name} (1)`;
+    await click(label);
+    idea.generation = local.discovery.generation = "g2";
+    await click("Refresh");
+    await click(label);
+    idea.projectRevision = ++project.revision;
+    await click("Refresh");
+    expect(button(label).disabled).toBe(false);
+    for (const patch of [{ projectRevision: 2 }, { projectRevision: 3, projectId: "gone" }, { projectId: project.id }]) {
+      Object.assign(idea, patch);
+      project.paused = patch.projectId === project.id;
+      await click("Refresh");
+      expect(button(label).disabled).toBe(true);
+      expect(find(".cc-idea").textContent).toContain(en.scan.changed);
+    }
+    expect(mutations()).toEqual([]);
+  });
+
+  it("carries the generation when creating a renamed proposal without an existing destination", async () => {
+    local.discovery = scan("ready", { count: 1, pages: 1, groups: [{ ...group("Guide"), generation: "g1" }] });
+    localStorage.setItem(councilTourKey, "1");
+    await render();
+    await click("Projects");
+    await change(".cc-idea input", "Travel");
+    await click("Create project (1)");
+    await click("Confirm: Create project (1)");
+    expect(mutations()[0]!.input).toMatchObject({ op: "createFromSessions", name: "Travel", generation: "g1" });
+    expect(mutations()[0]!.input).not.toHaveProperty("projectId");
   });
 
   it("starts only in a visible reader, waits for a real page and keeps the board separate from suggestions", async () => {

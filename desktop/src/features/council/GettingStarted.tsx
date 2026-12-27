@@ -1,4 +1,4 @@
-import type { CouncilQuestion, CouncilSession } from "@future-os/remote-protocol";
+import type { CouncilDiscovery, CouncilQuestion } from "@future-os/remote-protocol";
 import type { Desk } from "./navigation";
 import { councilCreateProject, councilExamples, councilProjectIdeas } from "@future-os/remote-protocol";
 import { ArrowRight, Calculator, CalendarDays, Check, ChevronDown, FolderPlus, Headphones } from "lucide-react";
@@ -81,20 +81,38 @@ export function ProjectInvite({ desk, open }: { desk: Desk; open: () => void }) 
   );
 }
 
-function ProjectIdea({ desk, name, sessions }: { desk: Desk; name: string; sessions: CouncilSession[] }) {
+type Idea = CouncilDiscovery["groups"][number];
+
+function ProjectIdea({ desk, idea }: { desk: Desk; idea: Idea }) {
+  const { name, sessions, workstreams, projectId, projectRevision, generation } = idea;
   const { t } = useTranslation("council");
   const [title, setTitle] = useState(name);
   const [omit, setOmit] = useState<string[]>([]);
   const chosen = sessions.filter(s => s.submitStamp && !omit.includes(s.id));
-  const change = councilCreateProject(title, chosen);
   const { board } = desk;
-  const duplicate = board.snapshot.projects.some(p => p.name.trim().toLowerCase() === change.name.toLowerCase());
+  const adding = projectId !== undefined;
+  const project = board.snapshot.projects.find(p => p.id === projectId);
+  const stale = adding && (!project || project.paused || project.revision !== projectRevision);
+  const change = councilCreateProject(project?.name ?? title, chosen);
+  if (projectId !== undefined)
+    change.projectId = projectId;
+  if (projectRevision !== undefined)
+    change.projectRevision = projectRevision;
+  if (generation !== undefined)
+    change.generation = generation;
+  const duplicate = !adding && board.snapshot.projects.some(p => p.name.trim().toLowerCase() === change.name.toLowerCase());
   return (
     <article className="cc-panel cc-pad cc-idea">
-      <label>
-        {t("start.name")}
-        <input maxLength={120} value={title} onChange={e => setTitle(e.target.value)} />
-      </label>
+      {adding
+        ? <h3>{change.name}</h3>
+        : (
+            <label>
+              {t("start.name")}
+              <input maxLength={120} value={title} onChange={e => setTitle(e.target.value)} />
+            </label>
+          )}
+      {stale && <small className="cc-warn">{t("scan.changed")}</small>}
+      {!!workstreams?.length && <small>{t("scan.streams", { names: workstreams.join(" · ") })}</small>}
       {duplicate && <small className="cc-warn">{t("start.taken")}</small>}
       <div>
         {sessions.map(s => (
@@ -106,10 +124,10 @@ function ProjectIdea({ desk, name, sessions }: { desk: Desk; name: string; sessi
         ))}
       </div>
       <Confirm
-        key={JSON.stringify(change)}
-        label={t("start.create", { n: chosen.length })}
+        key={JSON.stringify([change, stale])}
+        label={adding ? t("scan.add", { name: change.name, n: chosen.length }) : t("start.create", { n: chosen.length })}
         detail={[board.host, change.name, ...chosen.map(s => s.title)].join(" · ")}
-        disabled={duplicate || !change.name || !chosen.length || !board.canSend || board.locked(change)}
+        disabled={stale || duplicate || !change.name || !chosen.length || !board.canSend || board.locked(change)}
         onConfirm={() => void board.mutate(change)}
       />
     </article>
@@ -121,7 +139,7 @@ export function ProjectIdeas({ desk }: { desk: Desk }) {
   const { discovery } = desk;
   if (discovery && (discovery.failed || discovery.data.state !== "ready"))
     return null;
-  const ideas = discovery ? discovery.data.groups : councilProjectIdeas(desk.board.snapshot);
+  const ideas: Idea[] = discovery ? discovery.data.groups : councilProjectIdeas(desk.board.snapshot);
   if (!ideas.length)
     return null;
   return (
@@ -136,7 +154,10 @@ export function ProjectIdeas({ desk }: { desk: Desk }) {
         </>
       )}
       <div className="cc-projects">
-        {ideas.map(idea => <ProjectIdea key={JSON.stringify([desk.board.binding, idea.name, idea.sessions.map(s => [s.id, s.submitStamp])])} desk={desk} {...idea} />)}
+        {ideas.map((idea) => {
+          const key = [desk.board.binding, discovery?.data.generation, idea.generation, idea.projectId, idea.projectRevision, idea.name, idea.workstreams, idea.sessions.map(s => [s.id, s.submitStamp])];
+          return <ProjectIdea key={JSON.stringify(key)} desk={desk} idea={idea} />;
+        })}
       </div>
     </section>
   );

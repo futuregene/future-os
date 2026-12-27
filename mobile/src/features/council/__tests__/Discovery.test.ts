@@ -4,6 +4,8 @@ import {
 } from "./harness";
 import { act } from "react-test-renderer";
 import { AppState, Switch } from "react-native";
+import { councilShotRequest } from "../../../../shot/mock/council";
+import { AppAlert } from "../../../components/appAlerts";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { councilTourKey, type CouncilDiscovery, type CouncilSnapshot } from "@future-os/remote-protocol";
 
@@ -39,6 +41,8 @@ test("only Council entry starts history analysis; results precede the guide and 
   expect(requests()).toEqual([]);
   act(() => tree.unmount()); await mount(screen());
   expect(has("council-generating")).toBe(true);
+  expect(messages()).toContain("workspace, title and up to two");
+  expect(messages()).toContain("never assistant replies");
   expect(has("council-tour")).toBe(false);
   expect(messages()).not.toContain("Trail journal");
   next(scan("running")); await flush();
@@ -90,6 +94,58 @@ test("ready visits start on Today; page navigation hides the previous page, expl
   expect(requests().at(-1)).toMatchObject({ action: "skip", generation: "g2" });
   expect(has("council-generating")).toBe(false);
   await tab(1); expect(action("Rescan")).toBeDefined(); expect(field("Project name")).toBeUndefined();
+});
+
+test("an existing project gets a named, non-editable addition with exact scope and no workstream metadata in the write", async () => {
+  const confirm = dialogs();
+  const shot = councilShotRequest(false, "?councilDiscovery=1");
+  setResponse(await shot("mac", { op: "snapshot", scopeId: "shot" }));
+  await mount(screen()); await tab(1);
+  api.mockResolvedValueOnce(await shot("mac", { op: "discoverProjects", action: "poll", generation: "sample", scopeId: "shot" }));
+  await flush();
+  expect(messages()).toMatch(/Suggested workstreams\s+·\s+Print/);
+  expect(field("Project name")).toBeUndefined(); expect(action("Create project")).toBeUndefined();
+  expect(action("Add to Trail journal").props.disabled).toBe(false);
+  await press("Add to Trail journal"); expect(mutations()).toEqual([]);
+  expect(AppAlert.alert).toHaveBeenCalledWith("Add these conversations to Trail journal?", expect.any(String), expect.any(Array));
+  await confirm("Studio\nTrail journal\n• Spring paper stock");
+  expect(mutations()).toEqual([{ op: "createFromSessions", requestId: expect.any(String), scopeId: "shot", generation: "sample",
+    projectId: "atlas", projectRevision: 1, name: "Trail journal", sessions: [{ id: "paper", stamp: "sample-paper" }] }]);
+});
+
+test.each([
+  { projectId: "missing", projectRevision: 1, paused: false }, { projectId: "atlas", projectRevision: 2, paused: false },
+  { projectId: "atlas", projectRevision: undefined, paused: false }, { projectId: "atlas", projectRevision: 1, paused: true },
+])("declines missing, stale or paused targets: $projectId revision $projectRevision paused $paused", async ({ projectId, projectRevision, paused }) => {
+  response.projects[0]!.paused = paused;
+  response.discovery = scan("ready");
+  await mount(screen()); await tab(1);
+  next(scan("ready", { count: 1, groups: [{ ...group("Trail journal"), projectId, projectRevision, generation: "g1" }] })); await flush();
+  expect(messages()).toContain("Project changed or paused"); expect(action("Add to Trail journal").props.disabled).toBe(true);
+  await press("Add to Trail journal"); expect(mutations()).toEqual([]);
+});
+
+test("a confirmation cannot outlive its generation, even when every session id is reused", async () => {
+  const confirm = dialogs();
+  response.discovery = scan("ready"); await mount(screen()); await tab(1);
+  const row = { ...group("Spring"), generation: "g1" };
+  next(scan("ready", { count: 1, groups: [row] })); await flush();
+  await press("Create project");
+  next(scan("ready", { generation: "g2", count: 1, groups: [{ ...row, generation: "g2", projectId: "atlas", projectRevision: 1 }] }));
+  await press("Rescan"); await confirm();
+  expect(mutations()).toEqual([]); expect(action("Add to Trail journal")).toBeDefined();
+});
+
+test("a new project retains the group generation and still rejects duplicate names", async () => {
+  const confirm = dialogs();
+  response.discovery = scan("ready"); await mount(screen()); await tab(1);
+  next(scan("ready", { count: 1, groups: [{ ...group("Spring"), generation: "g1" }] })); await flush();
+  await act(async () => field("Project name").props.onChangeText("Trail journal"));
+  expect(action("Create project").props.disabled).toBe(true);
+  await act(async () => field("Project name").props.onChangeText("  Page layout  "));
+  await press("Create project"); await confirm("Page layout");
+  expect(mutations()).toEqual([{ op: "createFromSessions", name: "Page layout", generation: "g1", sessions: [{ id: "Spring", stamp: "s-Spring" }],
+    requestId: expect.any(String), scopeId: "shot" }]);
 });
 
 test("skip queues behind the active start and uses the returned token, never the empty seed", async () => {

@@ -11,13 +11,14 @@ fn call(name: &str, args: Value) -> Value {
 fn response(name: &str, args: Value) -> Value {
     json!({"choices":[{"message":{"tool_calls":[call(name,args)]}}]})
 }
-fn docs() -> Vec<cluster::Document> {
-    vec![cluster::Document {
+fn docs() -> Vec<Input> {
+    vec![Input {
         id: "private-id".into(),
-        cwd: "/not-shared".into(),
+        workspace: Some("Example".into()),
         title: "past work".into(),
-        user: format!("{}real need", "一".repeat(400)),
-        assistant: "more details".into(),
+        turns: vec!["一".repeat(400), "real need".into(), "late detail".into()],
+        fixed: None,
+        incremental: false,
     }]
 }
 const URL: &str = "/v1/chat/completions";
@@ -39,26 +40,23 @@ async fn replays_tool_read_and_saves_only_valid_batch_members() {
         .plan(&docs(), &["Studio".into()], || std::future::ready(Ok(())))
         .await
         .unwrap();
-    assert_eq!(groups[0].ids, ["private-id"]);
+    assert_eq!(groups.groups[0].ids, ["private-id"]);
     let requests = host.requests();
     assert_eq!(requests.len(), 2);
     for (_, path, request) in &requests {
         assert_eq!(path, URL);
         assert!(!request.contains("private-id") && !request.contains("not-shared"));
-        let mut short = docs();
-        short[0].user = "甲".repeat(180) + "乙";
-        let seen = catalog(&short, &[]);
-        let head = seen["sessions"][0]["request"].as_str().unwrap();
-        let tail = seen["sessions"][0]["last"].as_str().unwrap();
-        assert_eq!(head.len(), 450);
-        assert_eq!(tail, format!("{}乙", "甲".repeat(30)));
-        let mut long = docs();
-        long[0].user = "甲".repeat(400) + "乙";
-        let seen = catalog(&long, &[]);
+        let body: Value = serde_json::from_str(request).unwrap();
+        let index: Value =
+            serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+        let summary = &index["sessions"][0];
+        assert_eq!(summary["workspace"], "Example");
         assert_eq!(
-            seen["sessions"][0]["last"],
-            format!("{}乙", "甲".repeat(89))
+            summary["userInputs"],
+            json!(["一".repeat(400), "real need"])
         );
+        assert_eq!(summary["available"], 3);
+        assert!(!index.to_string().contains("late detail"));
     }
     let v: Value = serde_json::from_str(&requests[1].2).unwrap();
     assert_eq!(v["messages"][3]["role"], "tool");
@@ -66,12 +64,12 @@ async fn replays_tool_read_and_saves_only_valid_batch_members() {
     assert!(v["messages"][3]["content"]
         .as_str()
         .unwrap()
-        .contains("real need"));
+        .contains("late detail"));
     let mut combined = vec![cluster::Group {
         name: "STUDIO".into(),
         ids: vec!["first".into()],
     }];
-    merge(&mut combined, groups);
+    merge(&mut combined, groups.groups);
     merge(
         &mut combined,
         vec![cluster::Group {
@@ -100,6 +98,7 @@ async fn no_unbounded_retry_no_redirect_and_no_read_after_cancellation() {
         .plan(&[], &[], || std::future::ready(Ok(())))
         .await
         .unwrap()
+        .groups
         .is_empty());
     host.push(URL, 200, response("read", json!({"sessions":[1]})));
     let mut remaining = 1;
@@ -133,9 +132,9 @@ async fn no_unbounded_retry_no_redirect_and_no_read_after_cancellation() {
         assert!(model.reply(&[]).await.is_err());
     }
     assert!(model
-        .plan(&docs(), &["x".repeat(140000)], || std::future::ready(
-            Ok(())
-        ))
+        .plan(&docs(), &["x".repeat(140000).as_str().into()], || {
+            std::future::ready(Ok(()))
+        })
         .await
         .is_err());
     assert_eq!(host.requests().len(), 11);
@@ -143,8 +142,8 @@ async fn no_unbounded_retry_no_redirect_and_no_read_after_cancellation() {
 
 #[test]
 fn reject_ambiguous_or_unsafe_writes_as_a_unit() {
-    assert!(finish(&docs(), vec![], vec![]).is_err());
-    assert!(finish(&docs(), vec![], vec![1, 1]).is_err());
+    assert!(finish(&docs(), vec![], vec![], vec![]).is_err());
+    assert!(finish(&docs(), vec![], vec![1, 1], vec![]).is_err());
     assert!(Planner::parse(Ok("8080/local".into())).unwrap().is_some());
     assert!(Planner::parse(Err(std::env::VarError::NotUnicode("bad".into()))).is_err());
     for g in [
@@ -177,6 +176,7 @@ fn reject_ambiguous_or_unsafe_writes_as_a_unit() {
     )
     .unwrap()
     .unwrap()
+    .groups
     .is_empty());
 }
 
@@ -284,6 +284,87 @@ async fn discovery_proposes_then_periodic_filing_commits_with_the_same_planner()
     let after = ledger::membership(&db).unwrap();
     assert_eq!(after["projects"][0]["name"], "山行春刊");
     assert_eq!(after["projects"][0]["sessionIds"], json!(["s"]));
+    // One real user turn was sufficient. A later revision only gets to
+    // refresh directions. Include a previously unseen third turn without
+    // also passing the assistant's plausible but unrelated subject.
+    let id = after["projects"][0]["id"].as_str().unwrap();
+    let presence = |rev| json!({"databaseId":"db","restoreGeneration":"gen","sessions":[{"sessionId":"s","status":"present","revision":rev}]});
+    let turn = |id: &str, kind: &str, text: &str| json!({"id":id,"kind":kind,"role":kind,"createdAtMs":1,"blocks":[{"kind":"text","text":text}],"run":{"status":"completed"}});
+    let tail = turn("e", "user", "也要检查印刷颜色");
+    let history = json!({"total":5,"nextOffset":5,"entries":[turn("a","user","为山行选封面"),turn("b","assistant","Should use another project"),turn("c","user","继续"),turn("d","user","春刊封面"),tail]});
+    let due = || {
+        db.execute("UPDATE council_organizer SET started=0", [])
+            .unwrap();
+    };
+    let fresh = || {
+        mock.push_data("get_session_entries", history.clone());
+        mock.push_data(
+            "get_session_entries",
+            json!({"entries":[],"nextOffset":5,"total":5}),
+        );
+        mock.push_data(
+            "get_session_entries",
+            json!({"entries":[tail],"nextOffset":5,"total":5}),
+        );
+    };
+    due();
+    let old = mock.requests_of("get_session_entries").len();
+    organize::tick_with(&who, configured).await.unwrap();
+    assert_eq!(mock.requests_of("get_session_entries").len(), old);
+    mock.default_data("get_session_presence", presence(12));
+    mock.default_data("get_session_entries", history.clone());
+    let result = response(
+        "finish",
+        json!({"groups":[{"name":"山行春刊","sessions":[1]}],"workstreams":[{"name":"封面","sessions":[1]},{"name":"印刷","sessions":[1]}]}),
+    );
+    for stale in [true, false] {
+        due();
+        fresh();
+        platform.push(URL, 200, result.clone());
+        if stale {
+            for rev in [12, 12, 13, 13] {
+                mock.push_data("get_session_presence", presence(rev));
+            }
+        }
+        organize::tick_with(&who, configured).await.unwrap();
+        let names = crate::council::workstreams::names(&db, id).unwrap();
+        if stale {
+            assert!(names.is_empty())
+        } else {
+            assert_eq!(names, ["封面", "印刷"]);
+        }
+        let req: Value = serde_json::from_str(&platform.requests().last().unwrap().2).unwrap();
+        let data: Value =
+            serde_json::from_str(req["messages"][1]["content"].as_str().unwrap()).unwrap();
+        let doc = &data["sessions"][0];
+        assert_eq!(doc["userInputs"], json!(["为山行选封面", "春刊封面"]));
+        assert_eq!(doc["latestInput"], "也要检查印刷颜色");
+        assert_eq!(doc["fixedProject"], "山行春刊");
+        assert!(!data.to_string().contains("Should use another project"));
+    }
+    let calls = platform.requests().len();
+    due();
+    organize::tick_with(&who, configured).await.unwrap();
+    assert_eq!(
+        platform.requests().len(),
+        calls,
+        "suggestions must not invalidate their own cache"
+    );
+    // A deferral on an existing conversation keeps its earlier directions.
+    mock.default_data("get_session_presence", presence(14));
+    due();
+    fresh();
+    platform.push(
+        URL,
+        200,
+        response("finish", json!({"groups":[],"defer":[1]})),
+    );
+    organize::tick_with(&who, configured).await.unwrap();
+    assert_eq!(
+        crate::council::workstreams::names(&db, id).unwrap(),
+        ["封面", "印刷"]
+    );
+    assert_eq!(ledger::membership(&db).unwrap(), after);
     let again = begin(&mut db, "restart", &generation).unwrap().unwrap();
     scan_with(&who, &again, Some(planner(&platform)))
         .await
@@ -293,4 +374,75 @@ async fn discovery_proposes_then_periodic_filing_commits_with_the_same_planner()
     assert!(mock.requests_of("new_session").is_empty());
     account::sign_out().await;
     crate::auth_store::clear_future_key().unwrap();
+}
+
+#[test]
+fn workstreams_overlap_but_cannot_move_or_label_deferred_members() {
+    let mut input = docs();
+    input[0].fixed = Some("Meadow".into());
+    let proposed = |name: &str, tags: Value| {
+        turn(
+            &input,
+            json!([call(
+                "finish",
+                json!({"groups":[{"name":name,"sessions":[1]}],"workstreams":tags})
+            )]),
+            &mut Vec::new(),
+        )
+    };
+    let tags = json!([{"name":"Cover","sessions":[1]},{"name":"Print","sessions":[1]},{"name":"COVER","sessions":[1]}]);
+    assert!(proposed("Other", tags.clone()).is_err());
+    assert_eq!(
+        proposed("Meadow", tags.clone()).unwrap().unwrap().streams["private-id"],
+        ["Cover", "Print"]
+    );
+    assert!(turn(
+        &input,
+        json!([call(
+            "finish",
+            json!({"groups":[],"defer":[1],"workstreams":tags})
+        )]),
+        &mut Vec::new()
+    )
+    .is_err());
+    for bad in [
+        json!([{"name":"Print","sessions":[2]}]),
+        json!([{"name":"/tmp/file","sessions":[1]}]),
+    ] {
+        assert!(proposed("Meadow", bad).is_err());
+    }
+}
+
+#[test]
+fn later_turn_is_addressable_even_after_a_long_first_message() {
+    let mut conversations = docs();
+    conversations[0].turns[0] = "雪".repeat(5000);
+    let read_turn = |n| {
+        read(
+            &conversations,
+            Read {
+                page: 0,
+                sessions: vec![1],
+                turn: Some(n),
+            },
+        )
+    };
+    assert!(read_turn(0).is_err());
+    assert!(read_turn(4).is_err());
+    assert_eq!(read_turn(3).unwrap()[0]["user"], "late detail");
+    let prior = Plan {
+        groups: vec![cluster::Group {
+            name: "Studio".into(),
+            ids: vec!["a".into(), "b".into()],
+        }],
+        streams: HashMap::from([
+            ("a".to_string(), vec!["Print".into()]),
+            ("b".to_string(), vec!["Print".into(), "Layout".into()]),
+        ]),
+    };
+    for existing in [vec![], vec![Target::from("Studio")]] {
+        let names = prior.targets(&existing);
+        assert_eq!(names.len(), 1);
+        assert_eq!(names[0].workstreams, ["Print", "Layout"]);
+    }
 }
