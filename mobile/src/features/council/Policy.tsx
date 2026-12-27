@@ -3,6 +3,7 @@ import { Text, View } from "react-native";
 import { councilPhaseModel, councilPolicyValid, councilSetPhaseModel, type CouncilImprovement, type CouncilPolicy, type CouncilTrial } from "@future-os/remote-protocol";
 import { useAppDialog } from "../../components/useAppDialog";
 import type { Controller } from "./useCouncil";
+import { ReviewSettings } from "./Review";
 import { Action, Card, Disclosure, Pick, labels, useStyles, useWords } from "./ui";
 
 type PolicyProps = { c: Pick<Controller, "host" | "data" | "send" | "blocked"> };
@@ -92,6 +93,7 @@ export function Policy({ c }: PolicyProps) {
   }
   return <View testID="council-settings" style={s.group}>
     {dialog}
+    {c.data.reviewPolicy && <ReviewSettings c={c} policy={c.data.reviewPolicy} confirm={confirm} />}
     <Text style={s.hint}>{names[policy.mode]} · {policy.frozen ? w("改进已暂停", "Frozen") : names[policy.learning]}</Text>
     <Card>
       <Text style={s.title}>{w("新会话的模型", "Models for new conversations")}</Text>

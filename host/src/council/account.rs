@@ -59,7 +59,7 @@ fn root() -> Result<PathBuf> {
 
 impl Account {
     // Bind the exact URL and key sent over the wire, not a later reread.
-    pub(super) fn decider_auth(&self) -> Result<(String, String)> {
+    pub(super) fn platform_auth(&self) -> Result<(String, String)> {
         let platform = checked_platform_url().map_err(|_| super::SCOPE)?;
         let key = future_api_key().map_err(|_| super::SCOPE)?;
         let stamp: [u8; 32] = Sha256::new()

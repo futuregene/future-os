@@ -262,7 +262,9 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
       // Scope/transport/projection failures are possible after admission.
       // Only explicit pre-admission refusals can release without a receipt.
       const reason = /\bCOUNCIL_[A-Z_]+\b/.exec(String(error))?.[0].slice("COUNCIL_".length);
-      if (reason && (/^(?:CONFLICT|INVALID|STALE|NOT_FOUND|AUTH_REQUIRED|FORBIDDEN|MODEL_UNAVAILABLE|PAUSED|TRIAL_BLOCKED|DUTY_BLOCKED|MEMORY_BLOCKED)$/.test(reason) || (change.op === "snooze" && reason === "LIMIT") || (change.op === "controlDuty" && reason === "EXPIRED")))
+      // Enabling review probes the model catalog before the host reserves a receipt.
+      const catalogOffline = change.op === "setReviewPolicy" && change.mode !== "off" && reason === "AGENT_UNAVAILABLE";
+      if (reason && (catalogOffline || /^(?:CONFLICT|INVALID|STALE|NOT_FOUND|AUTH_REQUIRED|FORBIDDEN|MODEL_UNAVAILABLE|PAUSED|TRIAL_BLOCKED|DUTY_BLOCKED|MEMORY_BLOCKED)$/.test(reason) || (change.op === "snooze" && reason === "LIMIT") || (change.op === "controlDuty" && reason === "EXPIRED")))
         book.reconcile([{ requestId, status: "rejected" }]);
       if (code === "access")
         setProjection(undefined);

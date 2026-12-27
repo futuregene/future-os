@@ -2446,6 +2446,21 @@ describe("desktop Council screenshot fixtures", () => {
     expect(fixture("second-device").read({ op: "snapshot", scopeId: "shot-second-device" }).decider?.enabled).toBe(false);
   });
 
+  it("reflects a manual answer, feedback and the effect of changing a review policy in the demo", () => {
+    window.history.replaceState({}, "", "?council=1&review=1&lang=en");
+    const manual = fixture("manual-reply");
+    const before = manual.read({ op: "snapshot", scopeId: manual.scopeId });
+    const reply = manual.mutate({ op: "answer", sessionId: "cover", questionId: "length", selectedIds: ["detailed"], text: "" });
+    expect(reply.briefReviews?.map(r => r.status)).toEqual(["answered", "sent"]);
+    const rated = manual.mutate({ op: "reviewFeedback", id: "length-review", feedback: "good" });
+    expect(rated.briefReviews?.[0]?.feedback).toBe("good");
+    expect(rated.reviewPolicy?.mode).toBe("auto");
+    const other = fixture("review-settings");
+    const updated = other.mutate({ op: "setReviewPolicy", mode: "auto", revision: 2, projectId: "issue", learn: true, model: "future/gpt-6.3-astra", dailyLimit: 10 });
+    expect(updated.reviewPolicy).toEqual({ ...before.reviewPolicy, revision: 3, dailyLimit: 10 });
+    expect(updated.briefReviews?.map(r => r.status)).toEqual(["stopped", "sent"]);
+  });
+
   it("keeps the older demo interactive without enabling Decider", () => {
     const { read, scopeId, mutate } = fixture("controls");
     expect(read({ op: "snapshot", scopeId }).projects).toEqual([]);
@@ -2474,6 +2489,408 @@ describe("desktop Council screenshot fixtures", () => {
     expect(mutate({ ...duty, action: "end" }).duties[0]?.state).toBe("ended");
     expect(mutate({ ...duty, id: "gone" }).duties[0]?.state).toBe("ended");
     expect(read({ op: "preview", id: "report", revision: 2, scopeId, artifactId: "unknown" }).preview).toBeUndefined();
+  });
+});
+
+describe("opt-in AI brief review", () => {
+  const copy = en.briefReview;
+  const settings = () => render(device, true, true);
+  const section = ".cc-review-settings";
+  const mode = ".cc-review-form > label select";
+  const project = ".cc-review-form .cc-model-grid label:first-child select";
+  const model = ".cc-review-form .cc-model-grid label:nth-child(2) select";
+  const limit = ".cc-review-form input[type=number]";
+  const learn = ".cc-review-form input[type=checkbox]";
+  const confirm = `Confirm: ${copy.save}`;
+  const astra = "future/gpt-6.3-astra";
+  const off = { revision: 1, mode: "off" as const, projectId: "", model: "", learn: false, dailyLimit: 5, today: 0, examples: 0 };
+  const review = { id: "brief-id", sessionId: "search", questionId: "search-v5", projectId: "store", model: astra, title: "Search", status: "draft" as const, selectedId: "online", label: "Online only", reason: "Less memory", updatedAtMs: 900 };
+  const open = () => tap(`${section} > summary`);
+  const refresh = () => act(async () => latest.refresh());
+  const original = window.location.href;
+  afterEach(() => window.history.replaceState({}, "", original));
+
+  it("hides the feature on an older host, selects only an active project and real Future models, confirms the exact remote settings", async () => {
+    remote.reviewPolicy = off;
+    remote.projects[1]!.paused = true;
+    remote.models.push("codex-cli/gpt-6.3-astra", "future/decider", "future/CODEX-CLI", "future/systemone", "future/", "future/a/b", "future/x..x", "future/test", astra, astra);
+    await settings();
+    expect(container.querySelector(section)).toBeNull();
+    await change(host, peerKey(device));
+    expect(find<HTMLDetailsElement>(section).open).toBe(false);
+    await open();
+    expect(find<HTMLSelectElement>(mode).value).toBe("off");
+    expect(container.querySelector(model)).toBeNull();
+    await change(mode, "draft");
+    expect(find(section).textContent).toContain(copy.draft);
+    expect(find<HTMLInputElement>(learn).checked).toBe(false);
+    expect(Array.from(find<HTMLSelectElement>(model).options, o => o.value)).toEqual(["", "future/test", astra]);
+    expect(find<HTMLSelectElement>(model).value).toBe(astra);
+    expect(Array.from(find<HTMLSelectElement>(project).options, o => o.value)).toEqual(["", "issue"]);
+    expect(button(copy.save).disabled).toBe(true);
+    await change(project, "issue");
+    await change(model, "");
+    expect(button(copy.save).disabled).toBe(true);
+    await change(model, "future/test");
+    for (const value of ["0", "31", "1.5", ""]) {
+      await change(limit, value);
+      expect(button(copy.save).disabled, value).toBe(true);
+    }
+    await change(limit, "1");
+    await click(copy.save);
+    expect(button(confirm).disabled).toBe(false);
+    await change(mode, "auto");
+    expect(container.textContent).not.toContain(confirm);
+    await change(limit, "30");
+    await tap(learn);
+    await click(copy.save);
+    for (const text of [copy.scope, copy.learning, copy.auto, copy.data, copy.cost, "Remote-only project", "future/test", "30 per day", "Studio"])
+      expect(find(section).textContent).toContain(text);
+    await click(en.cancel);
+    expect(mutations()).toEqual([]);
+    await click(copy.save);
+    send = async (view, input) => {
+      if (input.op === "setReviewPolicy") {
+        const { mode, model, projectId, learn, dailyLimit, revision } = input;
+        view.reviewPolicy = { ...off, mode, model, projectId, learn, dailyLimit, revision: revision + 1 };
+      }
+      return { ...view, receipt: { requestId: input.requestId, status: "saved" } };
+    };
+    await click(confirm);
+    expect(mutations()).toEqual([{ target: "remote", input: { op: "setReviewPolicy", requestId: expect.any(String), scopeId: remote.scopeId, revision: 1, dailyLimit: 30, learn: true, mode: "auto", projectId: "issue", model: "future/test" } }]);
+    expect(button(copy.save).disabled).toBe(true);
+    await change(limit, "2");
+    await click(copy.save);
+    expect(mutations()).toHaveLength(1);
+    await click(confirm);
+    expect(mutations()[1]!.input).toMatchObject({ revision: 2, dailyLimit: 2 });
+    remote.models = [];
+    remote.projects = [];
+    await refresh();
+    expect(find(section).textContent).toContain(copy.noModel);
+    expect(find(section).textContent).toContain(copy.noProject);
+    expect(find(`${section} summary`).textContent).toContain("issue");
+    expect(button(copy.save).disabled).toBe(true);
+    await change(mode, "off");
+    await click(copy.disable);
+    expect(mutations()[2]!.input).toMatchObject({ op: "setReviewPolicy", revision: 3, mode: "off", learn: false, model: "", projectId: "", dailyLimit: 2 });
+    expect(container.querySelector(learn)).toBeNull();
+  });
+
+  it("never substitutes another host, revision or model for an in-progress confirmation; unknown receipts lock the whole policy", async () => {
+    local.reviewPolicy = off;
+    remote.reviewPolicy = off;
+    remote.models = ["future/alpha"];
+    await settings();
+    await open();
+    await change(mode, "auto");
+    await change(project, "issue");
+    expect(find<HTMLSelectElement>(model).value).toBe("");
+    expect(button(copy.save).disabled).toBe(true);
+    await change(host, peerKey(device));
+    await open();
+    await change(mode, "draft");
+    expect(find<HTMLSelectElement>(model).value).toBe("future/alpha");
+    await change(project, "issue");
+    await click(copy.save);
+    await change(host, "");
+    expect(find<HTMLSelectElement>(mode).value).toBe("off");
+    expect(container.textContent).not.toContain(confirm);
+    local.models = [astra];
+    local.reviewPolicy = { ...off, revision: 2, mode: "draft", projectId: "issue", model: astra };
+    await refresh();
+    await open();
+    await tap(learn);
+    await click(copy.save);
+    local.reviewPolicy.revision++;
+    await refresh();
+    expect(container.textContent).not.toContain(confirm);
+    expect(find<HTMLInputElement>(learn).checked).toBe(false);
+    await change(model, "");
+    await change(model, astra);
+    await change(project, "store");
+    await click(copy.save);
+    send = async () => {
+      throw new Error("lost");
+    };
+    await click(confirm);
+    await change(mode, "auto");
+    expect(button(copy.save).disabled).toBe(true);
+    expect(mutations()).toHaveLength(1);
+    expect(JSON.stringify(localStorage)).not.toContain(astra);
+  });
+
+  it("allows turning review off after an explicit pre-admission catalog failure, but keeps a lost disable receipt locked", async () => {
+    local.reviewPolicy = { ...off, revision: 2, mode: "auto", projectId: "issue", model: astra };
+    local.models = [astra];
+    await settings();
+    await open();
+    send = async () => {
+      throw new Error("COUNCIL_AGENT_UNAVAILABLE");
+    };
+    await change(limit, "8");
+    await click(copy.save);
+    await click(confirm);
+    expect(latest.book?.pending.size).toBe(0);
+    expect(button(copy.save).disabled).toBe(false);
+    await change(mode, "off");
+    await click(copy.disable);
+    expect(latest.book?.pending.size).toBe(1);
+    expect(button(copy.disable).disabled).toBe(true);
+    expect(mutations()).toMatchObject([{ input: { op: "setReviewPolicy", mode: "auto" } }, { input: { op: "setReviewPolicy", mode: "off" } }]);
+  });
+
+  it("matches only this session, question and project; copies a verified option only on request and preserves the user's text and final say", async () => {
+    local.reviewPolicy = { ...off, mode: "draft", model: astra, projectId: "store" };
+    local.briefReviews = [{ ...review, sessionId: "elsewhere" }, { ...review, questionId: "other" }, { ...review, projectId: "issue" }];
+    await render();
+    await tap(".cc-task");
+    expect(container.querySelector(".cc-review-result")).toBeNull();
+    local.briefReviews.push(review);
+    await refresh();
+    expect(find(".cc-review-result").textContent).toContain("Less memory");
+    expect(button(en.sendAnswer).disabled).toBe(true);
+    expect(container.querySelector(".cc-option[aria-pressed=true]")).toBeNull();
+    await change(note, "Keep my note");
+    await tap(".cc-review-result .cc-link");
+    await tap(".cc-review-result .cc-link");
+    expect(find(".cc-option[aria-pressed=true]").textContent).toContain("Online only");
+    expect(find<HTMLTextAreaElement>(note).value).toBe("Keep my note");
+    expect(mutations()).toEqual([]);
+    await tap(".cc-option");
+    await click(en.sendAnswer);
+    expect(mutations()).toMatchObject([{ target: "local", input: { op: "answer", questionId: "search-v5", selectedIds: ["keep"], text: "Keep my note" } }]);
+  });
+
+  it("never applies missing or renamed options, stale decisions, multi-choice briefs or pending tool approvals", async () => {
+    local.reviewPolicy = off;
+    await render();
+    await tap(".cc-task");
+    expect(container.querySelector(".cc-review-result")).toBeNull();
+    for (const patch of [{ selectedId: "gone" }, { label: "other" }, { status: "manual" as const }]) {
+      local.briefReviews = [{ ...review, ...patch }];
+      await refresh();
+      expect(find(".cc-review-result").querySelector("button")).toBeNull();
+    }
+    local.briefReviews = [{ ...review, label: undefined }];
+    await refresh();
+    expect(find(".cc-review-result .cc-link").textContent).toContain("Online only");
+    const session = local.sessions[1]!;
+    session.status = "approval";
+    await refresh();
+    expect(container.querySelector(".cc-review-result")).toBeNull();
+    expect(find(".cc-brief").textContent).toContain(en.staleQuestion);
+    session.status = "waiting";
+    await act(async () => root.render(null));
+    session.question!.mode = "multi";
+    await render();
+    await tap(".cc-task");
+    expect(container.querySelector(".cc-review-result")).toBeNull();
+    expect(mutations()).toEqual([]);
+  });
+
+  it.each(["en", "zh"])("renders the %s exact-template demo and stops the queued review, never an answer", async (lang) => {
+    window.history.replaceState({}, "", `?council=1&review=1&lang=${lang}`);
+    const host = `review-${lang}`;
+    const scopeId = `shot-${host}`;
+    expect(councilShot({ op: "status" }, host).briefReviews).toBeUndefined();
+    local = councilShot({ op: "snapshot", scopeId }, host);
+    send = async (_, input) => (local = councilShot(input, host));
+    try {
+      await i18n.changeLanguage(lang);
+      await render();
+      await tap(".cc-task");
+      const result = find(".cc-review-result");
+      expect(result.textContent).toContain(lang === "zh" ? "自动答复等待发送" : copy.status.queued);
+      expect(result.textContent).toContain("60");
+      expect(result.textContent).toContain(astra);
+      expect(find(".cc-brief h1").textContent).toBe(lang === "zh" ? "报告要写多详细？" : "How long should the report be?");
+      expect(container.querySelector(".cc-option[aria-pressed=true]")).toBeNull();
+      await tap(".cc-review-result .cc-sub");
+      expect(mutations()).toMatchObject([{ input: { op: "stopReview", id: "length-review", scopeId } }]);
+      expect(result.textContent).toContain(lang === "zh" ? "已停止" : copy.status.stopped);
+      expect(result.querySelector(".cc-sub")).toBeNull();
+      await settings();
+      await open();
+      expect(find(section).textContent).toContain(lang === "zh" ? "工具授权" : "Tool approvals");
+      expect(find(section).textContent).toContain(lang === "zh" ? "账号积分" : "account credits");
+      expect(find(section).textContent).toContain(lang === "zh" ? "偏好样本：4" : "Preference examples: 4");
+      await tap(".cc-review-history summary");
+      await tap(".cc-review-history button:last-child");
+      expect(mutations()[1]!.input).toMatchObject({ op: "reviewFeedback", id: "layout-review", feedback: "bad" });
+      expect(find<HTMLSelectElement>(mode).value).toBe("draft");
+      expect(find(".cc-review-history button[aria-pressed=true]").textContent).toBe(lang === "zh" ? "没帮助" : copy.bad);
+      await change(mode, "off");
+      await tap(".cc-review-form button");
+      expect(local.reviewPolicy).toMatchObject({ mode: "off", learn: false, examples: 0 });
+    }
+    finally {
+      await act(async () => {
+        await i18n.changeLanguage("en");
+      });
+    }
+  });
+
+  it("requires separate confirmation to move from tool-free auto to execution on the selected remote host", async () => {
+    local.reviewPolicy = off;
+    remote.reviewPolicy = { ...off, revision: 4, projectId: "issue", mode: "auto", model: astra };
+    remote.models = [astra];
+    await settings();
+    expect(find(`${section} summary`).textContent).toContain(copy.discover);
+    await change(host, peerKey(device));
+    await open();
+    const form = find(".cc-review-form");
+    expect(find<HTMLSelectElement>(mode).value).toBe("auto");
+    expect(Array.from(find<HTMLSelectElement>(mode).options, o => o.value)).toEqual(["off", "draft", "auto", "execute"]);
+    expect(form.textContent).toContain(copy.auto);
+    expect(form.textContent).not.toContain(copy.executeData);
+    await change(limit, "9");
+    await click(copy.save);
+    expect(button(confirm).disabled).toBe(false);
+    await change(mode, "execute");
+    expect(form.textContent).not.toContain(confirm);
+    expect(form.textContent).not.toContain(copy.auto);
+    expect(form.textContent).toContain(copy.executeData);
+    expect(form.querySelector(".cc-warn")?.textContent).toBe(copy.executeWarning);
+    for (const message of ["existing workspace permissions", "acceptance criteria", "writing tests first", "One reply per assignment", "60 seconds", "external sends", "destructive actions", "tool approvals"])
+      expect(form.textContent).toContain(message);
+    await click(copy.save);
+    const consent = button(confirm).parentElement!.textContent;
+    for (const text of ["Studio", "Remote-only project", astra, copy.modes.execute, copy.executeConsent, "9 per day"])
+      expect(consent).toContain(text);
+    await click(en.cancel);
+    await change(mode, "draft");
+    expect(form.textContent).not.toContain(copy.executeWarning);
+    expect(form.textContent).not.toContain(copy.executeData);
+    await change(mode, "execute");
+    await click(copy.save);
+    expect(mutations()).toEqual([]);
+    await click(confirm);
+    expect(mutations()).toMatchObject([{ target: "remote", input: { op: "setReviewPolicy", revision: 4, mode: "execute", projectId: "issue", scopeId: remote.scopeId, dailyLimit: 9, learn: false, model: astra } }]);
+  });
+
+  it.each(["en", "zh"])("shows a real %s delegated task and handoff without requiring adoption or claiming completion", async (lang) => {
+    window.history.replaceState({}, "", `?council=1&review=1&execute=1&lang=${lang}`);
+    const host = `execute-${lang}`;
+    const scopeId = `shot-${host}`;
+    const zh = lang === "zh";
+    local = councilShot({ op: "snapshot", scopeId }, host);
+    send = async (_, input) => (local = councilShot(input, host));
+    try {
+      await i18n.changeLanguage(lang);
+      await render();
+      await tap(".cc-task");
+      expect(find(".cc-brief h1").textContent).toBe(zh ? "先写测试还是先写实现代码？" : "Which should I write first?");
+      expect(find(".cc-context").textContent).toContain(zh ? "已有搜索测试全部通过" : "Existing search tests still pass");
+      const result = find(".cc-review-result");
+      expect(result.textContent).toContain(zh ? "批复后自动继续执行原任务" : copy.execution.queued);
+      expect(result.textContent).toContain(zh ? "将选「先写测试」" : "Will choose: Tests first");
+      expect(result.textContent).toContain(zh ? "无需采纳" : "No action needed");
+      expect(find(".cc-answer").textContent).toContain(zh ? "无需提交" : copy.execution.pending);
+      expect(result.textContent).toContain("60");
+      expect(result.querySelector(".cc-link")).toBeNull();
+      expect(container.querySelector(".cc-option[aria-pressed=true]")).toBeNull();
+      expect(find(".cc-answer .cc-primary").disabled).toBe(true);
+      expect(find(".cc-review-result .cc-sub").disabled).toBe(false);
+      await settings();
+      await open();
+      expect(find(`${section} summary`).textContent).toContain(zh ? "自动批复并执行" : copy.modes.execute);
+      expect(find(".cc-review-form").textContent).toContain(zh ? "原任务和验收标准的摘录" : copy.executeData);
+      expect(find(".cc-review-form").textContent).toContain(zh ? "不提升权限" : copy.executeWarning);
+      await tap(".cc-review-history summary");
+      const sent = find(".cc-review-history article:last-child");
+      const handoff = zh ? "已批复，原会话已接手" : copy.execution.sent;
+      expect(sent.textContent).toContain(handoff);
+      expect(sent.textContent).toContain(zh ? "已选「Markdown」" : "Chose: Markdown");
+      expect(sent.textContent).not.toContain(zh ? "已完成" : "Completed");
+      expect(mutations()).toEqual([]);
+      await tap(".cc-review-history article:last-child button:last-child");
+      expect(mutations()).toMatchObject([{ input: { op: "reviewFeedback", id: "format-review", feedback: "bad" } }]);
+      expect(find<HTMLSelectElement>(mode).value).toBe("draft");
+      expect(find(".cc-review-history article:first-of-type").textContent).toContain(zh ? "已停止" : copy.status.stopped);
+      expect(sent.textContent).toContain(handoff);
+    }
+    finally {
+      await act(async () => {
+        await i18n.changeLanguage("en");
+      });
+    }
+  });
+
+  it.each([true, false])("replaces the open brief with the confirmed handoff after refresh, label: %s", async (label) => {
+    window.history.replaceState({}, "", "?council=1&review=1&execute=1&lang=en");
+    const host = `handoff-${label}`;
+    local = councilShot({ op: "snapshot", scopeId: `shot-${host}` }, host);
+    await render();
+    await tap(".cc-task");
+    expect(find(".cc-answer").textContent).toContain(copy.execution.pending);
+    const row = local.briefReviews![0]!;
+    row.status = "sent";
+    if (!label)
+      delete row.label;
+    delete local.sessions[1]!.question;
+    await refresh();
+    const brief = find(".cc-brief");
+    expect(brief.textContent).toContain(copy.execution.sent);
+    expect(brief.textContent).not.toContain(en.staleQuestion);
+    expect(brief.textContent?.includes("Chose: Tests first")).toBe(label);
+    expect(container.querySelector(".cc-answer, .cc-option")).toBeNull();
+    expect(find(".cc-source").disabled).toBe(false);
+    await click(copy.execution.continue);
+    expect(mutations()).toEqual([]);
+  });
+
+  it("stops an execution before handoff, without sending, and keeps prior tool-free records distinct", async () => {
+    window.history.replaceState({}, "", "?council=1&review=1&execute=1&lang=en");
+    const host = "stop-execute";
+    const scopeId = `shot-${host}`;
+    local = councilShot({ op: "snapshot", scopeId }, host);
+    send = async (_, input) => (local = councilShot(input, host));
+    await render();
+    await tap(".cc-task");
+    await click(copy.stop);
+    expect(mutations()).toMatchObject([{ input: { op: "stopReview", id: "order-review", scopeId } }]);
+    expect(find(".cc-review-result").textContent).toContain(copy.status.stopped);
+    expect(find(".cc-review-result").textContent).not.toContain(copy.execution.queued);
+    expect(find(".cc-review-result .cc-link").textContent).toContain("Tests first");
+    expect(button(en.sendAnswer).disabled).toBe(true);
+    local.briefReviews![1]!.execute = false;
+    await refresh();
+    await settings();
+    await open();
+    await tap(".cc-review-history summary");
+    const sent = find(".cc-review-history article:last-child");
+    expect(sent.textContent).toContain(copy.status.sent);
+    expect(sent.textContent).not.toContain(copy.execution.sent);
+  });
+
+  it("shows real host results and scoped stop/feedback controls; does not infer a rating or retry an uncertain vote", async () => {
+    remote.reviewPolicy = off;
+    remote.briefReviews = [{ ...review, status: "answered", projectId: "deleted" }, ...(["checking", "unknown", "failed", "manual", "stopped"] as const).map(status => ({ ...review, status, id: status, reason: undefined, selectedId: undefined, label: undefined }))];
+    await settings();
+    await change(host, peerKey(device));
+    await open();
+    await tap(".cc-review-history summary");
+    const history = find(".cc-review-history");
+    expect(history.textContent).toContain("deleted");
+    expect(history.textContent).toContain(copy.status.unknown);
+    expect(history.querySelectorAll("button[aria-pressed]")).toHaveLength(2);
+    expect(mutations()).toEqual([]);
+    send = async () => {
+      throw new Error("lost");
+    };
+    await click(copy.good);
+    await click(copy.cancel);
+    expect(button(copy.good).disabled).toBe(true);
+    expect(button(copy.bad).disabled).toBe(true);
+    expect(button(copy.cancel).disabled).toBe(true);
+    expect(mutations()).toMatchObject([
+      { target: "remote", input: { op: "reviewFeedback", id: "brief-id", feedback: "good", scopeId: remote.scopeId } },
+      { target: "remote", input: { op: "stopReview", id: "checking", scopeId: remote.scopeId } },
+    ]);
+    await render({ ...device, control: "standby" }, true, true);
+    expect(button(copy.good).disabled).toBe(true);
+    expect(button(copy.cancel).disabled).toBe(true);
   });
 });
 

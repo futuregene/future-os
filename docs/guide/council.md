@@ -89,6 +89,22 @@ Today highlights decisions and invitations to create together. Use All to search
 - **A new question appeared in the conversation:** Answer it or add a note to your choice. Don’t mark the question as needing rework. It isn’t a finished result.
 - **The request didn’t go through:** The conversation may have moved to another project, or another device may have changed it. Refresh and check the computer, project and conversation before deciding whether to submit again. If the versions differ, update both devices. A new assignment can’t skip an unanswered question.
 
+## Auto-reply and continue work
+
+In **Settings → Council → AI brief review**, select one active project and an available Future reviewer, such as GPT-6.3 Astra if listed. This is off by default, separate from Decider and tool approvals. Only new work assigned through Council after opt-in qualifies. Existing briefs stay yours.
+
+- **Auto-reply and execute:** Delegate both the stage and the assignment. State the task and what counts as success. For example, request a local draft with headings and sections. If the conversation asks whether to use Markdown or plain text and the reviewer is confident and passes the checks, Council sends its choice. **You don’t need to accept or send anything.** The original conversation continues writing the draft using its own model and existing workspace tool permissions. This mode also shares the checked assignment and acceptance criteria with the reviewer.
+- **Formatting only:** Choose short or detailed reports, or paragraphs or bullet points. The next turn has no tools. This never upgrades to execution automatically.
+- **Suggest only:** You choose, edit and send the reply. Copying into a draft never sends it.
+
+Execution accepts five standard single-choice questions: the two formatting choices above, tests or implementation first, local draft format, and list or grid layout for a local prototype. Exploration, read-only work, non-delegated work and missing acceptance criteria don’t qualify. This setting cannot approve other decisions, payments, external sends, publishing, deletion or permission requests. Existing tool approvals still apply.
+
+Keep the work computer online. There is at most one automatic answer per assignment. After queuing, you have at least 60 seconds to stop it. Use the stop button to intervene; editing a draft alone doesn’t stop it. Queued answers expire after 15 minutes. A handoff isn’t completion. Open the original conversation to see the result. If delivery is uncertain, check before sending anything again.
+
+The reviewer receives checked question titles, context and options, not the transcript. Set a daily limit of 1–30 attempts, resetting at midnight UTC. Failed attempts count and are not automatically retried. Review and follow-up may incur separate charges.
+
+**Learn preferences** is optional. Only your own single-choice answers without extra text and explicitly endorsed automatic answers count. The reviewer gets counts for the same project and category only. Silence is not approval. Preferences cannot grant permission. Negative feedback switches automatic replies for the project back to suggestions. It cannot recall an answer or undo completed work. Turning off learning or review clears saved preferences.
+
 ## Follow progress and use results
 
 Activity shows work in progress. Received only means the request got through. If delivery is uncertain, refresh first. **Don’t send a second copy.** Drafts stay on this device while offline. They do not automatically sync between devices.

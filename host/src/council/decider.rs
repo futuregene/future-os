@@ -117,7 +117,7 @@ pub(super) async fn ask(
         return Ok(Vec::new());
     }
     let bytes = body(state, questions)?;
-    let (platform, key) = who.decider_auth()?;
+    let (platform, key) = who.platform_auth()?;
     let client = future_http::client_builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())

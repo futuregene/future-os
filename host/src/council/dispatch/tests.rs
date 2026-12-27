@@ -399,6 +399,6 @@ async fn automatic_choice_runs_after_reservation_and_cannot_escape_the_pool() {
     );
     let mut stale = who.clone();
     stale.path = Path::new("/unrelated").into();
-    assert_eq!(stale.decider_auth().unwrap_err(), SCOPE);
+    assert_eq!(stale.platform_auth().unwrap_err(), SCOPE);
     account::sign_out().await;
 }

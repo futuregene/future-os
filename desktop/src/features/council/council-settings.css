@@ -1,5 +1,10 @@
 .cc.cc-settings { display: flex; flex-direction: column; gap: .7rem; }
-.cc-policy { container-type: inline-size; }
+.cc-policy, .cc-review-settings { container-type: inline-size; }
+.cc .cc-review-settings .cc-stack { gap: .65rem; }
+.cc .cc-model-grid .cc-review-learn { display: flex; flex-wrap: nowrap; }
+.cc-review-learn input { flex-shrink: 0; }
+.cc-review-history { border-top: 1px solid var(--cc-line); }
+.cc-review-history article { margin-top: .65rem; }
 .cc-policy h2 + p, .cc-policy h3 + small { margin-top: .25rem; }
 .cc .cc-models, .cc .cc-learning { gap: .72rem; padding: clamp(1rem, 3cqi, 1.55rem); }
 .cc-model-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .8rem; }
