@@ -137,6 +137,8 @@ interface AppsViewProps {
   /** Start a new app conversation on a paired desktop. */
   onCreateAppOnRemote?: (desktopId: string) => void;
   onSendModify: (appId: string, prompt: string, attachments?: MessageAttachment[]) => void | Promise<void>;
+  /** Send an in-app modification to an app on a paired desktop. */
+  onSendRemoteModify?: (desktopId: string, appId: string, prompt: string, attachments?: MessageAttachment[]) => void | Promise<void>;
   onReload: () => void;
   onToggleLeftPanel: () => void;
   /**
@@ -181,6 +183,7 @@ function AppsViewInner({
   onCreateApp,
   onCreateAppOnRemote,
   onSendModify,
+  onSendRemoteModify,
   onReload,
   onToggleLeftPanel,
   openRequest = null,
@@ -374,6 +377,10 @@ function AppsViewInner({
     || (remotePeer?.features.includes("apps_manage_v1") ?? false);
   const canEditActive = !remoteTarget
     || (remotePeer?.features.includes("apps_edit_v1") ?? false);
+  const remoteModify = remoteTarget && canEditActive && onSendRemoteModify
+    ? (appId: string, prompt: string, attachments?: MessageAttachment[]) =>
+        onSendRemoteModify(remoteTarget, appId, prompt, attachments)
+    : undefined;
   // Stable per desktop so opening the diagnostics dialog does not refetch on
   // every render; local uses the dialog's built-in `apps_status` adapter.
   const remoteDiagnosticsAdapter = useMemo<AppDiagnosticsAdapter | undefined>(
@@ -1450,6 +1457,7 @@ function AppsViewInner({
                 fullscreen={fullscreen}
                 onBack={() => setRemoteOpenId(null)}
                 onFullscreenChange={changeFullscreen}
+                onSendModify={remoteModify}
               />
             </div>
           )

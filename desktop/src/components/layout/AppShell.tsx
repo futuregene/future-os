@@ -30,6 +30,7 @@ import { actionNeedsConfirmation } from "../../features/apps/appActionConfirm";
 import { AppActionConfirmDialog } from "../../features/apps/AppActionConfirmDialog";
 import { AppActionResultDialog } from "../../features/apps/AppActionResultDialog";
 import { appThreadContext, callAppAction, ensureAppWorkspace, warmApps } from "../../features/apps/appsClient";
+import { sendRemoteAppModify } from "../../features/apps/remoteAppModify";
 import { useApps } from "../../features/apps/useApps";
 import { useAppsSetup } from "../../features/apps/useAppsSetup";
 import { useRemoteApps } from "../../features/apps/useRemoteApps";
@@ -1397,6 +1398,22 @@ function ReadyAppShell({
     startRemoteConversation(desktopId);
   }
 
+  // Apps page in-page modification on a paired desktop: the host resolves the
+  // app workspace and its bound conversation, then the request joins that
+  // conversation's queue as an ordinary remote prompt. Failures surface as a
+  // toast so a closed modify box never swallows the error.
+  async function handleSendRemoteAppModify(desktopId: string, appId: string, content: string, attachments?: MessageAttachment[]) {
+    try {
+      await sendRemoteAppModify(desktopId, appId, content, attachments);
+    }
+    catch (error) {
+      emitFutureEvent("toast", {
+        message: tApps("modifyFailed", { error: errorMessage(error) }),
+        tone: "error",
+      });
+    }
+  }
+
   // Apps page in-page modification composer: an app's directory is its
   // workspace (a Git repo) and its conversation lives in it. Reuse that
   // conversation unless its context has grown too long — then open a fresh one
@@ -2219,12 +2236,14 @@ function ReadyAppShell({
     create: handleCreateApp,
     createOnRemote: handleCreateAppOnRemote,
     modify: handleSendAppModify,
+    modifyRemote: handleSendRemoteAppModify,
     toggle: handleToggleLeftPanel,
   });
   appActionsRef.current = {
     create: handleCreateApp,
     createOnRemote: handleCreateAppOnRemote,
     modify: handleSendAppModify,
+    modifyRemote: handleSendRemoteAppModify,
     toggle: handleToggleLeftPanel,
   };
   const handleCreateAppAction = useCallback(() => appActionsRef.current.create(), []);
@@ -2235,6 +2254,11 @@ function ReadyAppShell({
   const handleSendAppModifyAction = useCallback(
     (appId: string, content: string, attachments?: MessageAttachment[]) =>
       appActionsRef.current.modify(appId, content, attachments),
+    [],
+  );
+  const handleSendRemoteAppModifyAction = useCallback(
+    (desktopId: string, appId: string, content: string, attachments?: MessageAttachment[]) =>
+      appActionsRef.current.modifyRemote(desktopId, appId, content, attachments),
     [],
   );
   const handleToggleLeftPanelAction = useCallback(() => appActionsRef.current.toggle(), []);
@@ -3051,6 +3075,7 @@ function ReadyAppShell({
                                   onCreateApp={handleCreateAppAction}
                                   onCreateAppOnRemote={handleCreateAppOnRemoteAction}
                                   onSendModify={handleSendAppModifyAction}
+                                  onSendRemoteModify={handleSendRemoteAppModifyAction}
                                   onReload={apps.reload}
                                   onToggleLeftPanel={handleToggleLeftPanelAction}
                                   openRequest={appOpenRequest}

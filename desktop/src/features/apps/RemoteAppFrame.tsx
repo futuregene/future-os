@@ -1,7 +1,8 @@
+import type { MessageAttachment } from "@future-os/thread-projection";
 import type { RemoteAppBundle } from "../remote-peer/remotePeerClient";
 import type { AppHistoryAdapter } from "./AppHistoryDialog";
 import type { AppSummary } from "./appsClient";
-import { Loader2, Maximize2, RefreshCw, X } from "lucide-react";
+import { Loader2, Maximize2, Pencil, RefreshCw, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "../../components/ui/Button";
@@ -11,6 +12,7 @@ import { useCommand } from "../keyboard/commands";
 import { openRemoteApp, renewRemoteAppToken, requestRemoteAppHttp } from "../remote-peer/remotePeerClient";
 import { AppHistoryButton, AppHistoryDialog, AppUndoButton } from "./AppHistoryDialog";
 import { LiteAppFrame } from "./LiteAppFrame";
+import { ModifyBox } from "./ModifyBox";
 import { openRemoteAppCached } from "./remoteAppResources";
 import { fetchRemoteLiteSources } from "./remoteLiteData";
 
@@ -27,6 +29,11 @@ interface RemoteAppFrameProps {
    * the operations: the toolbar then keeps its current layout.
    */
   historyAdapter?: AppHistoryAdapter;
+  /**
+   * Send an in-app modification to this remote app. Passed only when the host
+   * declares `apps_edit_v1`; absent leaves the Modify control out of the frame.
+   */
+  onSendModify?: (appId: string, prompt: string, attachments?: MessageAttachment[]) => void | Promise<void>;
 }
 
 /**
@@ -43,7 +50,7 @@ export function RemoteAppFrame(props: RemoteAppFrameProps) {
   // components the local desktop uses and read its routes over the host's
   // app session lane, leaving ordinary HTML apps on the iframe/bridge path.
   if (props.app.lite) {
-    const { desktopId, app, active, fullscreen, onFullscreenChange, onBack, historyAdapter } = props;
+    const { desktopId, app, active, fullscreen, onFullscreenChange, onBack, historyAdapter, onSendModify } = props;
     return (
       <LiteAppFrame
         active={active}
@@ -53,6 +60,7 @@ export function RemoteAppFrame(props: RemoteAppFrameProps) {
         historyAdapter={historyAdapter ?? null}
         onBack={onBack}
         onFullscreenChange={onFullscreenChange}
+        onSendModify={onSendModify}
       />
     );
   }
@@ -67,6 +75,7 @@ function RemoteHtmlAppFrame({
   onFullscreenChange,
   onBack,
   historyAdapter,
+  onSendModify,
 }: RemoteAppFrameProps) {
   const { t } = useTranslation("apps");
   const theme = useResolvedTheme();
@@ -74,6 +83,7 @@ function RemoteHtmlAppFrame({
   const [error, setError] = useState<string | null>(null);
   const [nonce, setNonce] = useState(0);
   const [loaded, setLoaded] = useState(false);
+  const [modifyOpen, setModifyOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyUndo, setHistoryUndo] = useState(false);
   const iframeRef = useRef<HTMLIFrameElement>(null);
@@ -87,6 +97,7 @@ function RemoteHtmlAppFrame({
   // A draft app is still the scaffold `future app new` wrote: show the
   // building placeholder and wait for the list snapshot to clear the flag.
   const building = app.draft === true;
+  const canModify = onSendModify !== undefined;
 
   useEffect(() => {
     let alive = true;
@@ -222,13 +233,16 @@ function RemoteHtmlAppFrame({
 
   const leaveFullscreen = useCallback(() => onFullscreenChange(false), [onFullscreenChange]);
   const toggleFullscreen = useCallback(() => onFullscreenChange(!fullscreen), [fullscreen, onFullscreenChange]);
+  const closeModify = useCallback(() => setModifyOpen(false), []);
 
   useEffect(() => {
+    setModifyOpen(false);
     setHistoryOpen(false);
     setHistoryUndo(false);
   }, [app.id]);
   useEffect(() => {
     if (!active) {
+      setModifyOpen(false);
       setHistoryOpen(false);
       setHistoryUndo(false);
     }
@@ -238,6 +252,10 @@ function RemoteHtmlAppFrame({
   useCommand("apps.back", () => {
     if (fullscreen) {
       leaveFullscreen();
+      return;
+    }
+    if (modifyOpen) {
+      closeModify();
       return;
     }
     onBack();
@@ -265,6 +283,26 @@ function RemoteHtmlAppFrame({
                   ? <p className="truncate text-xs text-ink-muted">{app.description}</p>
                   : null}
               </div>
+              {!building && canModify
+                ? (
+                    <Button
+                      aria-label={t("modify")}
+                      data-testid="remote-app-modify-button"
+                      leftIcon={<Pencil className="size-3.5" />}
+                      size="xs"
+                      title={t("modifyNamed", { title: app.title })}
+                      variant={modifyOpen ? "primary" : "ghost"}
+                      onClick={() => {
+                        if (modifyOpen)
+                          closeModify();
+                        else
+                          setModifyOpen(true);
+                      }}
+                    >
+                      {t("modify")}
+                    </Button>
+                  )
+                : null}
               {historyAdapter
                 ? (
                     <>
@@ -347,6 +385,24 @@ function RemoteHtmlAppFrame({
                 sandbox="allow-scripts allow-forms allow-modals allow-downloads allow-popups"
                 srcDoc={bundle.html}
                 title={app.title}
+              />
+            )
+          : null}
+        {onSendModify
+          ? (
+              <ModifyBox
+                annotate
+                app={app}
+                frameKey={`${desktopId}:${app.id}:${nonce}`}
+                frameReady={loaded && hasBundle}
+                isFrameMessage={isFrameMessage}
+                onClose={closeModify}
+                onSend={(appId, prompt, attachments) => {
+                  setModifyOpen(false);
+                  return onSendModify(appId, prompt, attachments);
+                }}
+                open={modifyOpen && canModify && !building && !error}
+                postToFrame={postToFrame}
               />
             )
           : null}
