@@ -1,6 +1,6 @@
-import { councilCreateProject, councilExamples, type CouncilQuestion, type CouncilSession } from "@future-os/remote-protocol";
+import { councilCreateProject, councilExamples, type CouncilDiscovery, type CouncilQuestion } from "@future-os/remote-protocol";
 import { ChevronDown } from "lucide-react-native";
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { Estimate } from "./Estimate";
 import type { ScreenProps } from "./routes";
@@ -44,24 +44,44 @@ export function Examples({ examplesHidden, hideExamples }: ExampleState) {
   </View>;
 }
 
-export function ProjectIdea({ c, name, sessions }: Pick<ScreenProps, "c"> & { name: string; sessions: CouncilSession[] }) {
+type Suggestion = CouncilDiscovery["groups"][number];
+export function ProjectIdea({ c, name, sessions, projectId, projectRevision, generation, workstreams }: Pick<ScreenProps, "c"> & Suggestion) {
   const w = useWords(); const s = useStyles();
-  const [title, rename] = useState(name);
+  // A rescan can replace this group without replacing the board snapshot.
+  // A native confirmation for the previous generation must expire with it.
+  const current = useRef(false);
+  useLayoutEffect(() => {
+    current.current = true;
+    return () => { current.current = false; };
+  }, []);
+  const [draft, rename] = useState(name);
   const [excluded, exclude] = useState<string[]>([]);
   const selected = sessions.filter(x => x.submitStamp && !excluded.includes(x.id));
-  const duplicate = c.data.projects.some(p => p.name.trim().toLowerCase() === title.trim().toLowerCase());
-  const disabled = duplicate || !title.trim() || !selected.length || !c.data.agentAvailable || c.aging || c.blocked("createFromSessions");
+  const adding = projectId !== undefined;
+  const target = c.data.projects.find(p => p.id === projectId);
+  const stale = adding && (!target || target.revision !== projectRevision || target.paused);
+  const title = adding ? target?.name ?? name : draft;
+  const duplicate = !adding && c.data.projects.some(p => p.name.trim().toLowerCase() === title.trim().toLowerCase());
+  const disabled = stale || duplicate || !title.trim() || !selected.length || !c.data.agentAvailable || c.aging || c.blocked("createFromSessions");
   function create() {
     if (disabled) return;
     const preview = [c.host, title.trim(), ...selected.map(x => `• ${x.title}`)].join("\n");
-    confirmAction(w, w("创建项目并归入这些会话？", "Create project with these conversations?"), preview, () => {
+    const question = adding ? w(`将所选会话加入「${title}」？`, `Add these conversations to ${title}?`) : w("创建项目并归入这些会话？", "Create project with these conversations?");
+    confirmAction(w, question, preview, () => {
       // A confirmation may outlive the freshness window. send also checks the
       // exact snapshot, authority and connection that produced the preview.
-      if (Date.now() - c.synced < 60_000) void c.send(councilCreateProject(title.trim(), selected));
+      if (current.current && Date.now() - c.synced < 60_000) void c.send({
+        ...councilCreateProject(title, selected),
+        ...(projectId !== undefined && { projectId }),
+        ...(projectRevision !== undefined && { projectRevision }),
+        ...(generation !== undefined && { generation }),
+      });
     });
   }
   return <Card>
-    <Field label={w("项目名称", "Project name")} value={title} onChangeText={rename} maxLength={120} />
+    {adding ? <Text style={s.title}>{title}</Text> : <Field label={w("项目名称", "Project name")} value={title} onChangeText={rename} maxLength={120} />}
+    {stale && <Text style={s.warn}>{w("项目已变更或暂停，请先核对。", "Project changed or paused. Refresh before adding conversations.")}</Text>}
+    {!!workstreams?.length && <Text style={s.hint}>{w("建议方向", "Suggested workstreams")} · {workstreams.join(" · ")}</Text>}
     {duplicate && <Text style={s.warn}>{w("已有同名项目，请换个名称。", "That project name is already in use.")}</Text>}
     <Text style={s.hint}>{w("选择要归入的会话", "Choose conversations")} · {selected.length}/{sessions.length}</Text>
     {sessions.map(x => {
@@ -75,6 +95,6 @@ export function ProjectIdea({ c, name, sessions }: Pick<ScreenProps, "c"> & { na
       </Pressable>;
     })}
     {c.aging && <Text style={s.warn}>{w("请先点「核对」更新会话。", "Tap Check to refresh conversations first.")}</Text>}
-    <Action primary label={w("创建项目", "Create project")} disabled={disabled} onPress={create} />
+    <Action primary label={adding ? w(`加入「${title}」`, `Add to ${title}`) : w("创建项目", "Create project")} disabled={disabled} onPress={create} />
   </Card>;
 }

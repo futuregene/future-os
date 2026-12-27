@@ -48,7 +48,17 @@ export interface CouncilSession {
   runId?: string;
   model?: string;
 }
+export interface CouncilWorkstream {
+  id: string;
+  name: string;
+  sessionIds: string[];
+}
 export interface CouncilProject {
+  /** A view over memberships, never a second owner or permission boundary. */
+  workstreams?: CouncilWorkstream[];
+  workstreamRevision?: number;
+  /** Session ids whose exact set of workstreams is protected from automatic changes. */
+  manualWorkstreams?: string[];
   id: string;
   revision: number;
   name: string;
@@ -199,7 +209,7 @@ export interface CouncilDiscovery {
   page: number;
   pages: number;
   stale: number;
-  groups: { name: string; sessions: CouncilSession[] }[];
+  groups: { name: string; sessions: CouncilSession[]; workstreams?: string[]; projectId?: string; projectRevision?: number; generation?: string }[];
 }
 export interface CouncilSnapshot {
   /** Opaque version keys only, never brief titles or choices. Missing means not yet known. */
@@ -232,8 +242,15 @@ export interface CouncilSnapshot {
   agentAvailable: boolean;
 }
 export type CouncilMutation =
+  | ({ op: 'workstream'; projectId: string; revision: number } & (
+    | { action: 'create'; name: string }
+    | { action: 'rename'; id: string; name: string }
+    | { action: 'remove'; id: string }
+    | { action: 'set'; sessionId: string; ids: string[] }
+    | { action: 'reset'; sessionId: string }
+  ))
   | { op: 'setAutoOrganize'; enabled: boolean }
-  | { op: 'createFromSessions'; name: string; sessions: { id: string; stamp: string }[] }
+  | { op: 'createFromSessions'; name: string; projectId?: string; projectRevision?: number; generation?: string; sessions: { id: string; stamp: string }[] }
   | { op: 'improvement'; id: string; revision: number; action: 'adopt' | 'withdraw' }
   | { op: 'enable'; enabled: boolean }
   | { op: 'saveProject'; id?: string; revision?: number; name: string; description: string; goal: string; brief: string; paused: boolean }

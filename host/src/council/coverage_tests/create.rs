@@ -254,3 +254,50 @@ fn a_large_confirmed_topic_is_one_project_with_one_atomic_membership_check() {
         rows.len()
     );
 }
+
+#[test]
+fn reviewed_batches_can_extend_only_the_confirmed_project_and_epoch() {
+    let mut db = setup();
+    db.execute_batch("UPDATE council_discovery SET generation='scan',state='ready';
+       INSERT INTO council_suggestions VALUES(0,'Étude','[]'),(1,'Another','[]');
+       INSERT INTO council_suggested_streams VALUES('a',0,'[\"Print\",\"Cover\"]'),('b',0,'[\"Print\"]'),('c',1,'[]');").unwrap();
+    let probe = |id: &str| [json!({"id":id,"status":"completed","submitStamp":"raw"})];
+    let mut initial = observed(&db, &probe("a"));
+    initial["generation"] = json!("scan");
+    let first = store_bound(&mut db, &initial, false, None, &probe("a")).unwrap();
+    let id = first["entryId"].as_str().unwrap();
+    assert_eq!(workstreams::names(&db, id).unwrap(), ["Print", "Cover"]);
+    let revision = ledger::membership(&db).unwrap()["projects"][0]["revision"].clone();
+    let mut missing = observed(&db, &probe("b"));
+    missing["requestId"] = json!("missing");
+    missing["name"] = json!("Other");
+    missing["projectId"] = json!(id);
+    missing["projectRevision"] = revision.clone();
+    missing["generation"] = json!("scan");
+    assert_eq!(
+        store_bound(&mut db, &missing, false, None, &probe("b")).unwrap_err(),
+        CONFLICT
+    );
+    for (session, epoch, version, expected) in [
+        ("b", "old", revision.clone(), "COUNCIL_STALE"),
+        ("b", "scan", json!(99), CONFLICT),
+        ("c", "scan", revision.clone(), "COUNCIL_STALE"),
+        ("b", "scan", revision, "saved"),
+    ] {
+        let rows = probe(session);
+        let mut next = observed(&db, &rows);
+        next["requestId"] = json!("append");
+        next["projectId"] = json!(id);
+        next["projectRevision"] = version;
+        next["generation"] = json!(epoch);
+        let answer = store_bound(&mut db, &next, false, None, &rows);
+        if expected == "saved" {
+            assert_eq!(answer.unwrap()["entryId"], id);
+        } else {
+            assert_eq!(answer.unwrap_err(), expected);
+        }
+    }
+    let projects = ledger::membership(&db).unwrap();
+    assert_eq!(projects["projects"].as_array().unwrap().len(), 1);
+    assert_eq!(projects["projects"][0]["sessionIds"], json!(["a", "b"]));
+}

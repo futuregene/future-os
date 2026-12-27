@@ -115,7 +115,7 @@ export function CouncilSettings({ desktopId, targetInHeader }: { desktopId: stri
   }
   return <ScrollView testID="council-device-settings" contentContainerStyle={s.content}>
     {!targetInHeader && <Text style={s.label} numberOfLines={1}>{w("工作电脑", "Work computer")} · {target}</Text>}
-    <Text style={s.description}>{w("首次进入时，工作电脑会在本地阅读历史会话，整理项目建议。默认由你确认后再创建项目。", "On first entry, your work computer reads past conversations locally and suggests projects. By default, you choose which to create.")}</Text>
+    <Text style={s.description}>{w("首次进入时，工作电脑根据工作区、标题和你写的需求整理项目建议，不读助手回复。你确认后才会创建项目或加入会话。", "The first scan uses the workspace, titles and your requests, not assistant replies. You confirm before creating projects or adding conversations.")}</Text>
     <SettingsSwitch label={w("启用军机处", "Enable Council")} value={gate.verified && gate.allowed} disabled={!canEdit} onChange={value => void toggle(value)}
       description={w("在这台电脑上开启后，从会话列表进入。关闭不会终止已开始的工作。", "Open Council from the conversation list once enabled on this host. Turning it off does not stop existing work.")} />
     <Text style={s.description}>{!supported ? w("请更新工作电脑上的 FutureOS。", "Update the host to use Council.")
@@ -150,7 +150,7 @@ function DevicePolicy({ desktopId, scopeId, gate, reader }: { desktopId: string;
     {error && <Text accessibilityRole="alert" style={s.warn}>{w("无法读写手机上的启动设置，请稍后再试。", "Couldn’t access startup settings on this phone. Try again later.")}</Text>}
     {c.data?.autoOrganize !== undefined && <SettingsSwitch label={w("自动整理会话", "Organize conversations automatically")} value={c.data.autoOrganize}
       disabled={gate.checking || c.blocked("setAutoOrganize")} onChange={enabled => void c.send({ op: "setAutoOrganize", enabled })}
-      description={w("首次整理完成后，工作电脑约每 15 分钟检查一批其他会话。归属明确的会加入已有项目，或自动建新项目。不调用外部模型，不移动文件。", "After the first scan, your work computer checks conversations outside Council about every 15 minutes. It adds clear matches to existing projects and creates new ones only when confident. Nothing is sent out, no files move, and no external models are used.")} />}
+      description={w("首次整理后，工作电脑约每 15 分钟检查一批会话。你说明一次需求后，未归属的会话就可能加入已有项目或新建项目。已有会话只更新工作方向，不换项目。", "After the first scan, your computer checks conversations about every 15 minutes. One request can be enough to file an unassigned conversation in a new or existing project. It can update workstreams but never moves conversations between projects.")} />}
     {!!c.notice && <Text accessibilityLiveRegion="polite" style={s.accent}>{c.notice}</Text>}
     <View style={s.row}>
       <Text style={[s.title, s.fill]}>{w("模型与分工", "Models and roles")}</Text>

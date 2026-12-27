@@ -3,7 +3,7 @@ import type { Desk, Detail, Tab } from "./navigation";
 import type { Council } from "./useCouncil";
 import { councilTourKey } from "@future-os/remote-protocol";
 import { Activity, ArrowLeft, CircleHelp, Folder, History, RefreshCw, Settings, SquareChartGantt, X } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Activity as KeepAlive, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { listThreads } from "../../integrations/storage/threadStore";
 import { isMacOS } from "../../lib/platform";
@@ -325,7 +325,12 @@ function Surface({ council, parked = false, covered, workspacePaths = [], onExit
         {desk && !generating && (
           <div className="cc-layer" ref={readerRef}>
             <div className="cc-layer" hidden={!!detail && !guiding}><Body desk={desk} tab={tab} navigate={navigate} hidden={!!detail && !guiding} /></div>
-            {detail && <div className="cc-layer" hidden={guiding} key={pages.length}><Body desk={desk} tab={tab} navigate={navigate} detail={detail} /></div>}
+            {/* Park the project while reading a session or brief. Keep its filter, scroll and edits, but suspend effects. */}
+            {pages.map(page => (page === detail || page.kind === "project") && (
+              <KeepAlive key={page.kind === "project" ? `project:${page.id}` : pages.length} mode={page === detail ? "visible" : "hidden"}>
+                <div className="cc-layer" hidden={guiding || page !== detail}><Body desk={desk} tab={tab} navigate={navigate} detail={page} hidden={page !== detail} /></div>
+              </KeepAlive>
+            ))}
           </div>
         )}
         {!desk && (

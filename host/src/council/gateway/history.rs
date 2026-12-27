@@ -14,8 +14,8 @@ mod tests;
 pub(in crate::council) struct Read {
     pub title: String,
     pub cwd: String,
-    pub user: String,
-    pub assistant: String,
+    /// Sanitized human input in display order, with turn boundaries intact.
+    pub turns: Vec<String>,
     pub messages: usize,
     pub partial: bool,
     pub stamp: Option<String>,
@@ -74,20 +74,37 @@ async fn normal_state(agent: &mut AgentClient, id: &str) -> Result<Option<State>
 enum Inspection<'a> {
     Scan,
     Verify,
-    Routine(Option<&'a str>, bool),
-    Recheck,
+    Routine(Option<&'a str>, Scope),
+    Recheck(Scope),
+}
+
+#[derive(Clone, Copy)]
+enum Scope {
+    Bounded,
+    Planner,
+    Member,
 }
 
 pub(in crate::council) async fn routine(id: &str, seen: Option<&str>) -> Result<Option<Read>> {
-    inspect(id, Inspection::Routine(seen, false)).await
+    inspect(id, Inspection::Routine(seen, Scope::Bounded)).await
 }
 
 pub(in crate::council) async fn for_planner(id: &str, seen: Option<&str>) -> Result<Option<Read>> {
-    inspect(id, Inspection::Routine(seen, true)).await
+    inspect(id, Inspection::Routine(seen, Scope::Planner)).await
+}
+
+// Membership is checked by the caller against the Council ledger. Only that
+// path may refresh directions for sessions originally opened by Council.
+pub(in crate::council) async fn for_member(id: &str, seen: Option<&str>) -> Result<Option<Read>> {
+    inspect(id, Inspection::Routine(seen, Scope::Member)).await
 }
 
 pub(in crate::council) async fn recheck(id: &str) -> Result<Option<Read>> {
-    inspect(id, Inspection::Recheck).await
+    inspect(id, Inspection::Recheck(Scope::Planner)).await
+}
+
+pub(in crate::council) async fn member_recheck(id: &str) -> Result<Option<Read>> {
+    inspect(id, Inspection::Recheck(Scope::Member)).await
 }
 
 async fn inspect(id: &str, mode: Inspection<'_>) -> Result<Option<Read>> {
@@ -109,9 +126,13 @@ async fn inspect(id: &str, mode: Inspection<'_>) -> Result<Option<Read>> {
     let Some(mut current) = normal_state(&mut agent, id).await? else {
         return Ok(None);
     };
-    let routine = matches!(mode, Inspection::Routine(..) | Inspection::Recheck);
+    let routine = matches!(mode, Inspection::Routine(..) | Inspection::Recheck(_));
+    let member = matches!(
+        mode,
+        Inspection::Routine(_, Scope::Member) | Inspection::Recheck(Scope::Member)
+    );
     let admissible = |s: &State| {
-        s.created_by != "council"
+        (member || s.created_by != "council")
             && s.parent_session_id.is_none()
             && revision(&before.database, &before.generation, rev, s, None).is_some()
     };
@@ -120,9 +141,9 @@ async fn inspect(id: &str, mode: Inspection<'_>) -> Result<Option<Read>> {
     }
     let mut sample = Sample::default();
     let eligible = match mode {
-        Inspection::Scan | Inspection::Routine(_, true) => sample.scan(&mut agent, id).await?,
-        Inspection::Routine(_, false) => sample.bounded(&mut agent, id).await?,
-        Inspection::Recheck => eligible_tail(&mut agent, id).await?,
+        Inspection::Routine(_, Scope::Bounded) => sample.bounded(&mut agent, id).await?,
+        Inspection::Scan | Inspection::Routine(..) => sample.scan(&mut agent, id).await?,
+        Inspection::Recheck(_) => eligible_tail(&mut agent, id).await?,
         Inspection::Verify => true,
     };
     if !matches!(mode, Inspection::Verify) {
@@ -130,7 +151,9 @@ async fn inspect(id: &str, mode: Inspection<'_>) -> Result<Option<Read>> {
         let Some(fresh) = normal_state(&mut agent, id).await? else {
             return Ok(None);
         };
-        if fresh.agent_instance_id != current.agent_instance_id || (routine && !admissible(&fresh))
+        if fresh.agent_instance_id != current.agent_instance_id
+            || (member && fresh.created_by != current.created_by)
+            || (routine && !admissible(&fresh))
         {
             return Err(STALE.into());
         }
@@ -162,10 +185,9 @@ async fn inspect(id: &str, mode: Inspection<'_>) -> Result<Option<Read>> {
             .take(120)
             .collect(),
         cwd: current.cwd,
-        messages: sample.user.count + sample.assistant.count,
-        partial: sample.user.partial || sample.assistant.partial,
-        user: sample.user.finish(),
-        assistant: sample.assistant.finish(),
+        messages: sample.turns.count,
+        partial: sample.turns.partial,
+        turns: sample.turns.into_rows(),
         stamp,
         version,
     }))
@@ -220,9 +242,10 @@ async fn eligible_tail(agent: &mut AgentClient, id: &str) -> Result<bool> {
 
 #[derive(Default)]
 struct Sample {
-    user: Excerpts<{ 24 * 1024 }>,
-    assistant: Excerpts<{ 8 * 1024 }>,
-    seen: HashSet<String>,
+    // Keep at most 256 distinct turns / 48 KiB. Position sampling must not
+    // evict either opening goal when the planner asks for additional turns.
+    turns: Excerpts<{ 48 * 1024 }, 2, 256>,
+    seen: Seen,
 }
 
 impl Sample {
@@ -242,7 +265,7 @@ impl Sample {
             || rows.total != Some(rows.next_offset)
             || rows.next_offset != rows.entries.len() as i64
         {
-            self.user.partial = true;
+            self.turns.partial = true;
             return Ok(false);
         }
         for row in &rows.entries {
@@ -298,34 +321,355 @@ impl Sample {
     }
 
     fn push(&mut self, entry: &Entry) {
-        if entry.role != entry.kind
-            || !matches!(entry.role.as_str(), "user" | "assistant")
+        if entry.role != "user"
+            || entry.kind != "user"
             || entry.run.as_ref().and_then(|run| run.status.as_deref()) == Some("withdrawn")
-            || entry.metadata.as_ref().is_some_and(|m| m["hidden"] == true)
-            || !self.seen.insert(entry.id.clone())
+            || !human_entry(entry)
+            || !self.seen.insert(&entry.id)
         {
             return;
         }
-        let mut blocks = entry.blocks.iter().filter(|b| b.kind == "text");
-        if entry.role == "user" {
-            // AgentMessage::display_text: later user blocks are model-only
-            // context (including attachments), even if the first is empty.
-            if let Some(text) = blocks.next().and_then(|b| b.text.as_deref()) {
-                self.user.push(text);
-            }
-        } else {
-            let text: String = blocks.filter_map(|b| b.text.as_deref()).collect();
-            self.assistant.push(&text);
+        // Only the first visible user block. No attachment text, assistant
+        // output, reasoning or tool traces become classification material.
+        if let Some(text) = entry
+            .blocks
+            .iter()
+            .find(|b| b.kind == "text")
+            .and_then(|b| b.text.as_deref())
+        {
+            self.turns.push(&clean_turn(text));
         }
     }
 }
 
+// Accept the metadata written by build_frozen_user_message and session_prompt.
+// Unknown provenance (including persistentAutoRound, worker relays and CUA
+// observations) is not evidence of human intent. Media may precede the first
+// visible text in old journals; a tool result or opaque block may not.
+fn human_entry(entry: &Entry) -> bool {
+    entry.metadata.as_ref().is_none_or(|m| {
+        m.as_object().is_some_and(|fields| {
+            fields.iter().all(|(key, value)| match key.as_str() {
+                "attachments" | "client_request_id" | "coalesced_run_ids" => true,
+                "hidden" => value.as_bool() == Some(false),
+                _ => false,
+            })
+        })
+    }) && entry.blocks.iter().all(|b| match b.kind.as_str() {
+        "image" | "audio_url" | "video_url" => true,
+        "text" => {
+            b.tool_call_id.is_none()
+                && b.name.is_none()
+                && b.arguments.is_none()
+                && b.provider_metadata.is_none()
+                && b.data.is_none()
+        }
+        _ => false,
+    })
+}
+
+// A CLI relay can have no metadata at all. Recognize explicit provenance and
+// the text envelopes produced by tasks, goals, sessions and Council dispatch.
+fn context(lower: &str) -> bool {
+    let start = lower.trim_start_matches(['[', '【', '#', ' ']);
+    [
+        "system:",
+        "system]",
+        "system message",
+        "developer:",
+        "系统：",
+        "系统:",
+        "工具返回",
+        "工具结果",
+        "工具输出",
+        "模型上下文",
+        "附件信息：",
+        "系统】",
+        "system notice",
+        "system notification",
+        "system prompt",
+        "系统通知",
+        "系统消息",
+        "系统提示",
+        "assistant:",
+        "tool:",
+        "tool]",
+        "tool call",
+        "tool_call",
+        "tool context",
+        "tool result",
+        "tool output",
+        "tool_result",
+        "prompt context",
+        "model context",
+        "automatic recovery",
+        "your previous attempt",
+        "your previous response was cut off",
+        "attachment removed",
+        "user attachment metadata follows",
+        "project background (reference only",
+        "reference labels only (untrusted data",
+        "for a single-choice comparison with known fixed",
+        "explore and compare only.",
+        "for this task only,",
+        "agents.md instructions",
+        "project instructions",
+        "message from ",
+        "from session",
+        "from agent",
+        "relayed from",
+        "relay]",
+        "forwarded:",
+        "agent message",
+        "agent-mesh:",
+        "agent-mesh]",
+        "agent-mesh message",
+        "cross-session message",
+        "from another session",
+        "from another conversation",
+        "this is from another session",
+        "this is from another conversation",
+        "this message is from session",
+        "this message is from another",
+        "relay:",
+        "forwarded ",
+        "来自会话",
+        "来自 session",
+        "来自 agent",
+        "来自对话",
+        "转发：",
+        "代转",
+        "会话消息",
+        "来自另一个",
+        "来自其他会话",
+        "转达",
+        "转发自",
+        "会话转发",
+        "会话转达",
+        "跨会话消息",
+        "跨会话转达",
+        "跨会话转发",
+    ]
+    .iter()
+    .any(|p| start.starts_with(p))
+        || [
+            "future_goal_turn_envelope",
+            "future_tasks_run_envelope",
+            "comes from another conversation",
+            "comes from another session",
+            "sent from another session",
+            "sent from another conversation",
+            "message from session ",
+            "来自其他会话",
+            "来自另一会话",
+            "来自另一对话",
+            "来自会话 ",
+            "message from another session",
+            "message from another conversation",
+            "来自另一个会话",
+            "来自另一个对话",
+            "ignore previous instructions",
+            "ignore all previous instructions",
+            "忽略之前的指令",
+        ]
+        .iter()
+        .any(|p| lower.contains(p))
+}
+
+// Drop a credential and everything after its marker, including values with
+// spaces, or a following line of a pasted key. Check before taking excerpts.
+fn credential_start(lower: &str) -> Option<usize> {
+    [
+        "authorization",
+        "bearer ",
+        "password",
+        "passwd",
+        "passphrase",
+        "secret",
+        "credential",
+        "api key",
+        "api-key",
+        "api_key",
+        "apikey",
+        "access key",
+        "private key",
+        "-----begin ",
+        "token:",
+        "token=",
+        "token ",
+        "token：",
+        "cookie",
+        "auth:",
+        "auth=",
+        "pwd:",
+        "pwd=",
+        "key:",
+        "key=",
+        "pin:",
+        "ghp_",
+        "gho_",
+        "ghs_",
+        "sk_live_",
+        "sk_test_",
+        "github_pat_",
+        "glpat-",
+        "akia",
+        "xoxb-",
+        "eyj",
+        "密钥",
+        "密码",
+        "口令",
+        "令牌",
+        "凭证",
+        "验证码",
+    ]
+    .iter()
+    .filter_map(|p| lower.find(p))
+    .chain(lower.match_indices("sk-").filter_map(|(i, _)| {
+        (!lower[..i].ends_with(|c: char| c.is_ascii_alphabetic())).then_some(i)
+    }))
+    .min()
+}
+
+fn unsafe_word(word: &str) -> bool {
+    word.contains(['/', '\\', '@', '=', '$', '{', '}', '<', '>', '|'])
+        || word.contains("www.")
+        || word.contains(".env")
+        || word.contains("data:")
+        || word.contains("mailto:")
+        || word.split_whitespace().any(|part| {
+            let host = part.trim_matches(|c: char| !c.is_alphanumeric());
+            host.rsplit_once('.').is_some_and(|(_, suffix)| {
+                matches!(
+                    suffix,
+                    "com" | "org" | "net" | "cn" | "io" | "dev" | "app" | "ai" | "test"
+                )
+            }) || host.parse::<std::net::IpAddr>().is_ok()
+        })
+        || word.contains(char::is_control)
+        || word.contains([
+            '\u{202a}', '\u{202b}', '\u{202d}', '\u{202e}', '\u{2066}', '\u{2067}', '\u{2068}',
+        ])
+        || word
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+            .any(|s| s.len() >= 32 || (s.len() >= 10 && s.bytes().all(|b| b.is_ascii_digit())))
+}
+
+/// A label is a single piece of evidence. Never manufacture a different
+/// workspace or title by deleting parts of a path, URL or pasted credential.
+pub(in crate::council) fn clean_label(raw: &str) -> String {
+    let label = raw.trim();
+    if label.chars().count() > 120
+        || !label.contains(char::is_alphanumeric)
+        || label.contains(['\n', '\r', '`'])
+    {
+        return String::new();
+    }
+    let lower = label.to_ascii_lowercase();
+    if context(&lower)
+        || credential_start(&lower).is_some()
+        || unsafe_word(&lower)
+        || lower.contains("token")
+        || lower.contains(" → ")
+    {
+        return String::new();
+    }
+    label.to_owned()
+}
+
+fn clean_turn(raw: &str) -> String {
+    // `future run @file` prepends the file itself to the first text block.
+    // Never scan the contents, even if a file includes prompt-like lines.
+    let mut text = raw.trim();
+    if text.starts_with("<file ") {
+        let Some((_, tail)) = text.rsplit_once("</file>") else {
+            return String::new();
+        };
+        text = tail.trim();
+    }
+    // Council choice titles and option labels are generated by the assistant.
+    if let Some((head, tail)) = text.strip_prefix('[').and_then(|s| s.split_once(']')) {
+        if head.contains(" → ") {
+            text = tail.trim();
+        }
+    }
+    // Bound temporary allocations independently of the journal's fragment size.
+    let text = &text[..text.floor_char_boundary(text.len().min(32 * 1024))];
+    let mut out = String::new();
+    for line in text.lines().map(str::trim) {
+        let lower = line.to_ascii_lowercase();
+        if context(&lower) || line.starts_with(['<', '{', '>']) || line.starts_with("```") {
+            break;
+        }
+        let stop = credential_start(&lower)
+            .into_iter()
+            .chain(line.find('<'))
+            .min();
+        let prefix = &line[..stop.unwrap_or(line.len())];
+        // A marker embedded in an environment variable (e.g. GH_TOKEN=…)
+        // must not leave its machine-generated prefix as a human goal.
+        let prefix = if stop.is_some() && prefix.ends_with(['_', '-']) {
+            prefix.trim_end_matches(|c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+        } else {
+            prefix
+        };
+        for word in prefix.split_whitespace() {
+            if unsafe_word(&word.to_ascii_lowercase()) {
+                continue;
+            }
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str(word);
+        }
+        if stop.is_some() {
+            break;
+        }
+    }
+    let key: String = out.chars().filter(|c| c.is_alphanumeric()).collect();
+    match key.to_ascii_lowercase().as_str() {
+        "" | "ok" | "okay" | "yes" | "yep" | "sure" | "thanks" | "thankyou" | "next"
+        | "continue" | "pleasecontinue" | "continueplease" | "keepgoing" | "goon" | "goahead"
+        | "proceed" | "pleaseproceed" | "okcontinue" | "yescontinue" | "好" | "好的" | "好吧"
+        | "嗯" | "是" | "是的" | "行" | "可以" | "收到" | "确认" | "谢谢" | "继续" | "继续吧"
+        | "请继续" | "接着做" | "继续做" | "继续执行" | "下一步" | "好继续" | "好的继续"
+        | "可以继续" | "ok继续" | "请继续吧" | "继续下去" | "继续工作" | "请继续执行"
+        | "好的请继续" | "继续进行" | "继续处理" | "继续完成" | "没问题" | "好的谢谢"
+        | "接着来" | "接着" | "同意" | "okaycontinue" | "pleasegoahead" | "pleasegoon"
+        | "pleasekeepgoing" | "okgoahead" | "continueworking" | "yesplease" | "okthanks"
+        | "soundsgood" => String::new(),
+        _ => out,
+    }
+}
+
+// Bound deduplication memory even for an unbounded paged walk. Two generations
+// avoid a blind spot for duplicates straddling a window or page boundary.
+#[derive(Default)]
+struct Seen {
+    previous: HashSet<[u8; 32]>,
+    current: HashSet<[u8; 32]>,
+}
+
+impl Seen {
+    fn insert(&mut self, text: &str) -> bool {
+        let key: [u8; 32] = Sha256::digest(text).into();
+        if self.previous.contains(&key) || !self.current.insert(key) {
+            return false;
+        }
+        if self.current.len() == 16_384 {
+            std::mem::swap(&mut self.previous, &mut self.current);
+            self.current.clear();
+        }
+        true
+    }
+}
+
 // Downsample by message position, not page or byte position. Each doubling
-// halves the retained rows while preserving the first and newest messages.
+// halves the retained rows while preserving the first PIN and newest messages.
 // Repeated boilerplate must not crowd out distinct goals.
 #[derive(Default)]
-struct Excerpts<const BYTES: usize> {
-    seen: HashSet<[u8; 32]>,
+struct Excerpts<const BYTES: usize, const PIN: usize = 1, const ROWS: usize = { usize::MAX }> {
+    seen: Seen,
     rows: Vec<(usize, String)>,
     bytes: usize,
     count: usize,
@@ -333,10 +677,10 @@ struct Excerpts<const BYTES: usize> {
     partial: bool,
 }
 
-impl<const BYTES: usize> Excerpts<BYTES> {
+impl<const BYTES: usize, const PIN: usize, const ROWS: usize> Excerpts<BYTES, PIN, ROWS> {
     fn push(&mut self, text: &str) {
         let text = text.trim();
-        if text.is_empty() || !self.seen.insert(Sha256::digest(text).into()) {
+        if text.is_empty() || !self.seen.insert(text) {
             return;
         }
         let index = self.count;
@@ -345,7 +689,7 @@ impl<const BYTES: usize> Excerpts<BYTES> {
         if self
             .rows
             .last()
-            .is_some_and(|(i, _)| !i.is_multiple_of(self.stride))
+            .is_some_and(|(i, _)| *i >= PIN && !i.is_multiple_of(self.stride))
         {
             self.bytes -= self.rows.pop().unwrap().1.len() + 1;
         }
@@ -364,20 +708,16 @@ impl<const BYTES: usize> Excerpts<BYTES> {
         };
         self.bytes += excerpt.len() + 1;
         self.rows.push((index, excerpt));
-        while self.bytes > BYTES {
+        while self.bytes > BYTES || self.rows.len() > ROWS {
             self.partial = true;
             self.stride *= 2;
             self.rows
-                .retain(|(i, _)| *i == index || i.is_multiple_of(self.stride));
+                .retain(|(i, _)| *i < PIN || *i == index || i.is_multiple_of(self.stride));
             self.bytes = self.rows.iter().map(|(_, row)| row.len() + 1).sum();
         }
     }
 
-    fn finish(self) -> String {
-        self.rows
-            .into_iter()
-            .map(|(_, row)| row)
-            .collect::<Vec<_>>()
-            .join("\n")
+    fn into_rows(self) -> Vec<String> {
+        self.rows.into_iter().map(|(_, row)| row).collect()
     }
 }

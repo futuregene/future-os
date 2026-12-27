@@ -19,6 +19,7 @@ mod policy;
 mod results;
 mod routing;
 mod watch;
+mod workstreams;
 
 use std::path::Path;
 use std::time::Duration;
@@ -128,10 +129,11 @@ fn open(path: &Path) -> Result<Connection> {
     let db = ledger::open(path)?;
     account::init(&db)?;
     discovery::init(&db)?;
-    discovery::organize::init(&db)?;
     care::init(&db)?;
     memory::init(&db)?;
     binding::init(&db)?;
+    workstreams::init(&db)?;
+    discovery::organize::init(&db)?;
     policy::init(&db)?;
     attention::init(&db)?;
     watch::init(&db)?;
@@ -146,6 +148,12 @@ fn open(path: &Path) -> Result<Connection> {
         CREATE TABLE IF NOT EXISTS council_page_epoch (
             id INTEGER PRIMARY KEY CHECK(id=1), token TEXT NOT NULL);
         INSERT OR IGNORE INTO council_page_epoch VALUES(1,hex(randomblob(16)));
+        CREATE TRIGGER IF NOT EXISTS council_page_project_removed AFTER DELETE ON council_projects
+            BEGIN UPDATE council_page_epoch SET token=hex(randomblob(16)); END;
+        CREATE TRIGGER IF NOT EXISTS council_page_stream_change AFTER UPDATE ON council_workstream_revisions
+            BEGIN UPDATE council_page_epoch SET token=hex(randomblob(16)); END;
+        CREATE TRIGGER IF NOT EXISTS council_page_stream_first AFTER INSERT ON council_workstream_revisions
+            BEGIN UPDATE council_page_epoch SET token=hex(randomblob(16)); END;
         CREATE TRIGGER IF NOT EXISTS council_page_off AFTER UPDATE OF enabled ON council_settings
             WHEN NEW.enabled=0 BEGIN UPDATE council_page_epoch SET token=hex(randomblob(16)); END;
         CREATE TRIGGER IF NOT EXISTS council_page_forget AFTER DELETE ON council_entries
@@ -210,6 +218,7 @@ fn snapshot_view(
     require_enabled(&tx)?;
     let mut view = status(scope, true);
     merge(&mut view, ledger::snapshot(&tx)?)?;
+    workstreams::enrich(&tx, &mut view)?;
     view["discovery"] = discovery::summary(&tx)?;
     view["autoOrganize"] = discovery::organize::enabled(&tx)?.into();
     binding::project(&tx, &mut sessions)?;
@@ -325,6 +334,7 @@ fn apply(tx: &Transaction<'_>, req: &Value, local: bool, probed: &[Value]) -> Re
             }
             Ok(receipt)
         }
+        "workstream" => workstreams::apply(tx, req),
         "createFromSessions" => create::apply(tx, req, probed),
         "assign" => {
             let sid = field(req, "sessionId")?;

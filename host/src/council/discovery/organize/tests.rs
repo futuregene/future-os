@@ -89,6 +89,7 @@ fn evidence(id: &str, name: &str, strong: bool) -> Evidence {
         version: "v".into(),
         stamp: Some("stamp".into()),
         title: String::new(),
+        directions: Vec::new(),
         topic: Some(cluster::Topic {
             name: name.into(),
             strong,
@@ -111,6 +112,12 @@ fn commit_checks_current_ownership_history_duties_and_project_protection() {
         INSERT INTO council_suggestions VALUES(0,'prior','[]');",
     )
     .unwrap();
+    // Leaving a project changes its direction revision, fencing old passes.
+    assert_eq!(
+        mutate(&mut db, |tx| file(tx, &catalog, vec![], "offline:")).unwrap_err(),
+        STALE
+    );
+    let catalog = projects(&db).unwrap();
     let mut rows: Vec<_> = [
         "owned",
         "unassigned",
@@ -131,7 +138,7 @@ fn commit_checks_current_ownership_history_duties_and_project_protection() {
         evidence("two", "Bluesky", false),
         evidence("alone", "Rainfall", false),
     ]);
-    mutate(&mut db, |tx| file(tx, &catalog, rows)).unwrap();
+    mutate(&mut db, |tx| file(tx, &catalog, rows, "offline:")).unwrap();
     let all = ledger::membership(&db).unwrap();
     let groups = all["projects"].as_array().unwrap();
     assert_eq!(groups.len(), 4);
@@ -154,7 +161,7 @@ fn commit_checks_current_ownership_history_duties_and_project_protection() {
         "prior"
     );
     assert_eq!(
-        mutate(&mut db, |tx| file(tx, &catalog, vec![])).unwrap_err(),
+        mutate(&mut db, |tx| file(tx, &catalog, vec![], "offline:")).unwrap_err(),
         STALE
     );
 }
@@ -171,7 +178,7 @@ fn failed_project_or_membership_writes_roll_back_the_entire_group_and_cache() {
         .unwrap();
         let rows = vec![evidence("s", "Moonrise", true)];
         assert_eq!(
-            mutate(&mut db, |tx| file(tx, &catalog, rows)).unwrap_err(),
+            mutate(&mut db, |tx| file(tx, &catalog, rows, "offline:")).unwrap_err(),
             STORAGE
         );
         assert!(projects(&db).unwrap() == catalog);
@@ -191,7 +198,7 @@ fn corroboration_is_bounded_and_does_not_resurrect_unlisted_peers() {
     let listed: Vec<_> = (0..6).map(|i| format!("old{i}")).collect();
     let catalog = projects(&db).unwrap();
     let misses = listed.iter().map(|id| evidence(id, id, false)).collect();
-    mutate(&mut db, |tx| file(tx, &catalog, misses)).unwrap();
+    mutate(&mut db, |tx| file(tx, &catalog, misses, "offline:")).unwrap();
     let next: Vec<_> = listed
         .iter()
         .map(|id| evidence(&format!("new{id}"), id, false))
@@ -207,14 +214,7 @@ fn corroboration_is_bounded_and_does_not_resurrect_unlisted_peers() {
 
 #[test]
 fn body_evidence_must_identify_one_safe_subject() {
-    let topic = |u: &str| {
-        cluster::topic(
-            u,
-            "",
-            "New chat",
-            ["atlas", "blue moon", "星河"].into_iter(),
-        )
-    };
+    let topic = |u: &str| cluster::topic(u, "New chat", ["atlas", "blue moon", "星河"].into_iter());
     for (user, name, strong) in [
         ("Project Orion: fix navigation", "Orion", true),
         ("为星河项目设计海报", "星河", true),
@@ -239,8 +239,8 @@ fn body_evidence_must_identify_one_safe_subject() {
     ] {
         assert!(topic(user).is_none(), "{user}");
     }
-    assert!(cluster::topic("continue", "Atlas", "Atlas", ["atlas"].into_iter()).is_none());
-    assert!(cluster::topic("Project Atlas", "", "", ["atlas", "atlas"].into_iter()).is_none());
+    assert!(cluster::topic("continue", "Atlas", ["atlas"].into_iter()).is_none());
+    assert!(cluster::topic("Project Atlas", "", ["atlas", "atlas"].into_iter()).is_none());
 }
 
 #[tokio::test]
@@ -312,9 +312,58 @@ async fn only_verified_idle_version_is_filed_and_unchanged_misses_are_not_reread
         assert!(mock.requests_of(cmd).is_empty());
     }
     due();
-    let calls = mock.requests_of("get_session_presence").len();
+    // A cheap revision check is needed for workstreams. No unchanged body
+    // may be reread or classified a second time.
+    let before = mock.requests_of("get_session_entries").len();
+    let probes = mock.requests_of("get_session_presence").len();
     tick(&who).await.unwrap();
-    assert_eq!(mock.requests_of("get_session_presence").len(), calls);
+    assert_eq!(mock.requests_of("get_session_presence").len(), probes + 1);
+    assert_eq!(mock.requests_of("get_session_entries").len(), before);
+    // Recheck an already assigned member locally. Failed, empty and changed
+    // reads must not consume the revision or change the project.
+    mock.default_data("get_session_presence", presence(4));
+    db.execute_batch(
+        "INSERT INTO council_projects VALUES('unsafe',1,'/private/file','','','', 'decisions',0)",
+    )
+    .unwrap();
+    let mut three = page("Project MeadowLark: prepare the exhibition.");
+    for (id, text) in [("u2", "Choose a topic"), ("u3", "Gallery design")] {
+        let mut turn = page(text)["entries"][0].clone();
+        turn["id"] = id.into();
+        three["entries"].as_array_mut().unwrap().push(turn);
+    }
+    three["total"] = 3.into();
+    three["nextOffset"] = 3.into();
+    due();
+    mock.push_data(
+        "get_session_entries",
+        json!({"total":0,"nextOffset":0,"entries":[]}),
+    );
+    tick(&who).await.unwrap();
+    due();
+    mock.push_data("get_session_entries", three.clone());
+    mock.push_data("get_session_presence", presence(4));
+    mock.push_data("get_session_presence", presence(4));
+    mock.push_data(
+        "get_session_presence",
+        json!({"databaseId":"db","restoreGeneration":"gen","sessions":[]}),
+    );
+    tick(&who).await.unwrap();
+    due();
+    mock.push_data("get_session_entries", three.clone());
+    mock.push_data(
+        "get_session_entries",
+        json!({"total":3,"nextOffset":3,"entries":[]}),
+    );
+    mock.push_data(
+        "get_session_entries",
+        json!({"total":3,"nextOffset":3,"entries":[three["entries"][2]]}),
+    );
+    tick(&who).await.unwrap();
+    let count = mock.requests_of("get_session_entries").len();
+    due();
+    tick(&who).await.unwrap();
+    assert_eq!(mock.requests_of("get_session_entries").len(), count);
     due();
     let (entered, started) = tokio::sync::oneshot::channel();
     let (reply, data) = tokio::sync::oneshot::channel();

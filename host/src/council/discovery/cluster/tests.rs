@@ -1,13 +1,204 @@
 use super::*;
 
-fn chat(id: &str, user: &str, assistant: &str) -> Features {
+fn chat(id: &str, user: &str, _assistant: &str) -> Features {
     extract(Document {
         id: id.into(),
         title: "New chat".into(),
         cwd: "/work/shared".into(),
         user: user.into(),
-        assistant: assistant.into(),
     })
+}
+
+fn document(id: &str, cwd: &str, title: &str, user: &str) -> Document {
+    Document {
+        id: id.into(),
+        cwd: cwd.into(),
+        title: title.into(),
+        user: user.into(),
+    }
+}
+
+#[test]
+fn workspace_retains_only_a_plausible_product_basename() {
+    for (path, label) in [
+        (r"C:\Users\name\Blue_Sky\.worktrees\beta\src", "Blue Sky"),
+        ("/home/name/FutureOS/./", "FutureOS"),
+        ("/projects/星河", "星河"),
+        ("/work/atlas-v2", "atlas-v2"),
+    ] {
+        assert_eq!(workspace(path).as_deref(), Some(label));
+    }
+    for path in [
+        "",
+        ".",
+        "/",
+        "C:\\",
+        "/tmp",
+        "/home/username",
+        r"C:\Users\Someone",
+        "/work/shared",
+        "/work/Project",
+        "/work/project/../Atlas",
+        "/home/name/.future/workspaces/chat/ReadableName",
+        "/.worktrees/branch",
+        "/work/.hidden",
+        "/tmp/1789524",
+        "/tmp/deadbeef",
+        "/tmp/zxvtpqg",
+        "/tmp/session-awning",
+        "/tmp/a13b4c7",
+        "/tmp/AEwBCdYAytlk",
+        "/tmp/abcdefghijklmnopqrstuvwxyz",
+        "/tmp/a7068669-dfc2-4c56-8035-34286d31ab7b",
+        "/work/name@host",
+        "/work/api_key",
+        "/work/private-keys",
+        "/work/auth-token",
+        "https://host/example",
+        "/work/Atlas\n",
+        "/very-long/path/this-name-is-way-too-long-to-be-used-as-a-product-name",
+    ] {
+        assert_eq!(workspace(path), None, "{path}");
+    }
+}
+
+#[test]
+fn product_outweighs_module_and_repeated_task_but_not_a_different_named_product() {
+    let docs = [
+        document(
+            "a",
+            "/src/future-os",
+            "Remote desktop",
+            "Fix connection drops",
+        ),
+        document(
+            "b",
+            r"D:\FutureOS\.worktrees\council",
+            "军机处",
+            "增加军机处筛选",
+        ),
+        document("c", "/src/future-os", "Search", "FutureOS 搜索优化"),
+        document(
+            "d",
+            "/src/future-os",
+            "Search",
+            "Fix connection drops\nProject Atlas",
+        ),
+        document(
+            "e",
+            "/src/future-os",
+            "Search",
+            "Project Aurora: fix connection drops",
+        ),
+        document("f", "/tmp", "Search", "Project Atlas: add offline maps"),
+    ];
+    let groups = group(docs.into_iter().map(extract).collect());
+    assert_eq!(groups.len(), 3);
+    assert_eq!(groups[0].name, "future-os");
+    assert_eq!(groups[0].ids, ["a", "b", "c"]);
+    assert_eq!(groups[1].name, "Atlas");
+    assert_eq!(groups[1].ids, ["d", "f"]);
+    assert_eq!(groups[2].name, "Aurora");
+}
+
+#[test]
+fn periodic_uses_clean_user_prose_and_workspace_without_assistant_evidence() {
+    let existing = ["FutureOS".into(), "Atlas".into()];
+    let doc = document(
+        "a",
+        "/work/future-os",
+        "v2.1",
+        "修复远程桌面\n```js\nfoo = 48263\n```",
+    );
+    let t = local_topic(&doc, &existing).unwrap();
+    assert_eq!(t.name, "futureos");
+    assert!(t.strong);
+    let t = local_topic(&doc, &[]).unwrap();
+    assert_eq!(t.name, "future-os");
+    assert!(t.strong);
+    let doc = document(
+        "b",
+        "/tmp",
+        "New chat",
+        "Fix 2 bugs\nProject Atlas\n~/src/main.rs\n~~~\nProject Other\n~~~",
+    );
+    assert_eq!(local_topic(&doc, &existing).unwrap().name, "atlas");
+    assert_eq!(local_topic(&doc, &[]).unwrap().name, "Atlas");
+    let doc = document("mixed", "/tmp", "远程桌面", "FutureOS 项目：修复远程桌面");
+    assert_eq!(local_topic(&doc, &existing).unwrap().name, "futureos");
+    assert!(
+        topic("Project Atlas", "", std::iter::empty())
+            .unwrap()
+            .strong
+    );
+    let doc = document(
+        "c",
+        "/work/shared",
+        "OrbitDesk navigation",
+        "Fix OrbitDesk `src/foo.rs` crash 2",
+    );
+    let t = local_topic(&doc, &[]).unwrap();
+    assert_eq!(t.name, "OrbitDesk");
+    assert!(t.strong);
+    for (cwd, title, user) in [
+        ("/work/FutureOS", "Project Orion", "Add navigation"),
+        ("/work/FutureOS", "", "Project Orion"),
+        ("/work/FutureOS", "Atlas", "Fix night mode"),
+        ("/work/Orion", "", "Atlas routes"),
+        ("/work/FutureOS", "", "continue"),
+        ("/work/FutureOS", "", "do not use FutureOS"),
+        ("/work/FutureOS", "", "保密：修复远程桌面"),
+        ("/work/FutureOS", "", "检查接口\nAPI_KEY=unsafe"),
+        ("/work/FutureOS", "", "不是当前项目"),
+        ("/work/FutureOS", "", "```\nProject Atlas\n```"),
+        ("/tmp", "", "Project Atlas 12345"),
+        ("/tmp", "", "Project Atlas and Project Orion"),
+    ] {
+        assert!(
+            local_topic(&document("x", cwd, title, user), &existing).is_none(),
+            "{user}"
+        );
+    }
+    assert!(local_topic(
+        &document("x", "/src/future-os", "", "分析客户需求"),
+        &["Future OS".into(), "FutureOS".into()]
+    )
+    .is_none());
+}
+
+#[test]
+fn directions_use_distinct_supported_user_subjects_never_paths_or_project_labels() {
+    let streams =
+        |title, user| local_streams(&document("x", "/work/future-os", title, user), "FutureOS");
+    assert_eq!(
+        streams(
+            "移动端和远程桌面",
+            "FutureOS 移动端和远程桌面\n修复远程桌面"
+        ),
+        ["远程桌面", "移动端"]
+    );
+    assert_eq!(
+        streams(
+            "remote desktop",
+            "FutureOS: remote desktop\nReview remote desktop and mobile client"
+        ),
+        ["remote desktop", "mobile client"]
+    );
+    assert_eq!(
+        streams("", "请优化军机处和移动端和导航栏和工具栏"),
+        ["军机处", "移动端", "导航栏"]
+    );
+    assert_eq!(streams("", "检查地图\n优化地图"), ["地图"]);
+    for user in ["Project Atlas: remote desktop", "remote desktop"] {
+        assert_eq!(
+            local_streams(&document("x", "/tmp", "remote desktop", user), ""),
+            ["remote desktop"]
+        );
+    }
+    assert_eq!(streams("", "同步"), Vec::<String>::new());
+    assert!(streams("OtherTool", "FutureOS\n/src/secret").is_empty());
+    assert!(streams("OtherTool", "```\nFencedModule\n```\n/work/HiddenModule").is_empty());
+    assert!(streams("password: unsafe", "Project Atlas").is_empty());
 }
 
 #[test]
@@ -22,7 +213,6 @@ fn follows_bilingual_subjects_across_workspaces_not_boilerplate() {
             title: "继续".into(),
             cwd: "D:\\biology".into(),
             user: "Add coral reef photographs".into(),
-            assistant: "The survey is complete.".into(),
         }),
         chat("e", "请帮我分析咖啡豆烘焙曲线", boilerplate),
     ]);
@@ -52,7 +242,7 @@ fn explicit_project_names_beat_identical_tasks() {
 }
 
 #[test]
-fn assistant_can_supply_missing_subject_but_not_drown_out_human_goal() {
+fn assistant_cannot_supply_missing_subject_or_drown_out_human_goal() {
     let groups = group(vec![
         chat("1", "继续", "已完成古籍修复展览海报"),
         chat("2", "古籍修复预算", ""),
@@ -64,10 +254,12 @@ fn assistant_can_supply_missing_subject_but_not_drown_out_human_goal() {
         chat("4", "ok", "The limestone quarry closes tomorrow."),
         chat("5", "limestone quarry costs", ""),
     ]);
-    assert_eq!(groups.len(), 3);
-    assert_eq!(groups[0].name, "古籍修复");
-    assert_eq!(groups[1].name, "whale migration");
-    assert_eq!(groups[2].ids, ["4", "5"]);
+    assert_eq!(groups.len(), 5);
+    assert_eq!(groups[0].name, "未命名项目");
+    assert_eq!(groups[1].name, "古籍修复预算");
+    assert_eq!(groups[2].name, "whale migration");
+    assert_eq!(groups[3].name, "未命名项目");
+    assert_eq!(groups[4].ids, ["5"]);
 }
 
 #[test]
@@ -78,7 +270,6 @@ fn no_title_only_matches_no_transitive_bridge_or_weak_word_match() {
             cwd: String::new(),
             title: "Lunar landing".into(),
             user: String::new(),
-            assistant: String::new(),
         })
     };
     let groups = group(vec![
