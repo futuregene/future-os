@@ -557,6 +557,19 @@ fn thread_params(target: &ResolvedModelTarget, request: &ModelRequest) -> Result
     if let Some(name) = super::schema::required_tool(target, request)? {
         developer.push_str(&format!(" You must call the {name} tool."));
     }
+    // Isolated threads omit Codex's own persistence guidance. Keep the addition
+    // static and local to this thread: the host prompt and history are shared.
+    if target.generation.thinking_level == "persistent" {
+        developer.push_str(
+            "\n<persistent_mode>\n\
+             Pursue the user's requested outcome within the authorized scope and limits. \
+             If an approach fails, use the evidence to find another viable route. \
+             For pending work, prefer a bounded wait that returns the result over repeated checks. \
+             Verify the outcome when possible. Finish as soon as the request is satisfied, \
+             or explain what blocks further progress and what is needed.\n\
+             </persistent_mode>",
+        );
+    }
     let mut params = json!({
         "ephemeral": true, "isolatedDynamicTools": true, "environments": [],
         "experimentalRawEvents": true,
