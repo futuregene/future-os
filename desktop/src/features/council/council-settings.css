@@ -30,7 +30,7 @@
 .cc .cc-model-grid label { display: grid; gap: .45rem; min-width: 0; font-weight: 600; }
 .cc .cc-model-grid :is(select, input[type="number"]) { width: 100%; min-width: 0; text-overflow: ellipsis; font-weight: 400; }
 .cc .cc-roles label { padding: .8rem; border-radius: .85rem; background: color-mix(in srgb, var(--cc-jade) 8%, var(--cc-paper)); }
-.cc-roles .cc-row, .cc-profiles svg { color: var(--cc-action); }
+.cc .cc-roles .cc-row, .cc-profiles svg { color: var(--cc-action); }
 .cc .cc-models .cc-profiles { border: 0; border-top: 1px solid var(--cc-line); border-radius: 0; padding: .5rem 0 0; }
 .cc .cc-profiles summary { padding-bottom: .1rem; }
 .cc-profiles[open] summary { margin-bottom: .55rem; }
