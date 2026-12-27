@@ -138,24 +138,25 @@ function CliSetup({ adapter, remote, state, onDone, onStartSetup }: {
     <div className="space-y-1.5 py-1">
       <p>{t(help)}</p>
       <div className="flex flex-wrap items-center gap-2">
-        {canSetupWithAssistant && (
-          <Button
-            onClick={() => onStartSetup(adapter)}
-            size="xs"
-            variant={login && showSignIn ? "secondary" : "primary"}
-          >
-            {t(`providers.${adapter}.setup.auto`)}
-          </Button>
-        )}
-        {showSignIn && (
-          <Button disabled={waiting} onClick={() => void start()} size="xs" variant={login ? "primary" : "secondary"}>
-            {login ? t(`providers.${adapter}.setup.${waiting ? "waiting" : "signIn"}`) : t("providers.agy.setup.guide")}
-          </Button>
-        )}
-        <Button size="xs" onClick={() => void copy(command)} variant="ghost">
-          <code className="select-text text-ink">{command}</code>
-          {copiedKey ? t("common:copied") : t("providers.agy.setup.copy")}
-        </Button>
+        {canSetupWithAssistant
+          ? (
+              <Button onClick={() => onStartSetup(adapter)} size="xs" variant="primary">
+                {t(`providers.${adapter}.setup.auto`)}
+              </Button>
+            )
+          : (
+              <>
+                {showSignIn && (
+                  <Button disabled={waiting} onClick={() => void start()} size="xs" variant={login ? "primary" : "secondary"}>
+                    {login ? t(`providers.${adapter}.setup.${waiting ? "waiting" : "signIn"}`) : t("providers.agy.setup.guide")}
+                  </Button>
+                )}
+                <Button size="xs" onClick={() => void copy(command)} variant="ghost">
+                  <code className="select-text text-ink">{command}</code>
+                  {copiedKey ? t("common:copied") : t("providers.agy.setup.copy")}
+                </Button>
+              </>
+            )}
       </div>
       {failed && <p role="alert" className="wrap-break-word text-danger">{login ? t(`providers.${adapter}.setup.fallback`) : install}</p>}
     </div>

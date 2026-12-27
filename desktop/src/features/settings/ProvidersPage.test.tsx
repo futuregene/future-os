@@ -775,7 +775,29 @@ it.each([
     expect(setup, `${adapter}:${state}`).toBeDefined();
     act(() => setup!.click());
     expect(onStartCliSetup).toHaveBeenCalledWith(adapter);
-    roots.pop()!.root.unmount();
+    act(() => roots.pop()!.root.unmount());
+    container.remove();
+    mocks.codexAdapter.mockResolvedValue({ state: "disabled", enabled: false });
+    mocks.opencodeAdapter.mockResolvedValue({ state: "disabled", enabled: false });
+    mocks.agyAdapter.mockResolvedValue({ state: "disabled", enabled: false });
+  }
+});
+
+it("shows only the assistant action on local CLI rows, without the manual sign-in or copy-command controls", async () => {
+  for (const adapter of ["codex", "opencode", "agy"] as const) {
+    mocks[`${adapter}Adapter`].mockReset();
+    mocks[`${adapter}Adapter`].mockResolvedValue({ enabled: true, state: "login_required" });
+    const onStartCliSetup = vi.fn();
+    const container = await renderPage({ onStartCliSetup });
+    const buttons = [...container.querySelectorAll("button")].map(item => item.textContent?.trim());
+    expect(buttons).toContain("Install and sign in with the assistant");
+    expect(buttons).not.toContain("Sign in with Google");
+    expect(buttons).not.toContain("Sign in to Codex");
+    expect(buttons).not.toContain("agy loginCopy command");
+    expect(buttons).not.toContain("opencode auth login opencodeCopy command");
+    expect(buttons).not.toContain("codex loginCopy command");
+    expect(buttons).not.toContain("Installation guide");
+    act(() => roots.pop()!.root.unmount());
     container.remove();
     mocks.codexAdapter.mockResolvedValue({ state: "disabled", enabled: false });
     mocks.opencodeAdapter.mockResolvedValue({ state: "disabled", enabled: false });
