@@ -274,7 +274,8 @@ test("Chinese shot shows actual templates, queue and sent history; demo cannot s
 
 test("Today's pending automatic choice is not another human decision", async () => {
   await executionDemo(); await mount(screen());
-  expect(messages()).toContain("Council is replying for you.");
+  expect(messages()).toContain("1 auto-replies pending ›");
+  expect(messages()).not.toContain("Council is replying for you.");
   expect(action("Review →")).toBeUndefined();
   expect(messages()).not.toContain("1 to decide");
   await press("1 auto-replies pending ›");

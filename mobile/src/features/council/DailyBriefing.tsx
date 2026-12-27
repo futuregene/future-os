@@ -3,16 +3,15 @@ import { Pressable, ScrollView, Text, View } from "react-native";
 import type { Controller } from "./useCouncil";
 import { Action, time, useStyles, useWords } from "./ui";
 
-export function DailyBriefing({ c, headline, children }: PropsWithChildren<{ c: Controller; headline: string }>) {
+export function DailyBriefing({ c, children }: PropsWithChildren<{ c: Controller }>) {
   const w = useWords(); const s = useStyles();
   const [expanded, expand] = useState(false);
   // The host returns recent reviews, not a daily total. Only confirmed
   // automatic replies belong here; neither queued nor manually answered do.
   const sent = (c.data.briefReviews ?? []).filter(item => item.status === "sent");
   return <View testID="council-daily" style={[s.inset, { gap: 2, paddingBottom: 5 }]}>
-    <Text style={s.hint}>{w("今日简报", "Daily briefing")}  ·  {new Date(c.synced).toLocaleDateString()}
+    <Text accessibilityRole="header" style={s.hint}>{w("今日简报", "Daily briefing")}  ·  {new Date(c.synced).toLocaleDateString()}
       {(c.data.partial || c.data.moreHistory || c.page > 0) && w(" · 仅显示部分记录", " · Loaded only")}</Text>
-    <Text accessibilityRole="header" style={s.hero}>{headline}</Text>
     <ScrollView horizontal testID="council-counts" showsHorizontalScrollIndicator={false} contentContainerStyle={[s.row, { gap: 2 }]}>
       {children}
     </ScrollView>

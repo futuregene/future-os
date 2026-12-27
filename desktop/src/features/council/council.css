@@ -71,9 +71,8 @@
 .cc-host select, .cc-compose select { border: none; background: transparent; padding-block: .35rem; cursor: pointer; }
 .cc select option { color: var(--cc-ink); background: var(--cc-paper); }
 .cc-status:not(:empty) { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: .25rem 1rem; background: var(--color-surface-subtle); color: var(--cc-mid); padding: .45rem 1rem; font-size: .8125rem; }
-.cc-hero { padding-block: 1.4rem; }
+.cc-hero { display: flex; flex-wrap: wrap; gap: .55rem 1.25rem; align-items: center; padding-block: 1.3rem; }
 .cc-hero small { font-weight: 550; letter-spacing: .08em; }
-.cc-hero h1 { font-size: clamp(1.875rem, 3.1vw, 2.69rem); line-height: 1.25; margin-block: .6rem; }
 .cc-summary { gap: .4rem; }
 .cc .cc-summary button { font-size: .8125rem; min-height: 1.85rem; background: var(--cc-paper); border: 1px solid var(--cc-line); border-radius: 2rem; padding: .2rem .7rem; }
 .cc .cc-summary button:where(:first-child:not(.cc-warn)) { font-weight: 600; color: var(--cc-action); border-color: var(--cc-jade); }
@@ -152,7 +151,6 @@
 @media (max-height: 810px) {
   .cc-top { min-height: 3.5rem; }
   .cc-hero { padding-block: .85rem; }
-  .cc-hero h1 { margin-block: .3rem; font-size: 2.1rem; }
   .cc-head { margin-bottom: .6rem; }
   .cc-head:not(:first-child) { margin-top: .9rem; }
   .cc button.cc-item { padding-block: .62rem; }
@@ -177,7 +175,6 @@
 }
 @media (max-width: 600px) {
   .cc-options, .cc-grid { grid-template-columns: minmax(0, 1fr); }
-  .cc-hero h1 { font-size: 1.65rem; }
   .cc .cc-summary button, .cc .cc-history-pages button, .cc .cc-mark-all { min-height: 2.4rem; }
   .cc-history-pages small { order: -1; flex-basis: 100%; text-align: center; }
   .cc .cc-filters select { max-width: 100%; }

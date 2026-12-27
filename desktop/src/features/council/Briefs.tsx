@@ -149,34 +149,11 @@ export function Today({ desk, navigate, reading }: ListProps) {
   const active = duties.filter(d => d.state === "active" || d.state === "expired").sort((a, b) => Number(attention(b)) - Number(attention(a)));
   const gaps = active.filter(attention).length;
   const offline = !!board.problem || !board.snapshot.agentAvailable || board.peer?.agentAvailable === false;
-  const due = manual[0] && deadline(manual[0].item);
-  // Partial sync remains visible in Status, but it must not obscure a known
-  // deadline or make an incomplete, empty catalogue sound like an all-clear.
-  function headline() {
-    if (due)
-      return t(due <= (board.at ?? 0) ? "daily.overdue" : "daily.deadline", { time: formatDateTime(new Date(due).toISOString(), i18n.language) });
-    if (decisions.length)
-      return t("headline.decide");
-    if (approvals.length)
-      return t("headline.permission");
-    if (invites.length)
-      return t("headline.create");
-    if (queued.length)
-      return t("briefReview.status.queued");
-    if (deferred)
-      return t("headline.deferred");
-    if (gaps)
-      return t("headline.gap");
-    if (outputs.length || review.length)
-      return t("headline.ready");
-    return t(board.snapshot.partial ? "headline.partial" : offline ? "headline.uncertain" : "headline.quiet");
-  }
   const date = new Intl.DateTimeFormat(i18n.language, { month: "long", day: "numeric", weekday: "long" });
   return (
     <>
       <header className="cc-hero">
         <small>{date.format(board.at)}</small>
-        <h1>{headline()}</h1>
         <div className="cc-row cc-summary">
           {!!decisions.length && <button type="button" onClick={() => go({ kind: "review", questions: decisions })}>{t("decisionCount", { n: decisions.length })}</button>}
           {!!invites.length && <button type="button" onClick={() => go({ kind: "review", questions: invites })}>{t("inviteCount", { n: invites.length })}</button>}

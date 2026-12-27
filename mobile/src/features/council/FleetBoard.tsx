@@ -126,9 +126,10 @@ function Board({ feeds, tab, covered, open, review, browse }: Props) {
     return <>
       <View testID="council-fleet-daily" style={s.inset}>
         <View style={s.row}>
-          <Text accessibilityRole="header" style={[s.title, s.fill]}>{count
-            ? w(`${count} 件事等你答复`, count === 1 ? "1 question for you" : `${count} questions for you`)
-            : w("今日简报", "Daily briefing")}</Text>
+          <Text accessibilityRole="header" style={[s.hint, s.fill]}>
+            {new Date(now).toLocaleDateString()}
+            {!!count && w(` · ${count} 件待答`, ` · ${count} waiting`)}
+          </Text>
           {tips.requested === false && <Pressable testID="council-fleet-tips" accessibilityRole="button" accessibilityLabel={w("查看提示", "Show tips")} onPress={tips.replay} style={s.touch}>
             <CircleHelp color={ink.accent} size={18} />
           </Pressable>}

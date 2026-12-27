@@ -121,26 +121,13 @@ export function Board({ c, push, tab, scan, reader, covered, openProjects, examp
   }) : [];
   const entries = all ? data.entries.filter(x => !x.folded && include(x.projectId) && (filter === "all" || (filter === "seen" && x.seen) || (filter === "results" && isResult(x))) && (matches(x.title, x.text, x.buildId, x.evidence) || projectMatch(x.projectId))).sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned)) : recent.slice(0, 3);
   const permissions = all ? approvals.filter(x => ["all", "approval"].includes(filter) && include(projectFor(data, x.id)?.id) && matches(x.title, x.summary)) : approvals;
-  function headline() {
-    if (!c.fresh || !c.online || c.aging) return w("上次同步时", "At last sync");
-    if (!data.agentAvailable) return w("正在等助手重新连接", "Waiting for the assistant");
-    if (approvals.length) return w("有操作需要你授权", "Your permission is needed");
-    if (manual.some(x => x.reminder?.dueMs !== undefined && x.reminder.dueMs <= now + 3_600_000)) return w("请先看看有时限的事", "Check deadlines first");
-    if (decisions) return w("有件事，想听听你的选择。", "A choice for you.");
-    if (invitations) return w("一起选一选？", "Want to choose together?");
-    if (queued.length) return w("正在替你批复，无需操作。", "Council is replying for you.");
-    if (later) return w("还有问题留到稍后", "Some questions are snoozed");
-    if (recent.length) return w("有新成果可以看了。", "New results to review.");
-    if (gaps.length) return w("有照看事项需要核对", "Some ongoing checks need a look");
-    return partial ? w("目前看到的进展", "What we can see so far") : w("暂时没有需要你决定的事", "No decisions right now");
-  }
   const markAll = reading.available && <>
     <Action compact label={reading.marked ? w("已全部标为看过", "All briefs marked seen") : w("全部奏折标为看过", "Mark all briefs seen")}
       disabled={!reader || reading.marked || tray || picking} onPress={reading.markAll} />
     {reading.failed && <Text style={s.warn}>{w("未能保存阅读状态，请重试。", "Could not save reading status. Try again.")}</Text>}
   </>;
   return <Content testID="council-inbox" covered={covered} onViewport={reading.onViewport}>
-    {!all && <DailyBriefing c={c} headline={headline()}>
+    {!all && <DailyBriefing c={c}>
       {!!approvals.length && <Action compact danger label={`${approvals.length} ${w("需授权", approvals.length === 1 ? "permission" : "permissions")} ›`} onPress={() => show("approval")} />}
       {(!!decisions || (!partial && !invitations && !queued.length)) && <Action compact label={`${decisions} ${w("待定", "to decide")} ›`} onPress={() => show("questions")} />}
       {!!invitations && <Action compact label={`${invitations} ${w("邀请", invitations === 1 ? "invitation" : "invitations")} ›`} onPress={() => show("invitations")} />}
