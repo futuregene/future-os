@@ -5,7 +5,7 @@
 .cc .cc-related > small { flex-basis: 16rem; }
 .cc-counts { font-variant-numeric: tabular-nums; }
 .cc-counts strong { color: var(--cc-action); font-weight: 600; }
-.cc-counts small { margin-top: .25rem; }
+.cc .cc-counts small { margin-top: .25rem; }
 .cc-generating { display: flex; flex-direction: column; padding-block: 2rem; }
 .cc-generating .cc-wrap { max-width: 36rem; margin-block: auto; padding-bottom: 6vh; }
 .cc-generating .cc-landscape { position: static; width: 100%; max-height: 23vh; margin-bottom: -.5rem; }

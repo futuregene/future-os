@@ -213,7 +213,7 @@
 .cc-context summary { padding-block: .1rem; }
 .cc-review-result { display: flex; flex-direction: column; gap: .32rem; padding: .8rem 1rem; border-radius: .8rem; background: color-mix(in srgb, var(--cc-jade) 8%, var(--cc-paper)); }
 .cc-review-result strong { color: var(--cc-action); }
-.cc-review-result > button { align-self: flex-start; }
+.cc .cc-review-result > button { align-self: flex-start; }
 .cc-context details[open] { display: flex; flex-direction: column; gap: .45rem; }
 .cc .cc-advanced { background: var(--cc-paper); border-radius: .75rem; padding: .3rem .95rem; border: 1px solid var(--cc-line); }
 .cc-advanced[open] { padding-bottom: 1rem; }
