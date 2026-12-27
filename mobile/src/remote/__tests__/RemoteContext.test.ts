@@ -4,7 +4,7 @@ import { prepareTaskNotifications } from "../../notifications/taskNotifications"
 import { DesktopScope, RemoteProvider, useRemote, useRemoteControls, type RemoteControls } from "../RemoteContext";
 import { claimPairingCode, serverRevoke } from "../pairing";
 import { mergeSessions } from "../mergeSessions";
-import { clearCredentials, loadCredentials, loadPairedDesktops, labelDesktop, savePendingRevoke } from "../storage";
+import { clearCredentials, loadCredentials, loadPairedDesktops, labelDesktop, savePendingRevoke, setActiveDesktop } from "../storage";
 import { currentAppAlert, finishAppAlert } from "../../components/appAlerts";
 import type { DownloadInfo, HistoryAttachment, Presence, RemoteCredentials, RemoteSession } from "../types";
 
@@ -376,6 +376,107 @@ describe("RemoteProvider over several desktops", () => {
     expect(office.requests.some((record) => record.command.sessionId === "b-1")).toBe(true);
     expect(studio.requests.some((record) => record.command.sessionId === "b-1")).toBe(false);
     expect(studio.close).not.toHaveBeenCalled();
+  });
+
+  describe("guarded Council conversations", () => {
+    const guard = { pairId: "pair-desktop_2", current: () => true };
+    const open = () => remote.openSessionOnDesktop("desktop_2", "b-1", guard);
+    beforeEach(async () => {
+      await mount();
+      act(() => { clientFor("desktop_2").callbacks.onPresence!(onlinePresence("desktop_2") as never); });
+    });
+
+    test("an old host without an explicit control field can open the owned session", async () => {
+      await act(open);
+      expect(remote.activeDesktopId).toBe("desktop_2");
+      expect(remote.selectedSessionId).toBe("b-1");
+    });
+
+    test("an expired visit, stale pairing or missing owner never starts a switch", async () => {
+      for (const [id, check] of [
+        ["desktop_2", { ...guard, current: () => false }],
+        ["desktop_2", { ...guard, pairId: "expired" }],
+        ["", { ...guard, pairId: "pair-desktop_1" }],
+      ] as const) {
+        await expect(remote.openSessionOnDesktop(id, "b-1", check)).rejects.toThrow("desktop_unavailable");
+      }
+      expect(setActiveDesktop).not.toHaveBeenCalled();
+      expect(remote.selectedSessionId).toBe("");
+    });
+
+    test("a stale pairing cannot supersede a valid visit", async () => {
+      await act(async () => {
+        const pending = open();
+        await expect(remote.openSessionOnDesktop("desktop_2", "stale", { ...guard, pairId: "replaced" }))
+          .rejects.toThrow("desktop_unavailable");
+        await pending;
+      });
+      expect(remote.activeDesktopId).toBe("desktop_2");
+      expect(remote.selectedSessionId).toBe("b-1");
+    });
+
+    test("cancellation at the runtime await prevents even the desktop switch", async () => {
+      let current = true;
+      const pending = remote.openSessionOnDesktop("desktop_2", "b-1", { ...guard, current: () => current });
+      current = false;
+      await expect(pending).rejects.toThrow("desktop_unavailable");
+      expect(setActiveDesktop).not.toHaveBeenCalled();
+    });
+
+    test.each([false, true])("cancellation during history closes only the owned selection (reopened: %s)", async reopened => {
+      await act(() => remote.switchDesktop("desktop_2"));
+      let release!: () => void;
+      clientFor("desktop_2").requestRetry.mockImplementationOnce(() => new Promise(done => {
+        release = () => done({ success: true, data: {} });
+      }));
+      let current = true;
+      const pending = remote.openSessionOnDesktop("desktop_2", "b-1", { ...guard, current: () => current });
+      await settle();
+      expect(remote.selectedSessionId).toBe("b-1");
+      current = false;
+      if (reopened) await act(() => remote.openSessionOnDesktop("desktop_2", "b-1"));
+      await act(async () => {
+        release();
+        await expect(pending).rejects.toThrow("desktop_unavailable");
+      });
+      expect(remote.selectedSessionId).toBe(reopened ? "b-1" : "");
+    });
+
+    test.each(["cancel", "standby", "replace", "notification", "same desktop", "reconnect"])(
+      "%s during storage cannot select the old source or displace a newer conversation", async reason => {
+        const office = clientFor("desktop_2");
+        let release!: () => void;
+        jest.mocked(setActiveDesktop).mockImplementationOnce(() => new Promise<void>(done => { release = done; }));
+        let current = true;
+        const pending = remote.openSessionOnDesktop("desktop_2", "b-1", { ...guard, current: () => current });
+        await settle();
+        expect(setActiveDesktop).toHaveBeenCalledWith("desktop_2");
+        if (reason === "cancel") current = false;
+        if (reason === "standby") act(() => { office.callbacks.onControl!("standby" as never); });
+        if (reason === "replace") {
+          jest.mocked(loadPairedDesktops).mockResolvedValue([
+            { desktopId: "desktop_1", pairId: "pair-desktop_1", name: "Studio" },
+            { desktopId: "desktop_2", pairId: "new-pair", name: "Office" },
+          ]);
+          await act(() => remote.renameDesktop("desktop_2", "Office"));
+        }
+        if (reason === "notification") await act(() => remote.openSessionOnDesktop("desktop_1", "a-1"));
+        if (reason === "same desktop") await act(() => remote.openSessionOnDesktop("desktop_2", "newer"));
+        if (reason === "reconnect") {
+          act(() => { office.callbacks.onPresence!({ ...onlinePresence("desktop_2"), disconnected: true } as never); });
+          await act(() => remote.reconnect("desktop_2"));
+          expect(clientFor("desktop_2")).not.toBe(office);
+          act(() => { clientFor("desktop_2").callbacks.onPresence!(onlinePresence("desktop_2") as never); });
+        }
+        await act(async () => {
+          release();
+          await expect(pending).rejects.toThrow("desktop_unavailable");
+        });
+        expect(remote.activeDesktopId).toBe(reason === "same desktop" ? "desktop_2" : "desktop_1");
+        expect(remote.selectedSessionId).toBe(reason === "notification" ? "a-1" : reason === "same desktop" ? "newer" : "");
+        for (const client of mockClients) expect(client.setVisibleSession).not.toHaveBeenCalledWith("b-1");
+      },
+    );
   });
 
   /**

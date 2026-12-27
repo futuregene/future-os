@@ -2,17 +2,26 @@
 
 [中文](council.zh-CN.md) · [Design and development](../design/council.md)
 
-Use Council to see which conversations need a decision, send work to a project and check what came back. **Check the work computer first.** That computer holds the projects, settings and receipts. Your phone and desktop keep their own drafts and seen markers.
+Use Council to review decisions, send work and check results. A phone can show work from several computers together. **Check the computer on each card.** Projects, settings and receipts stay with their original computer. Your phone and desktop keep separate drafts and seen markers.
 
 ## Open Council
 
-1. Sign in. On a phone, select a paired computer. Open **Settings → Council**, check the computer name and enable Council. Opening settings alone doesn’t scan history.
-2. Open **Council** in the phone’s conversation list or the desktop sidebar. On first entry, let the computer group past conversations or skip to Today. If Decider is on, review the notice before a platform-assisted scan.
+1. Sign in and enable **Settings → Council** on each computer you want to use. You can also open each paired computer’s settings from your phone. Opening settings alone doesn’t scan history.
+2. Open **Council** in the phone’s conversation list or the desktop sidebar. When you first open one computer’s Council, let the computer group past conversations or skip to Today. If Decider is on, review the notice before a platform-assisted scan.
 3. Review the suggestions in **Projects**. Rename a group, uncheck unrelated conversations and confirm creation or addition to an existing project. Large groups come in batches. Skipped the scan? Run it again from Projects. Files and conversations stay where they are.
 
-**Start here next time:** On your phone, tap **Startup** beside Council and turn on **Open Council on startup**. The shortcut itself doesn’t open or mark briefs seen. The same preference is in Council settings. It’s off by default and applies only to this device, on a normal launch with the selected computer available. It won’t override a notification or take you away from work you’ve started.
+**Start here next time:** Tap **Startup** beside Council in the phone conversation list. From **All desktops**, choose **Open Council for all desktops on startup**. With one computer selected you can set up single-computer startup. An existing single-computer choice never expands automatically. The setting is off by default and affects only this phone. On normal launch the original computer must be selected and connected with the same pairing and account. Notifications and work in progress take priority. Opening the dialog doesn’t mark briefs seen.
 
-The first tour is optional. Replay it with **⋯ → Council guide** on mobile or **?** on desktop. Cards marked **Example** are for practice and send nothing.
+The first tour is optional. Replay it with **⋯ → Council guide** in a single computer’s Council on mobile or **?** on desktop. Cards marked **Example** are for practice and send nothing.
+
+## Review several computers on your phone
+
+In the conversation list, choose **All desktops → Council**. With multiple pairings, see briefs, projects and activity together. Tap **All computers** to filter or check connections. Projects with the same name stay separate. Open a card for details on its own computer.
+
+- **2+ waiting** means at least two questions. Not every computer has returned a count. Offline or inaccessible does not mean empty, and other computers remain usable. The briefing counts loaded records only.
+- Tap **Review →** to work through briefs from different computers. Check the question and computer before submitting, snoozing or skipping. Use **Open conversation → Back to brief** to keep your place and selection. If a question has changed, return to the overview and refresh. Unconfirmed replies are not resent automatically.
+- **New work** asks for one destination unless you’ve filtered to a computer. **More → Computer settings** changes only the chosen computer. Use **More → Open one computer** to organize history, browse older records or replay the guide.
+- The phone combines views only. It does not merge projects or share messages, files, permissions or project memory between computers.
 
 ## Read Today and answer a brief
 

@@ -257,10 +257,10 @@ test("the Council shortcut follows the list filter, never offers a peer for laun
   const entries = () => tree.root.findAllByType(CouncilHomeEntry);
   expect(entries()).toHaveLength(0);
   render(true);
-  expect(entries()[0]!.props).toMatchObject({ desktopId: "desktop_1", onStartup: onCouncilStartup, onInteract, onOpen: onOpenCouncil });
+  expect(entries()[0]!.props).toMatchObject({ desktopId: "desktop_1", all: true, onStartup: onCouncilStartup, onInteract, onOpen: onOpenCouncil });
   act(() => tree.root.findByType(DesktopPicker).props.onChange({ kind: "desktop", desktopId: "desktop_2" }));
   expect(onInteract).toHaveBeenCalledTimes(1);
-  expect(entries()[0]!.props).toMatchObject({ desktopId: "desktop_2", onStartup: undefined });
+  expect(entries()[0]!.props).toMatchObject({ desktopId: "desktop_2", all: false, onStartup: undefined });
   render(false);
   expect(entries()).toHaveLength(0);
   render(true);
@@ -269,6 +269,16 @@ test("the Council shortcut follows the list filter, never offers a peer for laun
   expect(entries()).toHaveLength(0);
   act(() => tree.root.findByType(SettingsScreen).props.onClose());
   expect(entries()[0]!.props.desktopId).toBe("desktop_2");
+  act(() => tree.root.findByType(DesktopPicker).props.onChange({ kind: "desktop", desktopId: "desktop_1" }));
+  expect(entries()[0]!.props).toMatchObject({ desktopId: "desktop_1", all: false, onStartup: onCouncilStartup });
+  act(() => tree.root.findByType(DesktopPicker).props.onChange({ kind: "all" }));
+  expect(entries()[0]!.props.all).toBe(true);
+  const desktops = mockRemote.desktops;
+  try {
+    mockRemote.desktops = desktops.slice(0, 1);
+    render(true);
+    expect(entries()[0]!.props).toMatchObject({ desktopId: "desktop_1", all: false, onStartup: onCouncilStartup });
+  } finally { mockRemote.desktops = desktops; }
   expect(onOpenCouncil).not.toHaveBeenCalled();
   expect(onCouncilStartup).not.toHaveBeenCalled();
 });

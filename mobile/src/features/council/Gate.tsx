@@ -4,7 +4,7 @@ import { AppState, Pressable, ScrollView, Text, View } from "react-native";
 import { ChevronRight } from "lucide-react-native";
 import { useAppDialog } from "../../components/useAppDialog";
 import { randomId } from "../../remote/codec";
-import { readableDeviceName } from "../../remote/deviceName";
+import { computerLabel } from "../../remote/deviceName";
 import { useRemoteControls } from "../../remote/RemoteContext";
 import { SettingsSwitch, useSettingsStyles } from "../settings/SettingsPrimitives";
 import { useTheme } from "../../theme/ThemeContext";
@@ -22,7 +22,7 @@ export function useGate(desktopId: string) {
   const { councilRequest, desktopReadable, desktopOnline, desktopSettingsRevision } = remote;
   const supported = !!remote.capabilities?.has("council_v1");
   const desktop = remote.desktops.find(item => item.desktopId === desktopId);
-  const target = readableDeviceName(desktop?.name) ?? desktopId;
+  const target = computerLabel(remote.desktops, desktopId);
   const pairId = desktop?.pairId;
   const [probe, setProbe] = useState<{ status: Status; binding: { desktopId: string; pairId?: string } }>();
   const [checking, setChecking] = useState(true);
@@ -59,7 +59,7 @@ export function useGate(desktopId: string) {
   return { remote, target, supported, readable, status, checking, refresh, failed, allowed, desktopOnline, verified, reader, pairId };
 }
 
-export type CouncilStartup = (desktopId: string, pairId: string, scopeId?: string) => void;
+export type CouncilStartup = (desktopId: string, pairId: string, scopeId?: string, all?: boolean) => void;
 export function CouncilEntryPoint({ desktopId, onOpen, onStartup, shortcut, compact }: {
   desktopId: string;
   onOpen(id: string): void;

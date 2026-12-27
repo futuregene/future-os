@@ -28,7 +28,7 @@ export type Controller = ReturnType<typeof useCouncil> & { data: CouncilSnapshot
 
 /** One mounted instance per authority. A mutation supersedes any old read;
  * a refresh never races the receipt, and reconnects only perform reads. */
-export function useCouncil(desktopId: string, scopeId: string, online: boolean, request: RemoteControls["councilRequest"], projectId: string | undefined, recheck: () => Promise<void>) {
+export function useCouncil(desktopId: string, scopeId: string, online: boolean, request: RemoteControls["councilRequest"], projectId: string | undefined, recheck: () => Promise<void>, initial?: CouncilSnapshot) {
   const w = useWords();
   const key = storageKey(desktopId, scopeId);
   const [position, setPosition] = useState<{ projectId?: string; page: number }>();
@@ -48,6 +48,7 @@ export function useCouncil(desktopId: string, scopeId: string, online: boolean, 
   const writing = useRef(false);
   const inspecting = useRef(false);
   const currentData = useRef<CouncilSnapshot | undefined>(undefined);
+  const firstRead = useRef(initial);
   const generation = useRef(0);
   const alive = useRef(false);
   const connected = useRef(false);
@@ -103,7 +104,8 @@ export function useCouncil(desktopId: string, scopeId: string, online: boolean, 
   }, [scopeId, recheck, save, expired]);
   const refresh = useCallback(async () => {
     if (!online || !ready || !local.current || writing.current || !alive.current) return;
-    const cached = currentData.current;
+    const cached = currentData.current ?? firstRead.current;
+    firstRead.current = undefined;
     currentData.current = undefined;
     inspecting.current = false;
     setBusy(false);

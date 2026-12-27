@@ -1,4 +1,4 @@
-import { readableDeviceName } from "../deviceName";
+import { computerLabel, readableDeviceName } from "../deviceName";
 
 /**
  * A desktop whose Chinese computer name went through a launcher's local code
@@ -32,4 +32,12 @@ describe("a device name worth showing", () => {
     expect(readableDeviceName("Studio\u0000iMac")).toBeUndefined();
     expect(readableDeviceName("Studio\u007FiMac")).toBeUndefined();
   });
+});
+
+test("a shared computer name is disambiguated even when truncated on a narrow screen", () => {
+  const computers = [{ desktopId: "a", name: " Studio " }, { desktopId: "b", name: "Studio" }, { desktopId: "c" }];
+  expect(computerLabel(computers, "a")).toBe("1 · Studio");
+  expect(computerLabel(computers, "b")).toBe("2 · Studio");
+  expect(computerLabel(computers, "c")).toBe("c");
+  expect(computerLabel(computers, "unknown")).toBe("unknown");
 });
