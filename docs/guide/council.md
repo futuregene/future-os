@@ -25,6 +25,11 @@ In the conversation list, choose **All desktops → Council**. With multiple pai
 
 ## Read Today and answer a brief
 
+**Start with Decision cards.** Read the status and project on each card. Amber means a decision is waiting; a teal Invitation asks you to join in. Gray Verified items need no reply. An ended run alone is not a verified result. Review red permission requests separately in the original conversation.
+
+- **Desktop and remote desktop:** Switch from the default grid to **Compact list** to scan more items, or choose **Card grid** to switch back. Open a card for the full text. **Review one by one** takes you through human choices, not queued auto-replies. Open an auto-reply card separately to inspect it.
+- **Phone:** Start in one column. In a single computer’s **All items**, choose **Grid** when screen width and text size allow. The combined briefing reminds you to check the computer’s name. After hiding the tip, tap the question mark there to see it again.
+
 The phone’s **waiting** number counts pending questions in the latest hint, not unread items. A **green dot** means this device hasn’t shown at least one of them. Scroll to see individual cards. Opening the list doesn’t clear offscreen cards on current hosts. **Mark all briefs seen** includes filtered briefs in the current snapshot. Neither action sends an answer.
 
 1. Open a brief (**Review and reply** on desktop). Check the project, original request, deadline if shown and options. For more context, open the conversation and use **Back to brief**. If the question changed, review it again rather than reusing an old answer.

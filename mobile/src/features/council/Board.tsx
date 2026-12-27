@@ -11,15 +11,16 @@ import { DutyRow, needsAttention } from "./Duties";
 import { DailyBriefing } from "./DailyBriefing";
 import { HistoryPages } from "./HistoryPages";
 import { useBriefReader } from "./useBriefReader";
+import { briefStatus, entryStatus, StatusCard } from "./StatusCard";
 
 export function EntryRow({ entry, push }: Pick<ScreenProps, "push"> & { entry: CouncilEntry }) {
   const w = useWords(); const s = useStyles(); const l = labels(w);
-  return <Card onPress={() => push({ page: "entry", entry })}>
-    <Text style={s.hint}>{entry.pinned ? `${w("置顶", "Pinned")} · ` : ""}{entry.kind === "result" && entry.status === "saved" ? w("助手回复摘录 · 还不是成品", "Run excerpt · not delivered") : `${l[entry.kind]} · ${l[entry.status]}`} {entry.buildId} {entry.seen && w("· 已阅", "· Read")}</Text>
+  const meta = [entry.pinned && w("置顶", "Pinned"), l[entry.kind], entry.buildId, entry.seen && w("已阅", "Read")].filter(Boolean).join(" · ");
+  return <StatusCard status={entryStatus(entry)} source={<Text style={s.hint}>{meta}</Text>} onPress={() => push({ page: "entry", entry })}>
     <Text numberOfLines={3} style={s.title}>{entry.title}</Text>
     {entry.evidence && <Text numberOfLines={2} style={s.text}>{entry.evidence}</Text>}
     <Text style={s.hint}>{time(entry.updatedAtMs)}  ›</Text>
-  </Card>;
+  </StatusCard>;
 }
 
 export function Board({ c, push, tab, scan, reader, covered, openProjects, examplesHidden, hideExamples }: ScreenProps & ExampleState & {
@@ -43,8 +44,9 @@ export function Board({ c, push, tab, scan, reader, covered, openProjects, examp
   const today = batch.filter(x => wakeAt(x) <= now);
   const later = batch.length - today.length;
   const queued = today.filter(x => data.briefReviews?.some(r => r.status === "queued" && r.projectId === x.projectId && r.sessionId === x.session.id && r.questionId === x.session.question!.id));
-  const invitations = today.filter(x => x.invitation && !queued.includes(x)).length;
-  const decisions = today.length - invitations - queued.length;
+  const manual = today.filter(x => !queued.includes(x));
+  const invitations = manual.filter(x => x.invitation).length;
+  const decisions = manual.length - invitations;
   const live = data.sessions.filter(x => ["approval", "failed", "waiting", "running"].includes(x.status));
   const approvals = live.filter(x => x.status === "approval");
   const unassigned = data.sessions.filter(x => !projectFor(data, x.id));
@@ -64,18 +66,22 @@ export function Board({ c, push, tab, scan, reader, covered, openProjects, examp
   };
   const include = (id?: string) => !projectId || id === projectId;
   const show = (next: typeof filter) => { setQuery(""); setProjectId(""); setFilter(next); c.preference({ all: true }); };
-  const shownBatch = all ? batch.filter(x => (filter === "all" || filter === (wakeAt(x) > now ? "later" : x.invitation ? "invitations" : "questions"))
-    && include(x.projectId) && (projectMatch(x.projectId) || matches(x.session.title, x.session.question?.title, x.session.question?.context, x.session.question?.background))) : today.slice(0, 3);
+  const ordered = [...manual, ...queued, ...batch.filter(x => wakeAt(x) > now)];
+  const shownBatch = all ? ordered.filter(x => (filter === "all" || (!queued.includes(x) && filter === (wakeAt(x) > now ? "later" : x.invitation ? "invitations" : "questions")))
+    && include(x.projectId) && (projectMatch(x.projectId) || matches(x.session.title, x.session.question?.title, x.session.question?.context, x.session.question?.background))) : ordered.slice(0, Math.min(today.length, 3));
+  // Showing queued and deferred work for inspection does not invite a second
+  // reply. Only an explicit visit to Snoozed includes deferred questions.
+  const reviewBatch = all ? shownBatch.filter(item => filter === "later" || manual.includes(item)) : manual;
   // Re-measure on changes of order, layout and question identity. Never reuse
   // a previous card's coordinates for a replacement at the same list index.
   const layout = JSON.stringify([all, tiles, shownBatch.map(x => [answerKey(x), x.session.briefKey, wakeAt(x) > now])]);
   const reading = useBriefReader(data, covered || tray || picking ? undefined : reader, layout);
-  const sessionRow = (x: typeof data.sessions[number]) => <Card key={x.id} onPress={() => push({ page: "session", sessionId: x.id })}>
-    <Text style={x.status === "approval" || x.status === "failed" ? s.warn : s.hint}>{l[x.status]} · {projectFor(data, x.id)?.name ?? x.cwd}</Text>
+  const sessionRow = (x: typeof data.sessions[number]) => <StatusCard key={x.id} status={x.status}
+    source={<Text style={s.hint}>{projectFor(data, x.id)?.name ?? x.cwd}</Text>} onPress={() => push({ page: "session", sessionId: x.id })}>
     <Text style={s.title}>{x.title}</Text>
     <Text numberOfLines={2} style={s.text}>{x.summary || w("暂无新进展", "No new progress")}</Text>
     <Text style={s.hint}>{time(x.updatedAtMs)}</Text>
-  </Card>;
+  </StatusCard>;
   if (tab === "projects") return <Content covered={covered}>
     <View style={s.row}>
       <Text accessibilityRole="header" style={[s.hero, s.fill]}>{w("项目", "Projects")}</Text>
@@ -119,7 +125,7 @@ export function Board({ c, push, tab, scan, reader, covered, openProjects, examp
     if (!c.fresh || !c.online || c.aging) return w("上次同步时", "At last sync");
     if (!data.agentAvailable) return w("正在等助手重新连接", "Waiting for the assistant");
     if (approvals.length) return w("有操作需要你授权", "Your permission is needed");
-    if (today.some(x => x.reminder?.dueMs !== undefined && x.reminder.dueMs <= now + 3_600_000)) return w("请先看看有时限的事", "Check deadlines first");
+    if (manual.some(x => x.reminder?.dueMs !== undefined && x.reminder.dueMs <= now + 3_600_000)) return w("请先看看有时限的事", "Check deadlines first");
     if (decisions) return w("有件事，想听听你的选择。", "A choice for you.");
     if (invitations) return w("一起选一选？", "Want to choose together?");
     if (queued.length) return w("正在替你批复，无需操作。", "Council is replying for you.");
@@ -149,7 +155,7 @@ export function Board({ c, push, tab, scan, reader, covered, openProjects, examp
         if (c.page) c.setPage(0);
         c.preference({ all: false });
       }} />
-      {!!shownBatch.length && <Action label={w("逐件看 →", "Review →")} onPress={() => push({ page: "focus", batch: shownBatch })} />}
+      {!!reviewBatch.length && <Action label={w("逐件看 →", "Review →")} onPress={() => push({ page: "focus", batch: reviewBatch })} />}
     </View>
     {all && <>
       {markAll}
@@ -165,22 +171,22 @@ export function Board({ c, push, tab, scan, reader, covered, openProjects, examp
     </>}
     {permissions.map(sessionRow)}
     {!!shownBatch.length && <View key={reading.layout} testID="council-brief-list" onLayout={reading.onGroup} style={tiles ? s.tiles : s.group}>
-      {shownBatch.map(item => <View key={answerKey(item)} testID="council-brief-card" style={tiles && s.tile}
+      {shownBatch.map(item => <View key={answerKey(item)} testID="council-brief-card" style={tiles && s.boardTile}
         onLayout={item.session.briefKey && wakeAt(item) <= now ? reading.onCard(item.session.briefKey) : undefined}>
-      <Card onPress={() => push({ page: "focus", batch: [item] })}>
-        <Text style={s.hint}>{queued.includes(item) ? w("等待自动批复", "Auto-reply pending") : item.invitation ? w("一起选", "Invitation") : w("待决定", "Decision")} · {projectFor(data, item.session.id)?.name ?? item.session.title}</Text>
+      <StatusCard status={briefStatus(wakeAt(item) > now, queued.includes(item), item.invitation)} onPress={() => push({ page: "focus", batch: [item] })}
+        source={<Text style={s.hint}>{projectFor(data, item.session.id)?.name ?? item.session.title}</Text>}>
         {wakeAt(item) > now && <Text style={s.hint}>{w("稍后至", "Snoozed until")} {time(wakeAt(item))}</Text>}
-        {item.reminder?.dueMs !== undefined && <Text style={s.warn}>{w("截止", "Due")} {time(item.reminder.dueMs)}</Text>}
+        {item.reminder?.dueMs !== undefined && <Text style={manual.includes(item) ? s.warn : s.hint}>{w("截止", "Due")} {time(item.reminder.dueMs)}</Text>}
         <Text style={s.title}>{item.session.question?.title}</Text>
-        {!!item.session.question?.context && <Text style={s.text} numberOfLines={3}>{item.session.question.context}</Text>}
+        {!!(item.session.question?.context || item.session.question?.background) && <Text style={s.text} numberOfLines={3}>{item.session.question.context || item.session.question.background}</Text>}
         <Text style={s.actionText}>{c.journal.drafts[answerKey(item)] ? w("继续草稿 →", "Continue draft →") : w("打开奏折 →", "Open brief →")}</Text>
-      </Card>
+      </StatusCard>
     </View>)}</View>}
     {!all && today.length > shownBatch.length && <Action label={w(`另有 ${today.length - shownBatch.length} 件`, `${today.length - shownBatch.length} more items`)} onPress={() => show("all")} />}
     {!all && markAll}
     {!all && review.slice(0, 2).map(entry => <EntryRow key={entry.id} entry={entry} push={push} />)}
     {!all && !!entries.length && <View style={s.row}><PackageOpen size={19} color={ink.accent} /><Text style={s.title}>{w("新成果", "New results")}</Text></View>}
-    {!!entries.length && <View style={tiles ? s.tiles : s.group}>{entries.slice(0, limit).map(entry => <View key={entry.id} style={tiles && s.tile}><EntryRow entry={entry} push={push} /></View>)}</View>}
+    {!!entries.length && <View style={tiles ? s.tiles : s.group}>{entries.slice(0, limit).map(entry => <View key={entry.id} style={tiles && s.boardTile}><EntryRow entry={entry} push={push} /></View>)}</View>}
     {entries.length > limit && <Action label={w("查看更多", "Show more")} onPress={() => setLimit(limit + 30)} />}
     {!all && gaps.slice(0, 2).map(duty => <DutyRow key={duty.id} duty={duty} push={push} />)}
     {!!history.length && <Text style={s.title}>{w("会话记录", "Conversation history")}</Text>}

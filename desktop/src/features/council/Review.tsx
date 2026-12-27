@@ -5,8 +5,9 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { formatDateTime } from "../../lib/date";
 import { BriefReview } from "./BriefReview";
+import { BriefState } from "./BriefState";
 import { Estimate } from "./Estimate";
-import { invitation, questionFor, questionKey } from "./navigation";
+import { questionFor, questionKey, questionTone } from "./navigation";
 import { Fact, SourceLink } from "./Shared";
 import { useCouncilDraft } from "./useCouncil";
 
@@ -73,7 +74,7 @@ function Decision({ desk, item, position, total, advance }: { desk: Desk; item: 
       <div className="cc-scroll">
         <article className="cc-wrap cc-tight cc-panel cc-detail cc-stack cc-brief">
           <div className="cc-row cc-byline">
-            <span className={invitation(item) ? "cc-pill cc-hot" : "cc-pill"}>{t(invitation(item) ? "invite" : "decision")}</span>
+            <BriefState tone={questionTone(board, fresh ?? item)} />
             <small className="cc-grow">{[projectName || sourceTitle, phase && t(phase), total > 1 && t("position", { position, total })].filter(Boolean).join(" · ")}</small>
             <SourceLink desk={desk} sessionId={item.id} />
           </div>

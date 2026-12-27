@@ -272,6 +272,13 @@
   "gapCount": "Checks needing attention: {{n}}",
   "more": "{{n}} more · See all",
   "focus": "Review one by one",
+  "cards": {
+    "grid": "Card grid",
+    "list": "Compact list",
+    "checkReply": "Check auto-reply",
+    "permission": "View request",
+    "due": "Decide by {{time}}"
+  },
   "reviewReply": "Review and reply",
   "compare": "Choose your answer",
   "seeAll": "See all",

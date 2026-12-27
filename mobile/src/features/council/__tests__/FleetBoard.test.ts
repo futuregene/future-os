@@ -5,7 +5,7 @@ import { AppState, ScrollView, View } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import type { CouncilBriefReview, CouncilSession } from "@future-os/remote-protocol";
 import { councilScene } from "../../../../shot/mock/council";
-import { FleetBoard } from "../FleetBoard";
+import { FleetBoard, fleetTipsKey } from "../FleetBoard";
 import { readerKey } from "../reader";
 import { Card } from "../ui";
 import type { Feed } from "../fleet";
@@ -32,7 +32,10 @@ const auto: CouncilBriefReview = { projectId: "atlas", sessionId: "auto", questi
 const titles = () => tree.root.findAllByType(Card).map(c => c.props.label);
 const original = Object.getOwnPropertyDescriptor(AppState, "currentState")!;
 const foreground = (active: boolean) => Object.defineProperty(AppState, "currentState", { configurable: true, value: active ? "active" : "background" });
-beforeEach(() => { foreground(true); open.mockClear(); review.mockClear(); browse.mockClear(); });
+beforeEach(async () => {
+  foreground(true); open.mockClear(); review.mockClear(); browse.mockClear();
+  await AsyncStorage.setItem(fleetTipsKey, "1");
+});
 afterEach(() => { Object.defineProperty(AppState, "currentState", original); expect(api).not.toHaveBeenCalled(); });
 
 test("deadline order crosses hosts but exact tickets, auto-replies, invitations, snoozes and approvals stay separate", async () => {
@@ -134,6 +137,22 @@ const measure = (height = 200, cardHeight = 100) => act(() => {
 });
 const frame = async () => { await act(async () => { jest.advanceTimersByTime(32); }); };
 const seen = async (f: Feed) => JSON.parse(await AsyncStorage.getItem(f.reader) ?? "[]");
+
+test("first-visit tips never navigate or mark cards seen, and replay invalidates old coordinates", async () => {
+  const a = feed("Desk");
+  await AsyncStorage.removeItem(fleetTipsKey);
+  await mount(board([a]));
+  expect(messages()).toContain("Only Submit"); expect(action("Review →")).toBeDefined();
+  const stale = cards()[0]!.props.onLayout;
+  measure(); await frame(); expect(await seen(a)).toEqual([]);
+  await press("Hide tips"); expect(await AsyncStorage.getItem(fleetTipsKey)).toBe("1");
+  act(() => stale(event(60, 100))); await frame(); expect(await seen(a)).toEqual([]);
+  measure(); await press("Show tips"); await frame(); expect(await seen(a)).toEqual([]);
+  expect(open).not.toHaveBeenCalled(); expect(review).not.toHaveBeenCalled(); expect(browse).not.toHaveBeenCalled();
+  await press("Hide tips"); await update([a], "activity"); await update([a]);
+  expect(messages()).not.toContain("Only Submit");
+  measure(); await frame(); expect(await seen(a)).toEqual(["opaque"]);
+});
 
 test("measure clipped cards in content coordinates and isolate even identical keys across readers, covers and late replacement events", async () => {
   const a = feed("Desk"), b = feed("Lab"), next = feed("Desk", "new-pair");

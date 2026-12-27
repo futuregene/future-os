@@ -1,7 +1,7 @@
 import type { CouncilAttention, CouncilDuty, CouncilEntry, CouncilProject, CouncilQuestion, CouncilSession } from "@future-os/remote-protocol";
 import type { Board } from "./useCouncil";
 import type { Discovery } from "./useDiscovery";
-import { councilBrief, councilWaitingSession } from "@future-os/remote-protocol";
+import { councilBrief, councilIsDelivery, councilWaitingSession } from "@future-os/remote-protocol";
 
 export { councilNeedsAttention as attention, councilIsDelivery as delivered } from "@future-os/remote-protocol";
 
@@ -57,6 +57,21 @@ export function questionKey(item: Question) {
 
 export function invitation(item: Question) {
   return item.context.kind === "invitation";
+}
+
+// Match the exact project and question, never just a reused conversation id.
+export function questionTone(board: Board, item: Question): "decision" | "invite" | "snoozed" | "queued" {
+  if (item.reminder)
+    return "snoozed";
+  if (board.snapshot.briefReviews?.some(r => r.status === "queued" && r.sessionId === item.id && r.questionId === item.question.id && r.projectId === item.project?.id))
+    return "queued";
+  return invitation(item) ? "invite" : "decision";
+}
+
+export function entryTone(entry: CouncilEntry) {
+  if ((entry.status === "verified" || entry.status === "delivered") && !councilIsDelivery(entry))
+    return "unknown";
+  return entry.status;
 }
 
 export function sourceWork(item: CouncilEntry, entries: CouncilEntry[]) {

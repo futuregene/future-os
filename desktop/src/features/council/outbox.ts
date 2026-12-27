@@ -109,6 +109,7 @@ export class Book {
   private readonly changed: () => void;
   private last: string | null;
   private nextReceipt?: string;
+  briefList = false; // Shared by Today and All for this visit, never sent or persisted.
   examplesHidden = false; // Device view preference for this visit, never sent or written to the journal.
   storageError = false;
 

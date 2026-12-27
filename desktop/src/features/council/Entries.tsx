@@ -2,7 +2,8 @@ import type { CouncilEntry } from "@future-os/remote-protocol";
 import type { Desk } from "./navigation";
 import { useTranslation } from "react-i18next";
 import { formatDateTime } from "../../lib/date";
-import { sourceWork } from "./navigation";
+import { BriefState } from "./BriefState";
+import { entryTone, sourceWork } from "./navigation";
 import { WorkEvidence } from "./Preview";
 import { currentEntry } from "./proof";
 import { Confirm, Fact, RecordDetails, Row, SourceLink } from "./Shared";
@@ -28,7 +29,7 @@ export function EntryDetail({ desk, entry }: { desk: Desk; entry: CouncilEntry }
   return (
     <>
       <div className="cc-row">
-        <span className="cc-pill">{t(`state.${entry.status}`)}</span>
+        <BriefState tone={entryTone(entry)} />
         <small>{[project?.name, buildId, formatDateTime(new Date(entry.updatedAtMs).toISOString(), i18n.language)].filter(Boolean).join(" · ")}</small>
       </div>
       <h1>{entry.title}</h1>

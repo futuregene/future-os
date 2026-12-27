@@ -115,7 +115,8 @@ it("only acknowledges exposed cards, not offscreen or hidden matches, and lets t
   await render();
   expect(board.book?.seen).toEqual([]);
   const first = element(".cc-task");
-  expect(latest().targets.size).toBe(2);
+  expect(latest().targets.size).toBe(3);
+  expect(latest().targets.has(element("[data-brief-key=more-1]"))).toBe(true);
   latest().show(first, 0);
   latest().show(first, 0.01);
   expect(board.newBriefs).toBe(true);

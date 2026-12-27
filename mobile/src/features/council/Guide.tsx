@@ -5,29 +5,35 @@ import { AccessibilityInfo, BackHandler, Keyboard, Platform, ScrollView, StyleSh
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Path } from "react-native-svg";
 import { Action, useInk, useStyles, useWords } from "./ui";
+import { StatusBadge } from "./StatusCard";
 
 // Installation preference only. It must never be part of the account journal.
-export function useGuide(ready: boolean, deferAutomatic: boolean) {
+export function useTips(key: string) {
   const [requested, show] = useState<boolean | "replay">();
+  useEffect(() => {
+    let current = true;
+    void AsyncStorage.getItem(key).then(value => {
+      if (current) show(value === null);
+    }, () => { if (current) show(false); });
+    return () => { current = false; };
+  }, [key]);
+  function close() {
+    show(false);
+    // Failure here should not prevent someone from reading their briefs.
+    void AsyncStorage.setItem(key, "1").catch(() => {});
+  }
+  return { requested, replay: () => show("replay"), close };
+}
+
+export function useGuide(ready: boolean, deferAutomatic: boolean) {
+  const { requested, replay, close } = useTips(councilTourKey);
   const visible = requested && ready && (!deferAutomatic || requested === "replay");
   const [anchors] = useState(() => ({
     start: createRef<ComponentRef<typeof View>>(), compose: createRef<ComponentRef<typeof View>>(), brief: createRef<ComponentRef<typeof View>>(),
     project: createRef<ComponentRef<typeof View>>(), watch: createRef<ComponentRef<typeof View>>(), more: createRef<ComponentRef<typeof View>>(),
   }));
   const [revision, measure] = useReducer((n: number) => n + 1, 0);
-  useEffect(() => {
-    let current = true;
-    void AsyncStorage.getItem(councilTourKey).then(value => {
-      if (current) show(value === null);
-    }, () => { if (current) show(false); });
-    return () => { current = false; };
-  }, []);
-  function close() {
-    show(false);
-    // Failure here should not prevent someone from reading their briefs.
-    void AsyncStorage.setItem(councilTourKey, "1").catch(() => {});
-  }
-  return { visible, unfold: requested === false, replay: () => show("replay"), close, anchors, revision, measure: visible ? measure : undefined };
+  return { visible, unfold: requested === false, replay, close, anchors, revision, measure: visible ? measure : undefined };
 }
 
 type GuideState = ReturnType<typeof useGuide>;
@@ -116,6 +122,7 @@ export function Guide({ guide }: { guide: GuideState }) {
           <Text style={[s.title, s.fill]}>{step.title}</Text>
           <Text style={s.hint}>{progress}</Text>
         </View>
+        {step.key === "brief" && <View style={s.wrap}><StatusBadge status="decision" /><StatusBadge status="invitation" /></View>}
         <Text style={[s.hint, { fontSize: s.actionText.fontSize, lineHeight: s.text.lineHeight }]}>{step.body}</Text>
       </ScrollView>
       <View style={s.row}>

@@ -3,6 +3,7 @@ import { Text, View } from "react-native";
 import { councilNeedsAttention, type CouncilDuty, type CouncilSnapshot } from "@future-os/remote-protocol";
 import { Action, Card, Content, Field, Pick, confirmAction, time, useStyles, useWords, type Words } from "./ui";
 import type { ScreenProps } from "./routes";
+import { StatusCard } from "./StatusCard";
 import { dutySlot, slot, type Draft } from "./journal";
 
 const hour = 3_600_000;
@@ -30,11 +31,13 @@ export function DutyRow({ duty, push }: Pick<ScreenProps, "push"> & { duty: Coun
   const w = useWords(); const s = useStyles(); const l = names(w);
   const auto = watchesRuns(duty);
   const health = duty.coverage !== "fresh" ? l.unknown : auto && duty.health === "healthy" ? l.clear : l[duty.health];
-  return <Card onPress={() => push({ page: "duty", dutyId: duty.id })}>
+  const open = () => push({ page: "duty", dutyId: duty.id });
+  const body = <>
     <Text style={s.title}>{duty.title}</Text>
     <Text style={needsAttention(duty) ? s.warn : s.hint}>{l[duty.state]}{duty.state === "active" && ` · ${l[duty.coverage]} · ${health}`}</Text>
     <Text style={s.hint}>{auto ? l.watch : duty.target} · {duty.lastCheckMs !== undefined ? time(duty.lastCheckMs) : w("尚无检查记录", "No check recorded")}</Text>
-  </Card>;
+  </>;
+  return needsAttention(duty) ? <StatusCard status="check" onPress={open}>{body}</StatusCard> : <Card onPress={open}>{body}</Card>;
 }
 export function Duties({ c, push, dutyId }: ScreenProps & { dutyId?: string }) {
   const w = useWords(); const s = useStyles(); const l = names(w);
