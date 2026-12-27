@@ -36,6 +36,8 @@ export function councilEstimate(q: CouncilQuestion): CouncilEstimate | undefined
 }
 
 export interface CouncilSession {
+  /** Opaque reader identity; never use this as answer authority. */
+  briefKey?: string;
   id: string;
   /** Host-bound expectation for new work in this exact conversation, never an authorization. */
   submitStamp?: string;
@@ -54,6 +56,7 @@ export interface CouncilWorkstream {
   sessionIds: string[];
 }
 export interface CouncilProject {
+  portrait?: { focus: string[]; recent: { id: string; title: string }[]; workCount: number; delivered: number };
   /** A view over memberships, never a second owner or permission boundary. */
   workstreams?: CouncilWorkstream[];
   workstreamRevision?: number;
@@ -187,7 +190,17 @@ export interface CouncilSuggestion {
   alternatives: string[];
   model?: string;
 }
+export interface CouncilCohort {
+  count: number;
+  verified: number;
+  problems: number;
+  costMicros: number | null;
+}
 export interface CouncilImprovement {
+  version?: number;
+  result?: 'withdrawn' | 'expired' | 'invalidated' | 'failed' | 'healthy' | 'inconclusive';
+  candidate?: CouncilCohort;
+  control?: CouncilCohort;
   id: string;
   projectId: string;
   phase: CouncilPhase;
@@ -214,6 +227,9 @@ export interface CouncilDiscovery {
   groups: { name: string; sessions: CouncilSession[]; workstreams?: string[]; projectId?: string; projectRevision?: number; generation?: string }[];
 }
 export interface CouncilReviewPolicy {
+  supportsGlobal?: boolean;
+  global?: boolean;
+  shadow?: { compared: number; agreed: number };
   revision: number;
   mode: 'off' | 'draft' | 'auto' | 'execute';
   projectId: string;
@@ -244,7 +260,16 @@ export interface CouncilSnapshot {
   decider?: { enabled: boolean; revision: number };
   /** Opaque version keys only, never brief titles or choices. Missing means not yet known. */
   briefKeys?: string[];
-  /** Host-scoped opt-in for automatic filing. An older host omits this. */
+  /** Only reuse the exact previous projection on the same authenticated host. */
+  snapshotTag?: string;
+  unchanged?: boolean;
+  runHealth?: boolean;
+  moreHistory?: boolean;
+  historyPage?: number;
+  organizeLocalOnly?: boolean;
+  filingSuggestions?: { projectId: string; sessionId: string; stamp: string }[];
+  modelStats?: { model: string; phase: CouncilPhase; attempts: number; failed: number; rework: number; verified: number; knownCosts: number; totalCostMicros: number }[];
+  /** Host-scoped filing preference. An older host omits this. */
   autoOrganize?: boolean;
   /** Summaries contain only counters. Request a page explicitly for current suggestions. */
   discovery?: CouncilDiscovery;
@@ -272,7 +297,7 @@ export interface CouncilSnapshot {
   agentAvailable: boolean;
 }
 export type CouncilMutation =
-  | ({ op: 'setReviewPolicy' } & Omit<CouncilReviewPolicy, 'today' | 'examples'>)
+  | ({ op: 'setReviewPolicy' } & Omit<CouncilReviewPolicy, 'today' | 'examples' | 'supportsGlobal' | 'shadow'>)
   | { op: 'reviewFeedback'; id: string; feedback: 'good' | 'bad' }
   | { op: 'stopReview'; id: string }
   | { op: 'setDecider'; enabled: boolean; revision: number }
@@ -283,11 +308,13 @@ export type CouncilMutation =
     | { action: 'set'; sessionId: string; ids: string[] }
     | { action: 'reset'; sessionId: string }
   ))
+  | { op: 'resumeLocalFiling' }
   | { op: 'setAutoOrganize'; enabled: boolean }
   | { op: 'createFromSessions'; name: string; projectId?: string; projectRevision?: number; generation?: string; sessions: { id: string; stamp: string }[] }
   | { op: 'improvement'; id: string; revision: number; action: 'adopt' | 'withdraw' }
   | { op: 'enable'; enabled: boolean }
   | { op: 'saveProject'; id?: string; revision?: number; name: string; description: string; goal: string; brief: string; paused: boolean }
+  | { op: 'confirmFiling'; projectId: string; sessionId: string; stamp: string }
   | { op: 'assign'; sessionId: string; projectId: string | null; previousProjectId: string | null }
   | { op: 'participation'; id: string; revision: number; participation: CouncilParticipation }
   | { op: 'removeProject' | 'forgetEntry' | 'forgetMemory'; id: string; revision: number; projectId: string }
@@ -304,8 +331,45 @@ export type CouncilMutation =
   | { op: 'controlDuty'; id: string; revision: number; action: 'activate' | 'pause' | 'resume' | 'end' }
   | { op: 'savePolicy'; policy: CouncilPolicy }
   | { op: 'trialControl'; id: string; revision: number; action: 'shadow' | 'start' | 'promote' | 'reject' | 'revoke' };
-export type CouncilRequest = { op: 'status' } | { op: 'snapshot'; scopeId: string; projectId?: string; receiptIds?: string[] }
+export type CouncilRequest = { op: 'status' } | { op: 'snapshot'; scopeId: string; projectId?: string; receiptIds?: string[]; historyPage?: number; ifSnapshot?: string }
   | { op: 'discoverProjects'; scopeId: string; projectId?: string; projectRevision?: number; action: 'start' | 'poll' | 'restart' | 'skip'; generation: string; page?: number }
   | { op: 'preview'; scopeId: string; id: string; revision: number; artifactId: string }
   | { op: 'suggest'; scopeId: string; text: string; phase: CouncilPhase; intent: 'explore' | 'delegate'; projectId?: string; references?: CouncilReference[] }
   | (CouncilMutation & { requestId: string; scopeId: string });
+
+/** A tag is only a bandwidth hint. Never reuse data from another authority or
+ * trust an unchanged response not tied to our exact base. */
+export function councilReadPage(scopeId: string, projectId: string | undefined, historyPage: number, cached?: CouncilSnapshot) {
+  const input: Extract<CouncilRequest, { op: 'snapshot' }> = { op: 'snapshot', scopeId, projectId };
+  if (historyPage) input.historyPage = historyPage;
+  if (cached?.snapshotTag && cached.scopeId === scopeId && cached.historyPage === historyPage) input.ifSnapshot = cached.snapshotTag;
+  return input;
+}
+
+export function councilResolvePage(input: Extract<CouncilRequest, { op: 'snapshot' }>, reply: CouncilSnapshot, cached?: CouncilSnapshot) {
+  if (!reply.unchanged) return reply;
+  if (!cached || !reply.enabled || !reply.signedIn || reply.scopeId !== input.scopeId || cached.scopeId !== input.scopeId
+    || !input.ifSnapshot || input.ifSnapshot !== reply.snapshotTag || input.ifSnapshot !== cached.snapshotTag) throw new Error('COUNCIL_STALE');
+  return cached;
+}
+
+/** Display only the host's measured arms. Missing cost is not zero, and a
+ * completed trial is not a permanent policy or a product-quality verdict. */
+export function councilComparison(item: CouncilImprovement, zh: boolean): string[] {
+  if (!item.version) return [];
+  const say = (cn: string, en: string) => zh ? cn : en;
+  const reasons = {
+    expired: say('已到期', 'Expired'), withdrawn: say('已撤回', 'Withdrawn'), invalidated: say('依据已失效', 'Evidence no longer available'),
+    failed: say('结果变差，已停止', 'Stopped after a setback'), healthy: say('本轮未发现退步', 'No regression observed'), inconclusive: say('证据不足，暂不推广', 'Inconclusive, no rollout'),
+  };
+  const result = item.result ? reasons[item.result] : say('新旧方法轮流试，最多 6 次或 30 天', 'Alternate methods for up to 6 assignments or 30 days');
+  const lines = [say(`第 ${item.version} 轮 · ${result}`, `Round ${item.version} · ${result}`)];
+  for (const key of ['candidate', 'control'] as const) {
+    const arm = item[key];
+    if (!arm) continue;
+    const name = key === 'candidate' ? say('新方法', 'New') : say('原方法', 'Original');
+    const cost = arm.costMicros === null ? say('费用未齐', 'Cost incomplete') : say(`${arm.costMicros / 1e6} 积分`, `${arm.costMicros / 1e6} credits`);
+    lines.push(say(`${name} ${arm.count} 次 · 核实 ${arm.verified} · 问题 ${arm.problems} · ${cost}`, `${name}: ${arm.count} · ${arm.verified} verified · ${arm.problems} issues · ${cost}`));
+  }
+  return lines;
+}
