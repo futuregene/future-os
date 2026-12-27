@@ -13,6 +13,9 @@ use tokio::time::timeout;
 
 const BATCH: usize = 8;
 const POLL_MS: i64 = 10_000;
+// A poll that returned no observation proves nothing about the run. Retry it
+// soon instead of hiding the terminal state for another full polling interval.
+const RETRY_MS: i64 = 1_000;
 const STALE_MS: i64 = 5 * 60_000;
 const MISSING: &str = "未能确认这次运行的终态，请查看原会话。 / Run outcome not confirmed. Check the original conversation.";
 const REVIEW: &str = "本轮已结束，未登记交付。 / Run ended. No delivery recorded.";
@@ -43,7 +46,7 @@ pub(super) fn init(db: &Connection) -> Result<()> {
     .map_err(storage)
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Work {
     id: String,
     revision: i64,
@@ -154,6 +157,18 @@ fn record(
     Ok(())
 }
 
+fn release(tx: &Transaction<'_>, work: &[&Work], claim_ms: i64, at: i64) -> Result<()> {
+    for item in work {
+        tx.execute(
+            "UPDATE council_run_checks SET checked_ms=?1
+             WHERE work=?2 AND run=?3 AND checked_ms=?4 AND done=0",
+            params![at - POLL_MS + RETRY_MS, item.id, item.run, claim_ms],
+        )
+        .map_err(storage)?;
+    }
+    Ok(())
+}
+
 pub(super) async fn refresh(who: &Account) -> Result<()> {
     let at = now();
     let work = database(who, move |db| mutate(db, |tx| claim(tx, at))).await?;
@@ -161,19 +176,24 @@ pub(super) async fn refresh(who: &Account) -> Result<()> {
         return Ok(());
     }
     who.check()?;
-    let Ok(observations) = timeout(Duration::from_secs(6), poll(work)).await else {
-        return Ok(());
-    };
-    if observations.is_empty() {
-        return Ok(());
-    }
+    let observations = timeout(Duration::from_secs(6), poll(work.clone()))
+        .await
+        .unwrap_or_default();
+    let observed: std::collections::HashSet<String> = observations
+        .iter()
+        .map(|(item, _)| item.id.clone())
+        .collect();
     database(who, move |db| {
         mutate(db, |tx| {
             let checked = now();
-            for (work, observed) in observations {
-                record(tx, &work, observed, at, checked)?;
+            for (item, observation) in observations {
+                record(tx, &item, observation, at, checked)?;
             }
-            Ok(())
+            let missed: Vec<_> = work
+                .iter()
+                .filter(|item| !observed.contains(&item.id))
+                .collect();
+            release(tx, &missed, at, checked)
         })
     })
     .await

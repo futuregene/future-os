@@ -415,6 +415,20 @@ fn rotation_reclaims_crashes_ignores_stale_reads_and_never_fails_an_unknown_run(
 }
 
 #[test]
+fn unobserved_claims_retry_after_a_short_grace_not_a_full_poll_interval() {
+    let mut db = fixture();
+    let claimed = batch(&mut db, CLOCK + 1);
+    assert_eq!(claimed.len(), 1);
+    let checked = CLOCK + 6_001;
+    let items: Vec<_> = claimed.iter().collect();
+    mutate(&mut db, |tx| release(tx, &items, CLOCK + 1, checked)).unwrap();
+    assert!(batch(&mut db, checked + RETRY_MS - 1).is_empty());
+    let retried = batch(&mut db, checked + RETRY_MS);
+    assert_eq!(retried.len(), 1);
+    assert_eq!(retried[0].id, claimed[0].id);
+}
+
+#[test]
 fn writeback_revalidates_pause_membership_enabled_work_and_human_decision() {
     for change in ["pause", "move", "disable", "forget", "resolve", "race"] {
         let mut db = fixture();
@@ -490,6 +504,14 @@ async fn refresh_recovers_after_outages_and_a_stalled_catalogue_without_resubmit
     };
     mock.set_down(true);
     refresh(&who).await.unwrap();
+    let released: i64 = db
+        .query_row(
+            "SELECT checked_ms FROM council_run_checks WHERE run=? AND done=0",
+            [&run],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(released <= now() - POLL_MS + RETRY_MS, "{released}");
     mock.set_down(false);
     assert!(mock.requests_of("get_session_presence").is_empty());
     expire();
