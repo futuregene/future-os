@@ -133,6 +133,12 @@ async fn a_new_session_can_get_a_phase_model_only_from_the_configured_available_
     let _home = TestHome::new("advisor-new");
     let (server, who, revision) = setup().await;
     let mut view = view();
+    // Neither the raw profile nor an ordering signal derived from historical
+    // costs/outcomes may leave the host, even with Decider enabled.
+    view["modelStats"] = json!([
+        {"model":"private-host/large","phase":"review","attempts":16,"verified":16,"knownCosts":16,"totalCostMicros":8123456},
+        {"model":"private-host/small","phase":"review","attempts":16,"failed":16,"knownCosts":0}
+    ]);
     let mut suggestion = no_match();
     reply(&server, 3, Some(1));
     reply(&server, 2, None);
@@ -170,8 +176,19 @@ async fn a_new_session_can_get_a_phase_model_only_from_the_configured_available_
             assert_eq!(suggestion, baseline);
         }
     }
-    assert_eq!(sent(&server).len(), 6);
-    assert!(!json!(sent(&server)).to_string().contains("private"));
+    let calls = sent(&server);
+    assert_eq!(calls.len(), 6);
+    for call in &calls[2..] {
+        assert_eq!(
+            call["state"],
+            json!({"phase":"review","text":"Review the cover"})
+        );
+        assert_eq!(&call["questions"]["q0"]["criteria"], choices);
+    }
+    let encoded = json!(calls).to_string();
+    for forbidden in ["private", "modelStats", "knownCosts", "8123456"] {
+        assert!(!encoded.contains(forbidden));
+    }
 }
 
 #[tokio::test]

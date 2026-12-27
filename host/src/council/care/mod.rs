@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 mod observation;
+mod run_health;
 pub(crate) use observation::{observe, tick};
 // The public protocol authorizes observation only. Admission is an internal
 // host hook, never a client operation or an automatic consequence of a report.
@@ -64,6 +65,7 @@ pub(crate) fn init(db: &Connection) -> Result<(), String> {
         Some(1) => (),
         _ => return Err("COUNCIL_SCHEMA".into()),
     }
+    run_health::init(&tx)?;
     tx.commit().map_err(storage)
 }
 
@@ -141,9 +143,17 @@ struct Record {
     // A late report must not fill a blind interval retroactively or restart
     // recovery after a more recent observation or stale tick.
     watermark_ms: i64,
+    // An overdue timer can advance the clock before this source's turn in
+    // the rotation. Preserve the observation boundary until that inspection.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pending_run_cursor_ms: Option<i64>,
 }
 
 impl Record {
+    fn observation_cursor(&self) -> i64 {
+        self.pending_run_cursor_ms.unwrap_or(self.watermark_ms)
+    }
+
     fn parse(data: &str) -> Result<Self, String> {
         serde_json::from_str(data).map_err(|_| STORAGE.into())
     }
@@ -202,6 +212,7 @@ impl Record {
         self.end_gap(tx, now)?;
         self.since_ms = now;
         self.watermark_ms = now;
+        self.pending_run_cursor_ms = None;
         self.recover_at_ms = None;
         self.duty.state = state;
         self.duty.revision += 1;
@@ -212,6 +223,7 @@ impl Record {
             Coverage::Missing
         };
         self.persist(tx)?;
+        run_health::transition(tx, &self.duty)?;
         tx.execute(
             "INSERT INTO council_care_versions(duty_id,generation,since_ms,definition) VALUES (?1,?2,?3,?4)",
             params![self.duty.id, self.duty.revision, now, serde_json::to_string(&self.duty).map_err(|_| STORAGE)?],
@@ -227,6 +239,7 @@ fn save(tx: &Transaction<'_>, draft: Draft, now: i64) -> Result<String, String> 
         || !valid_text(&d.title, 512)
         || !valid_text(&d.target, 1024)
         || !valid_text(&d.check, 4096)
+        || (d.check == run_health::CHECK && d.target != run_health::TARGET)
         || !(1..=MAX_TIME).contains(&d.freshness_ms)
         || d.expires_at_ms <= now
         || d.expires_at_ms > MAX_TIME
@@ -268,6 +281,7 @@ fn save(tx: &Transaction<'_>, draft: Draft, now: i64) -> Result<String, String> 
         incident,
         recover_at_ms: None,
         watermark_ms: now,
+        pending_run_cursor_ms: None,
     };
     // Editing revokes the previous mandate; activation is always explicit.
     record.transition(tx, State::Draft, now)?;

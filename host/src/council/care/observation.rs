@@ -56,7 +56,7 @@ impl Report<'_> {
             .map_err(storage)?;
         let disposition = if repeated {
             "duplicate"
-        } else if self.at_ms <= record.watermark_ms {
+        } else if self.at_ms <= record.observation_cursor() {
             "late"
         } else {
             "current"
@@ -165,17 +165,29 @@ impl Record {
         }
     }
 
-    fn measure(&mut self, tx: &Transaction<'_>, report: &Report<'_>) -> Result<(), String> {
+    fn measure(
+        &mut self,
+        tx: &Transaction<'_>,
+        report: &Report<'_>,
+        received_ms: i64,
+    ) -> Result<(), String> {
         let at = report.at_ms;
         // A new report may be the first wakeup since the host went offline.
         self.account_for_silence(tx, at)?;
-        self.watermark_ms = at;
+        self.watermark_ms = self.watermark_ms.max(at);
         self.duty.last_check_ms = Some(at);
         self.duty.evidence = (!report.evidence.is_empty()).then(|| report.evidence.to_owned());
         if report.outcome == "unknown" {
             return self.gap(tx, at);
         }
-        self.end_gap(tx, at)?;
+        // A gap already reported while waiting for patrol ends on inspection,
+        // not at a measurement that may even predate the start of the gap.
+        if self.pending_run_cursor_ms.is_some() {
+            self.pending_run_cursor_ms = Some(at);
+            self.end_gap(tx, received_ms)?;
+        } else {
+            self.end_gap(tx, at)?;
+        }
         self.duty.coverage = Coverage::Fresh;
         if report.outcome == "pass" {
             self.pass(at);
@@ -183,6 +195,37 @@ impl Record {
             self.fail(tx, report)?;
         }
         Ok(())
+    }
+
+    pub(super) fn measure_run(
+        &mut self,
+        tx: &Transaction<'_>,
+        run: &str,
+        at_ms: i64,
+        received_ms: i64,
+        failed: bool,
+    ) -> Result<bool, String> {
+        // This is only a run-completion predicate. No model output, error
+        // string, client verdict or build identifier is evidence for it.
+        let source = self.duty.definition.source_id.clone();
+        let report = Report {
+            source_id: &source,
+            event_id: &format!("run-health/{run}"),
+            at_ms,
+            target: run_health::TARGET,
+            window_id: run,
+            outcome: if failed { "hardFail" } else { "pass" },
+            evidence: if failed {
+                "运行失败、中断或取消。请查看原会话，未自动重试。 / Run failed, stopped or was cancelled. Check the conversation. No automatic retry."
+            } else {
+                "运行正常结束，未检查成果质量。 / Run completed. Output quality was not checked."
+            },
+        };
+        if report.validate().is_err() || report.duplicate(tx)? || !report.record(tx, self)? {
+            return Ok(false);
+        }
+        self.measure(tx, &report, received_ms)?;
+        Ok(true)
     }
 
     fn advance(&mut self, tx: &Transaction<'_>, now: i64) -> Result<(), String> {
@@ -229,25 +272,31 @@ pub(crate) fn observe(db: &mut Connection, event: &Value) -> Result<(), String> 
         return Ok(());
     };
     let mut record = Record::parse(&data)?;
+    // A human can report a failed build with any name, even "run-health".
+    // Only the bound host terminal check below can assess this predicate.
+    if record.duty.definition.check == run_health::CHECK {
+        return Ok(());
+    }
     if report.at_ms >= record.duty.definition.expires_at_ms {
         record.advance(&tx, report.at_ms)?;
     } else if report.at_ms > record.since_ms
         && !report.duplicate(&tx)?
         && report.record(&tx, &record)?
     {
-        record.measure(&tx, &report)?;
+        record.measure(&tx, &report, report.at_ms)?;
         record.persist(&tx)?;
     }
     tx.commit().map_err(storage)
 }
 
-/// A single indexed deadline queue for all duties. No write transaction on
-/// the common path with no deadlines; re-read due records under the lock.
+/// No write transaction without deadlines or enrolled run checks. Inspect
+/// terminal observations before timers so a new failure wins over recovery.
 pub(crate) fn tick(db: &mut Connection, now_ms: i64) -> Result<(), String> {
     time(now_ms)?;
     if !db
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM council_care_duties WHERE due_ms<=?1)",
+            "SELECT EXISTS(SELECT 1 FROM council_care_duties WHERE due_ms<=?1)
+                 OR EXISTS(SELECT 1 FROM council_care_patrol)",
             [now_ms],
             |r| r.get::<_, bool>(0),
         )
@@ -258,6 +307,7 @@ pub(crate) fn tick(db: &mut Connection, now_ms: i64) -> Result<(), String> {
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(storage)?;
+    let inspected = run_health::patrol(&tx, now_ms)?;
     let due = tx
         .prepare("SELECT record FROM council_care_duties WHERE due_ms<=?1")
         .map_err(storage)?
@@ -266,7 +316,19 @@ pub(crate) fn tick(db: &mut Connection, now_ms: i64) -> Result<(), String> {
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(storage)?;
     for data in due {
-        Record::parse(&data)?.advance(&tx, now_ms)?;
+        let mut record = Record::parse(&data)?;
+        // A busy rotation can delay confirmation, never revocation or staleness.
+        if record.duty.definition.check == run_health::CHECK
+            && record.duty.state == State::Active
+            && now_ms < record.duty.definition.expires_at_ms
+            && !inspected.contains(&record.duty.id)
+        {
+            if record.stale_at().is_none_or(|at| at > now_ms) {
+                continue;
+            }
+            record.pending_run_cursor_ms = Some(record.observation_cursor());
+        }
+        record.advance(&tx, now_ms)?;
     }
     tx.commit().map_err(storage)
 }

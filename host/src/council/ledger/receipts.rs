@@ -14,7 +14,7 @@ fn receipt(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
     Ok(item)
 }
 
-pub(super) fn list(db: &Connection) -> Result<Vec<Value>> {
+pub(in crate::council) fn list(db: &Connection) -> Result<Vec<Value>> {
     // Keep unresolved sends visible even after many unrelated local edits.
     // Older settled receipts remain addressable by request ID.
     let mut stmt = db

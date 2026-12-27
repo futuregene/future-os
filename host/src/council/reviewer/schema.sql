@@ -74,6 +74,28 @@ END;
 -- existing opt-in never acquires execution privileges during an upgrade.
 CREATE TABLE IF NOT EXISTS council_review_execute (
     revision INTEGER PRIMARY KEY);
+-- An empty legacy project is never a wildcard. Only a matching explicit
+-- grant covers other projects. Every enrollment still names a real project.
+CREATE TABLE IF NOT EXISTS council_review_global (
+    revision INTEGER PRIMARY KEY);
+CREATE VIEW IF NOT EXISTS council_review_scope AS
+    SELECT j.id AS project, p.revision, p.mode, p.model, p.learn,
+           p.revision IN (SELECT revision FROM council_review_execute) AS execution,
+           p.project='' AS is_global
+      FROM council_review_policy p JOIN council_projects j
+        ON p.project=j.id OR (p.project='' AND p.revision IN (SELECT revision FROM council_review_global)
+            AND j.participation IN ('delegate','decisions'))
+     WHERE p.mode<>'off' AND j.paused=0 AND j.id<>'';
+
+-- A local comparison bit is not a learned preference. It has no choice text
+-- or ID and counts only once the manual answer is definitively accepted.
+CREATE TABLE IF NOT EXISTS council_review_shadow (
+    review TEXT PRIMARY KEY REFERENCES council_reviews(id) ON DELETE CASCADE,
+    agreed INTEGER NOT NULL CHECK(agreed IN (0,1)));
+CREATE TRIGGER IF NOT EXISTS council_review_clear_scope AFTER UPDATE OF revision ON council_review_policy BEGIN
+    DELETE FROM council_review_global;
+    DELETE FROM council_review_shadow;
+END;
 CREATE TABLE IF NOT EXISTS council_review_grants (
     work TEXT PRIMARY KEY REFERENCES council_review_enrolled(work) ON DELETE CASCADE,
     environment TEXT NOT NULL);

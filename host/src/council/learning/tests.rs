@@ -1,13 +1,18 @@
 use super::*;
-use crate::council::{ledger, policy, results, watch};
+use crate::council::{artifacts, care, ledger, policy, results, watch};
 use std::path::Path;
+
+mod history;
 
 fn database() -> Connection {
     let db = ledger::open(Path::new(":memory:")).unwrap();
     watch::init(&db).unwrap();
     results::init(&db).unwrap();
     policy::init(&db).unwrap();
-    db.execute_batch("UPDATE council_settings SET enabled=1;
+    care::init(&db).unwrap();
+    artifacts::init(&db).unwrap();
+    db.execute_batch("CREATE TABLE council_turn_limits(request TEXT PRIMARY KEY, phase TEXT, read_only INTEGER);
+        UPDATE council_settings SET enabled=1;
         INSERT INTO council_projects(id,name,description,goal,brief,paused) VALUES ('p','P','','','',0),('q','Q','','','',0);
         INSERT INTO council_memberships VALUES('s','p'),('other','q');").unwrap();
     db
@@ -154,7 +159,7 @@ fn migration_is_idempotent_and_does_not_assume_historical_consent() {
     mode(&mut db, "propose", false);
     refresh(&mut db, at).unwrap();
     assert_eq!(snapshot(&db).unwrap(), json!({"improvements":[]}));
-    db.execute("UPDATE council_learning_meta SET version=2", [])
+    db.execute("UPDATE council_learning_meta SET version=3", [])
         .unwrap();
     assert_eq!(init(&db).unwrap_err(), STORAGE);
 }
@@ -187,7 +192,7 @@ fn distinct_roots_only_and_human_approval_never_scores() {
     assert_eq!(
         item,
         json!({"id":item["id"],"projectId":"p","phase":"implement","kind":"verification",
-        "revision":1,"state":"suggested","sampleCount":3,"problemCount":2})
+        "revision":1,"version":1,"state":"suggested","sampleCount":3,"problemCount":2})
     );
     assert_eq!(guidance(&db, "p", "implement").unwrap(), "");
     let before = db.total_changes();
@@ -357,13 +362,26 @@ fn unconfirmed_exposures_are_bounded_and_do_not_generate_evidence() {
     let item = propose(&mut db, at, "failed");
     adopt(&mut db, &item, at);
     for i in 0..MAX_EXPOSURES {
-        assert!(!guidance(&db, "p", "implement").unwrap().is_empty());
+        let expected = if i % 2 == 0 {
+            instruction("handoff").unwrap()
+        } else {
+            ""
+        };
+        assert_eq!(guidance(&db, "p", "implement").unwrap(), expected);
         let work = pending(&mut db, &format!("trial-{i}"), "implement", at + 1);
         mutate(&mut db, |tx| link(tx, &work, "p", "implement")).unwrap();
     }
     assert_eq!(guidance(&db, "p", "implement").unwrap(), "");
     refresh(&mut db, at + 2).unwrap();
-    assert_eq!(change(&db)["state"], "withdrawn");
+    let ended = change(&db);
+    assert_eq!(ended["state"], "withdrawn");
+    assert_eq!(ended["result"], "inconclusive");
+    for arm in ["candidate", "control"] {
+        assert_eq!(
+            ended[arm],
+            json!({"count":3,"verified":0,"problems":0,"costMicros":null})
+        );
+    }
     let measured: i64 = db
         .query_row(
             "SELECT count(signal) FROM council_learning_cases WHERE trial=1",
@@ -496,7 +514,10 @@ fn stale_wrong_scope_and_untrusted_fields_are_rejected() {
     let at = now() - 100;
     let item = propose(&mut db, at, "rework");
     assert_eq!(refresh(&mut db, -1).unwrap_err(), INVALID);
-    assert_eq!(instruction("simplify").unwrap_err(), STORAGE);
+    assert!(instruction("simplify")
+        .unwrap()
+        .contains("Keep every approval"));
+    assert_eq!(instruction("skip safety checks").unwrap_err(), STORAGE);
     assert_eq!(instruction("custom text").unwrap_err(), STORAGE);
     let req = request(&item, "adopt", at);
     for (key, value) in [

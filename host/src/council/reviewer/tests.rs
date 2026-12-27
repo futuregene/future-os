@@ -44,6 +44,190 @@ fn opt_in_is_scoped_revisioned_and_does_not_survive_principal_changes() {
     assert!(mutate(&mut db, |tx| apply(tx, &json!({"op":"fake","nowMs":1}))).is_err());
 }
 
+fn global_policy(mode: &str, revision: i64) -> Value {
+    let mut req = policy(mode, revision);
+    req["global"] = true.into();
+    req["projectId"] = "".into();
+    req
+}
+
+#[test]
+fn a_global_grant_requires_both_explicit_fields_and_never_upgrades_a_legacy_policy() {
+    let mut db = setup();
+    db.execute_batch(
+        "INSERT INTO council_projects VALUES('q',1,'Second','','','','delegate',0);
+        UPDATE council_review_policy SET mode='auto',project='p',model='future/test',revision=9;
+        INSERT INTO council_review_execute VALUES(9);",
+    )
+    .unwrap();
+    init(&db).unwrap();
+    let original = snapshot(&db, now()).unwrap();
+    assert_eq!(original["reviewPolicy"]["supportsGlobal"], true);
+    assert_eq!(original["reviewPolicy"]["global"], false);
+    assert_eq!(original["reviewPolicy"]["mode"], "execute");
+    assert_eq!(scope(&db, "p").unwrap(), Some((false, true)));
+    assert_eq!(scope(&db, "q").unwrap(), None);
+    for (key, bad) in [
+        ("global", None),
+        ("global", Some(json!(false))),
+        ("global", Some(json!("true"))),
+        ("projectId", None),
+        ("projectId", Some(json!(null))),
+        ("projectId", Some(json!("p"))),
+    ] {
+        let mut req = global_policy("execute", 9);
+        if let Some(value) = bad {
+            req[key] = value;
+        } else {
+            req.as_object_mut().unwrap().remove(key);
+        }
+        assert_eq!(store(&mut db, &req, false).unwrap_err(), INVALID);
+    }
+    assert_eq!(
+        store(&mut db, &global_policy("execute", 8), true).unwrap_err(),
+        CONFLICT
+    );
+    assert_eq!(snapshot(&db, now()).unwrap(), original);
+    store(&mut db, &global_policy("draft", 9), false).unwrap();
+    init(&db).unwrap();
+    for pid in ["p", "q"] {
+        assert_eq!(scope(&db, pid).unwrap(), Some((true, false)));
+    }
+    assert!(guidance(&db, "missing").unwrap().is_empty());
+    store(&mut db, &policy("auto", 10), true).unwrap();
+    assert_eq!(scope(&db, "p").unwrap(), Some((false, false)));
+    assert_eq!(scope(&db, "q").unwrap(), None);
+    assert_eq!(
+        snapshot(&db, now()).unwrap()["reviewPolicy"]["global"],
+        false
+    );
+}
+
+#[test]
+fn global_scope_tracks_project_opt_out_pause_creation_and_removal_but_never_survives_disable() {
+    let mut db = setup();
+    store(&mut db, &global_policy("execute", 1), true).unwrap();
+    db.execute_batch(
+        "INSERT INTO council_projects VALUES('q',1,'Second','','','','decisions',0);
+        INSERT INTO council_attention_phases VALUES('q','plan','delegate',1);",
+    )
+    .unwrap();
+    assert_eq!(scope(&db, "q").unwrap(), Some((true, true)));
+    for participation in ["lead", "explore"] {
+        db.execute(
+            "UPDATE council_projects SET participation=? WHERE id='q'",
+            [participation],
+        )
+        .unwrap();
+        assert!(guidance(&db, "q").unwrap().is_empty());
+        assert!(!guidance(&db, "p").unwrap().is_empty());
+    }
+    db.execute_batch("UPDATE council_projects SET participation='delegate',paused=1 WHERE id='q';")
+        .unwrap();
+    assert_eq!(scope(&db, "q").unwrap(), None);
+    db.execute_batch("DELETE FROM council_projects WHERE id='q';")
+        .unwrap();
+    let view = snapshot(&db, now()).unwrap();
+    assert_eq!(view["reviewPolicy"]["revision"], 2);
+    assert_eq!(view["reviewPolicy"]["global"], true);
+    assert_eq!(scope(&db, "p").unwrap(), Some((true, true)));
+    store(&mut db, &global_policy("off", 2), true).unwrap();
+    assert_eq!(scope(&db, "p").unwrap(), None);
+    assert_eq!(
+        snapshot(&db, now()).unwrap()["reviewPolicy"]["global"],
+        false
+    );
+    store(&mut db, &global_policy("auto", 3), true).unwrap();
+    db.execute_batch(
+        "UPDATE council_settings SET enabled=0; UPDATE council_settings SET enabled=1",
+    )
+    .unwrap();
+    assert_eq!(scope(&db, "p").unwrap(), None);
+    assert_eq!(snapshot(&db, now()).unwrap()["reviewPolicy"]["mode"], "off");
+}
+
+#[test]
+fn global_drafts_do_not_enroll_exploration_or_a_phase_reserved_for_the_user() {
+    let mut db = setup();
+    store(&mut db, &global_policy("draft", 1), true).unwrap();
+    db.execute_batch("INSERT INTO council_attention_phases VALUES('p','plan','lead',1),('p','review','explore',1);
+        INSERT INTO council_receipts(request_id,operation,status,session_id,run_id,entry_id) VALUES('k','submit','accepted','s','r','w');
+        INSERT INTO council_entries(id,project_id,request_id,session_id,run_id,kind,status,title,body,updated_at_ms,acceptance) VALUES('w','p','k','s','r','work','accepted','t','',1,'');").unwrap();
+    for (phase, intent, expected) in [
+        ("plan", "delegate", 0),
+        ("review", "delegate", 0),
+        ("implement", "explore", 0),
+        ("implement", "delegate", 1),
+    ] {
+        let tx = db.transaction().unwrap();
+        enroll(
+            &tx,
+            "w",
+            "p",
+            "s",
+            &json!({"phase":phase,"intent":intent}),
+            None,
+        )
+        .unwrap();
+        let count: i64 = tx
+            .query_row(
+                "SELECT count(*) FROM council_review_enrolled WHERE project='p'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, expected, "{phase} {intent}");
+        tx.rollback().unwrap();
+    }
+}
+
+#[test]
+fn shadow_ignores_abstentions_inflight_commented_and_rejected_answers() {
+    let mut db = setup();
+    store(&mut db, &global_policy("draft", 1), true).unwrap();
+    db.execute_batch("INSERT INTO council_receipts(request_id,operation,status,session_id,run_id,entry_id) VALUES('k','submit','accepted','s','r','w');
+        INSERT INTO council_entries(id,project_id,request_id,session_id,run_id,kind,status,title,body,updated_at_ms,acceptance) VALUES('w','p','k','s','r','work','accepted','t','',1,'');
+        INSERT INTO council_handoffs VALUES('w','plan',1);
+        INSERT INTO council_review_enrolled VALUES('w','p','s',2,0);
+        INSERT INTO council_reviews(id,work,question,title,model,state,updated) VALUES('t','w','q','title','future/test','checking',1);").unwrap();
+    for (state, proposal, text, result, compared) in [
+        ("checking", None, "", "accepted", 0),
+        ("manual", None, "", "accepted", 0),
+        ("stopped", Some("a"), "", "accepted", 0),
+        ("draft", Some("a"), "Not quite", "accepted", 0),
+        ("draft", Some("a"), "", "rejected", 0),
+        ("draft", Some("a"), "", "accepted", 1),
+    ] {
+        let tx = db.transaction().unwrap();
+        tx.execute(
+            "UPDATE council_reviews SET state=?,selected=?",
+            params![state, proposal],
+        )
+        .unwrap();
+        manual(&tx, &json!({"sessionId":"s","questionId":"q","requestId":"ans","selectedIds":["a"],"text":text}), "r", None).unwrap();
+        settle(&tx, &json!({"requestId":"ans","status":"unknown"})).unwrap();
+        assert_eq!(
+            snapshot(&tx, now()).unwrap()["reviewPolicy"]["shadow"],
+            json!({"compared":0,"agreed":0})
+        );
+        let final_receipt = json!({"requestId":"ans","status":result});
+        settle(&tx, &final_receipt).unwrap();
+        settle(&tx, &final_receipt).unwrap();
+        assert_eq!(
+            snapshot(&tx, now()).unwrap()["reviewPolicy"]["shadow"],
+            json!({"compared":compared,"agreed":compared}),
+            "{state} {text} {result}"
+        );
+        tx.execute("DELETE FROM council_memberships WHERE session_id='s'", [])
+            .unwrap();
+        assert_eq!(
+            snapshot(&tx, now()).unwrap()["reviewPolicy"]["shadow"],
+            json!({"compared":0,"agreed":0})
+        );
+        tx.rollback().unwrap();
+    }
+}
+
 #[tokio::test]
 async fn a_stale_or_signed_out_reviewer_never_uses_the_next_accounts_credential() {
     let _home = TestHome::new("review-stale");

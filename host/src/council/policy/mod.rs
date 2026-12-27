@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 
 mod experiments;
+mod history;
 mod reflection;
 #[cfg(test)]
 mod tests;
@@ -145,6 +146,15 @@ fn load(db: &Connection) -> Result<Policy, String> {
     Ok(policy)
 }
 
+pub(super) fn refresh_profiles(db: &mut Connection, at: i64) -> Result<(), String> {
+    history::refresh(db, at)
+}
+
+pub(super) fn profiles(db: &Connection) -> Result<Vec<Value>, String> {
+    history::profiles(db, super::now())
+}
+
+// This list can leave the host. Never encode local evidence in its order.
 pub(super) fn automatic(
     db: &Connection,
     phase: &str,
@@ -344,7 +354,9 @@ pub(crate) fn select_scoped(
             experiments::reserve(db, &policy, &trial, grant)?
         } else {
             experiments::shadow(db, &policy, request, base, allowed)?;
-            base.clone()
+            // Only the local fallback changes. A separately authorized Decider
+            // retains its ordinary pool and can still return a definite choice.
+            history::preferred(db, &policy, request, base, allowed)?.unwrap_or_else(|| base.clone())
         });
     } else {
         if permit.is_some() {

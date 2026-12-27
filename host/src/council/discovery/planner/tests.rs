@@ -230,6 +230,11 @@ async fn discovery_proposes_then_periodic_filing_commits_with_the_same_planner()
     assert_eq!(ledger::membership(&db).unwrap()["projects"], json!([]));
     mutate(&mut db, |tx| organize::configure(tx, true)).unwrap();
     let configured = || Ok(Some(planner(&platform)));
+    let initial_calls = platform.requests().len();
+    organize::tick_with(&who, configured).await.unwrap();
+    assert_eq!(platform.requests().len(), initial_calls);
+    assert_eq!(ledger::membership(&db).unwrap()["projects"], json!([]));
+    db.execute_batch("DELETE FROM council_suggestions;UPDATE council_discovery SET generation='later',state='ready',counters='{}';UPDATE council_organizer SET started=0").unwrap();
     // A bare title without user text is not enough to file anything.
     mock.push_data(
         "get_session_entries",
@@ -365,7 +370,8 @@ async fn discovery_proposes_then_periodic_filing_commits_with_the_same_planner()
         ["封面", "印刷"]
     );
     assert_eq!(ledger::membership(&db).unwrap(), after);
-    let again = begin(&mut db, "restart", &generation).unwrap().unwrap();
+    assert!(begin(&mut db, "restart", &generation).unwrap().is_none());
+    let again = begin(&mut db, "restart", "later").unwrap().unwrap();
     scan_with(&who, &again, Some(planner(&platform)))
         .await
         .unwrap();
@@ -499,6 +505,12 @@ async fn combined_local_and_decider_paths_discover_new_names_but_never_reassign_
     assert_eq!(page(&db, 0).unwrap().1[0].name, "Spring");
     db.execute_batch("UPDATE council_organizer SET enabled=1")
         .unwrap();
+    let initial_calls = server.requests().len();
+    organize::tick_with(&who, || Ok(Some(planner(&server))))
+        .await
+        .unwrap();
+    assert_eq!(server.requests().len(), initial_calls);
+    db.execute_batch("DELETE FROM council_suggestions;UPDATE council_discovery SET generation='later',state='ready',counters='{}';UPDATE council_organizer SET started=0").unwrap();
     vote("Atlas");
     organize::tick_with(&who, || Ok(Some(planner(&server))))
         .await

@@ -1,6 +1,6 @@
 //! Only committed host records. A file path (even one in a real artifact row)
 //! is neither a grant to open a file nor evidence of the bytes a run produced.
-use super::{Artifact, Work, MAX_BYTES};
+use super::{hash_fields, raster, Artifact, Work, MAX_BYTES};
 use rusqlite::{params, Connection, OpenFlags};
 use sha2::{Digest, Sha256};
 use std::{io::Read, time::Duration};
@@ -54,7 +54,7 @@ impl Sources {
             completed(agent, work).is_some_and(|run| {
                 !run.non_question
                     || answer(agent, work, &run)
-                        .is_some_and(|(_, text)| future_agent::prompt::reply_offers_choice(&text))
+                        .is_some_and(|reply| future_agent::prompt::reply_offers_choice(&reply.text))
             })
         })
     }
@@ -63,6 +63,16 @@ impl Sources {
     // manual decision or an inline document. Whether that response can itself
     // be displayed as safe plain text is a separate decision.
     pub(super) fn output(&self, work: &Work) -> Option<Output<'_>> {
+        self.collect(work, true)
+    }
+
+    // A board refresh needs only descriptors. Verify seals, framing and bounds
+    // there, but reserve pixel allocation for an explicit preview or verdict.
+    pub(super) fn projection(&self, work: &Work) -> Option<Output<'_>> {
+        self.collect(work, false)
+    }
+
+    fn collect(&self, work: &Work, decode: bool) -> Option<Output<'_>> {
         if !work.current {
             return None;
         }
@@ -72,11 +82,36 @@ impl Sources {
         if !run.non_question || !visible(app, work, &run).ok()? {
             return None;
         }
-        let (entry, text) = answer(agent, work, &run)?;
-        if text.trim().is_empty() || future_agent::prompt::reply_offers_choice(&text) {
+        let Answer {
+            mut entry,
+            position,
+            text,
+            images,
+        } = answer(agent, work, &run)?;
+        if entry.is_empty()
+            || (text.trim().is_empty() && images.is_empty())
+            || images.len() > 2
+            || future_agent::prompt::reply_offers_choice(&text)
+        {
             return None;
         }
-        Some(Output { app, entry, text })
+        let mut pictures = Vec::new();
+        if !images.is_empty() {
+            // Don't transfer a judgement to a changed caption or a different
+            // pair of versions, even if one of the two images stayed the same.
+            entry = hash_fields(&["illustrated-v1", &entry, &text]);
+            for ordinal in images {
+                let image = picture(agent, &run, position, ordinal, decode)?;
+                entry = hash_fields(&[&entry, &ordinal.to_string(), image.mime, &image.digest]);
+                pictures.push(image);
+            }
+        }
+        Some(Output {
+            app,
+            entry,
+            text,
+            pictures,
+        })
     }
 }
 
@@ -84,6 +119,7 @@ pub(super) struct Output<'a> {
     app: &'a Connection,
     entry: String,
     text: String,
+    pictures: Vec<raster::Picture>,
 }
 
 impl Output<'_> {
@@ -93,10 +129,18 @@ impl Output<'_> {
             work,
             "answer",
             &self.entry,
-            "最终答复 / Final reply".into(),
+            if self.pictures.is_empty() {
+                "最终答复 / Final reply"
+            } else {
+                "配文 / Caption"
+            }
+            .into(),
             self.text,
         ) {
             items.push(answer);
+        }
+        for (index, image) in self.pictures.into_iter().enumerate() {
+            items.push(image.artifact(work, &self.entry, index + 1));
         }
         items
     }
@@ -212,9 +256,16 @@ fn inline(db: &Connection, work: &Work) -> rusqlite::Result<Vec<Artifact>> {
         .collect())
 }
 
+struct Answer {
+    entry: String,
+    position: i64,
+    text: String,
+    images: Vec<i64>,
+}
+
 // The last assistant output of this run, not the latest message in the session
 // or an excerpt in the Council ledger. Do not fall back past a tool call.
-fn answer(db: &Connection, work: &Work, run: &Run) -> Option<(String, String)> {
+fn answer(db: &Connection, work: &Work, run: &Run) -> Option<Answer> {
     let (position, entry): (i64, String) = db
         .query_row(
             "SELECT position,hex(entry_id) FROM entries WHERE session_id=?1 AND run_id=?2
@@ -239,6 +290,7 @@ fn answer(db: &Connection, work: &Work, run: &Run) -> Option<(String, String)> {
         .query(params![run.session, position, MAX_BYTES as i64])
         .ok()?;
     let mut text = String::new();
+    let mut images = Vec::new();
     let mut next = 0;
     while let Some(row) = rows.next().ok()? {
         if next >= 32 || row.get::<_, i64>(0).ok()? != next {
@@ -247,35 +299,90 @@ fn answer(db: &Connection, work: &Work, run: &Run) -> Option<(String, String)> {
         next += 1;
         match row.get::<_, String>(1).ok()?.as_str() {
             "reasoning" => continue,
+            "image_url" | "image" => {
+                images.push(next - 1);
+                continue;
+            }
             "text" => (),
             _ => return None,
         }
-        let part = if let Some(id) = row.get::<_, Option<i64>>(3).ok()? {
-            let len = usize::try_from(row.get::<_, i64>(6).ok()?).ok()?;
-            if row.get::<_, String>(4).ok()? != "text"
-                || row.get::<_, i64>(5).ok()? != 0
-                || len as i64 != row.get::<_, i64>(7).ok()?
-                || len > MAX_BYTES - text.len()
-                || !row.get::<_, bool>(9).ok()?
-            {
-                return None;
-            }
-            sealed_text(db, id, len, &row.get::<_, String>(8).ok()?)?
-        } else {
-            row.get::<_, String>(2).ok()?
+        let part = match referenced(db, row, MAX_BYTES - text.len())? {
+            Some((encoding, body)) if encoding == "text" => body,
+            Some(_) => return None,
+            None => row.get::<_, String>(2).ok()?,
         };
         if part.len() > MAX_BYTES - text.len() {
             return None;
         }
         text.push_str(&part);
     }
-    Some((entry, text))
+    Some(Answer {
+        entry,
+        position,
+        text,
+        images,
+    })
+}
+
+// Agent stores image_url as an object (or an older string), image.data
+// as a string. Above 4 KiB these exact fields are independently sealed.
+// Never hydrate other extension fields, attachments, or provider metadata.
+fn picture(
+    db: &Connection,
+    run: &Run,
+    position: i64,
+    ordinal: i64,
+    decode: bool,
+) -> Option<raster::Picture> {
+    let mut stmt = db.prepare_cached(
+        "SELECT b.ordinal,b.kind,b.metadata_json,
+            c.content_id,c.encoding,c.byte_offset,c.byte_length,o.byte_length,o.sha256,o.sealed
+         FROM message_blocks b JOIN entries e ON e.session_id=b.session_id AND e.position=b.entry_position
+         LEFT JOIN content_references c ON c.session_id=e.session_id AND c.owner_kind='entry'
+            AND c.owner_id=e.entry_id AND c.field='/content/'||b.ordinal||
+                CASE b.kind WHEN 'image_url' THEN '/image_url' ELSE '/data' END
+         LEFT JOIN content_objects o ON o.id=c.content_id
+         WHERE b.session_id=?1 AND b.entry_position=?2 AND b.ordinal=?3
+           AND b.text IS NULL AND length(CAST(b.metadata_json AS BLOB))<=8192").ok()?;
+    let mut rows = stmt.query(params![run.session, position, ordinal]).ok()?;
+    let row = rows.next().ok()??;
+    let image = raster::parse(
+        row.get_ref(1).ok()?.as_str().ok()?,
+        row.get_ref(2).ok()?.as_str().ok()?,
+        referenced(db, row, raster::MAX_FIELD)?,
+        decode,
+    )?;
+    rows.next().ok()?.is_none().then_some(image)
+}
+
+// Both queries above select the same reference columns. Malformed references
+// must fail closed, never fall back to an inline placeholder.
+fn referenced(
+    db: &Connection,
+    row: &rusqlite::Row<'_>,
+    limit: usize,
+) -> Option<Option<(String, String)>> {
+    let Some(id) = row.get::<_, Option<i64>>(3).ok()? else {
+        return Some(None);
+    };
+    let len = usize::try_from(row.get::<_, i64>(6).ok()?).ok()?;
+    if row.get::<_, i64>(5).ok()? != 0
+        || len as i64 != row.get::<_, i64>(7).ok()?
+        || len > limit
+        || !row.get::<_, bool>(9).ok()?
+    {
+        return None;
+    }
+    Some(Some((
+        row.get(4).ok()?,
+        sealed_text(db, id, len, &row.get::<_, String>(8).ok()?)?,
+    )))
 }
 
 fn sealed_text(db: &Connection, id: i64, len: usize, digest: &str) -> Option<String> {
     let mut stmt = db
         .prepare_cached(
-            "SELECT s.byte_offset,CAST(s.body AS BLOB),coalesce(c.encoding,'text')
+            "SELECT s.byte_offset,CASE WHEN length(CAST(s.body AS BLOB))<=65536 THEN CAST(s.body AS BLOB) END,coalesce(c.encoding,'text')
          FROM content_segments s LEFT JOIN content_compressed c ON c.content_id=s.content_id
          WHERE s.content_id=? ORDER BY s.byte_offset LIMIT 1025",
         )
@@ -306,4 +413,77 @@ fn sealed_text(db: &Connection, id: i64, len: usize, digest: &str) -> Option<Str
     }
     (text.len() == len && format!("{:x}", Sha256::digest(text.as_bytes())) == digest)
         .then_some(text)
+}
+
+#[test]
+fn a_sealed_caption_with_non_text_encoding_cannot_use_legacy_fallback() {
+    use crate::test_support::agent::TestHome;
+    use future_agent::{Manager, Session, SessionEntry};
+    use serde_json::json;
+
+    let _home = TestHome::new("proof-caption-codec");
+    let manager = Manager::new(crate::future_home_root().join("agent/sessions"));
+    manager.initialize().unwrap();
+    let db = Connection::open(manager.database_path()).unwrap();
+    let database: String = db
+        .query_row(
+            "SELECT value FROM storage_meta WHERE key='database_id'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let mut session = Session::new(".", "synthetic");
+    let work = Work {
+        id: "layout".into(),
+        session: session.id.clone(),
+        run: format!(
+            "council_{}",
+            hash_fields(&[&database, &session.id, "print"])
+        ),
+        request: "print".into(),
+        current: true,
+        build: None,
+        binding: None,
+    };
+    let mut reply =
+        SessionEntry::new_assistant(json!([{"type":"text","text":"Print layout"}]), vec![]);
+    reply.meta = Some(json!({"run_id":work.run}));
+    session.entries.extend([
+        SessionEntry::session_info(
+            json!({"cwd":".","model":"synthetic"}),
+            String::new(),
+            String::new(),
+        ),
+        SessionEntry::run_started(&work.run, 1),
+        reply,
+        SessionEntry::run_terminal(&work.run, "completed", 1, 1, None),
+    ]);
+    manager.save(&session).unwrap();
+    let run = completed(&db, &work).unwrap();
+    assert_eq!(answer(&db, &work, &run).unwrap().text, "Print layout");
+    // Leave both the original body and its seal intact. Only the codec is
+    // wrong; even a nonempty legacy column must not override the reference.
+    assert_eq!(
+        db.execute(
+            "UPDATE message_blocks SET text='fallback' WHERE kind='text'",
+            []
+        )
+        .unwrap(),
+        1
+    );
+    assert_eq!(
+        db.execute(
+            "UPDATE content_references SET encoding='json' WHERE field='/content/0/text'",
+            []
+        )
+        .unwrap(),
+        1
+    );
+    assert!(answer(&db, &work, &run).is_none());
+    db.execute(
+        "UPDATE content_references SET encoding='text' WHERE field='/content/0/text'",
+        [],
+    )
+    .unwrap();
+    assert_eq!(answer(&db, &work, &run).unwrap().text, "Print layout");
 }

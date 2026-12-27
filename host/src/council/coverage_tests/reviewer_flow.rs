@@ -19,6 +19,15 @@ impl Case {
         Self::with_acceptance(mode, participation, "Preserve order").await
     }
     async fn with_acceptance(mode: &str, participation: &str, criteria: &str) -> Self {
+        Self::start(mode, participation, criteria, false, true).await
+    }
+    async fn start(
+        mode: &str,
+        participation: &str,
+        criteria: &str,
+        global: bool,
+        learn: bool,
+    ) -> Self {
         let server = MockPlatform::start().await;
         let status = profile(
             &server,
@@ -35,8 +44,16 @@ impl Case {
         assert_eq!(on["reviewPolicy"]["mode"], "off");
         let pid = project(&scope).await;
         send(&scope,json!({"op":"phaseParticipation","phase":"plan","projectId":pid,"revision":0,"participation":participation,"requestId":"pref"})).await.unwrap();
-        let saved=send(&scope,json!({"op":"setReviewPolicy","requestId":"on-review","mode":mode,"revision":1,"model":"future/test","projectId":pid,"dailyLimit":3,"learn":true})).await.unwrap();
+        let mut policy = json!({"op":"setReviewPolicy","requestId":"on-review","mode":mode,"revision":1,"model":"future/test","projectId":pid,"dailyLimit":3,"learn":learn});
+        if global {
+            policy["global"] = true.into();
+            policy["projectId"] = "".into();
+        }
+        let saved = send(&scope, policy.clone()).await.unwrap();
         assert_eq!(saved["reviewPolicy"]["mode"], mode);
+        assert_eq!(saved["reviewPolicy"]["supportsGlobal"], true);
+        assert_eq!(saved["reviewPolicy"]["global"], global);
+        assert_eq!(saved["reviewPolicy"]["projectId"], policy["projectId"]);
         assert_eq!(server.requests().len(), 1);
         let mut req = seen(&scope, submit("begin")).await;
         req["intent"] = "delegate".into();
@@ -130,6 +147,10 @@ async fn exact_delegated_choice_waits_sends_tool_free_once_and_only_learns_on_ex
     for _ in 0..2 {
         let after = send(&c.scope, req.clone()).await.unwrap();
         assert_eq!(after["reviewPolicy"]["examples"], 1);
+        assert_eq!(
+            after["reviewPolicy"]["shadow"],
+            json!({"compared":0,"agreed":0})
+        );
     }
     assert_eq!(c.mock.requests_of("prompt").len(), 2);
     assert_eq!(c.server.requests().len(), 2);
@@ -155,6 +176,10 @@ async fn human_wins_before_deadline_and_negative_feedback_downgrades_future_auto
     accept(&c.mock, &c.scope, answer).await;
     let view = c.view();
     assert_eq!(view["briefReviews"][0]["status"], "answered");
+    assert_eq!(
+        view["reviewPolicy"]["shadow"],
+        json!({"compared":1,"agreed":0})
+    );
     assert_eq!(view["reviewPolicy"]["examples"], 1);
     let feedback = json!({"op":"reviewFeedback","requestId":"no","id":item["id"],"feedback":"bad"});
     let result = send(&c.scope, feedback).await.unwrap();
@@ -482,6 +507,108 @@ async fn strong_model_choice_resumes_same_assignment_without_a_human_and_without
     c.tick().await.unwrap();
     assert_eq!(c.server.requests().len(), 2);
     assert_eq!(c.mock.requests_of("prompt").len(), 2);
+    sign_out().await;
+}
+
+const NATURAL: &str = "```futureos-choice\ntitle: What should I start with for the local prototype?\ncontext: Both steps are required and only the order changes.\nmode: single\noption: checks | Add tests first\noption: code | Write the implementation first\n```";
+
+#[tokio::test]
+async fn global_draft_scores_a_natural_implementation_choice_only_after_manual_acceptance() {
+    let _home = TestHome::new("review-global-shadow");
+    let c = Case::start("draft", "delegate", "Preserve order", true, false).await;
+    c.offer(NATURAL);
+    c.server.push(PATH,200,json!({"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":json!({"choice":0,"confidence":1.0,"category":"advice","reason":"Tests help catch regressions early."}).to_string()}}]}));
+    c.tick().await.unwrap();
+    c.due();
+    c.tick().await.unwrap();
+    let view = c.view();
+    let review = &view["briefReviews"][0];
+    assert_eq!(review["status"], "draft", "{view}");
+    assert_eq!(review["selectedId"], "checks");
+    assert_eq!(review["projectId"], c.pid);
+    assert_eq!(
+        view["reviewPolicy"]["shadow"],
+        json!({"compared":0,"agreed":0})
+    );
+    assert_eq!(c.mock.requests_of("prompt").len(), 1);
+    let requests = c.server.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(!requests[1].2.contains("Compare search options"));
+    assert!(!requests[1].2.contains("Preserve order"));
+    let answer = json!({"op":"answer","requestId":"manual","sessionId":"s","questionId":review["questionId"],"text":"","selectedIds":["checks"]});
+    accept(&c.mock, &c.scope, answer.clone()).await;
+    let replay = send(&c.scope, answer).await.unwrap();
+    assert_eq!(
+        replay["reviewPolicy"]["shadow"],
+        json!({"compared":1,"agreed":1})
+    );
+    assert_eq!(replay["reviewPolicy"]["examples"], 0);
+    assert_eq!(c.mock.requests_of("prompt").len(), 2);
+    let off = send(&c.scope, json!({"op":"setReviewPolicy","requestId":"off","revision":2,"mode":"off","global":true,"projectId":"","dailyLimit":3})).await.unwrap();
+    assert_eq!(
+        off["reviewPolicy"]["shadow"],
+        json!({"compared":0,"agreed":0})
+    );
+    sign_out().await;
+}
+
+#[tokio::test]
+async fn global_execution_skips_noncanonical_cards_isolates_votes_and_stops_on_bad_feedback() {
+    let _home = TestHome::new("review-global-execute");
+    let c = Case::start("execute", "delegate", "Preserve order", true, true).await;
+    let db = c.db();
+    db.execute_batch(
+        "INSERT INTO council_projects VALUES('other',1,'Second','','','','delegate',0);
+        INSERT INTO council_memberships VALUES('other-session','other');",
+    )
+    .unwrap();
+    db.execute("INSERT INTO council_review_habits VALUES('other','other-session',zeroblob(32),'order','implementation-first',?)",[now()]).unwrap();
+    for text in [NATURAL, &format!("Publish first.\n{ORDER}")] {
+        c.offer(text);
+        c.tick().await.unwrap();
+        assert_eq!(c.view()["reviewPolicy"]["today"], 0);
+        assert_eq!(c.view()["briefReviews"], json!([]));
+        assert_eq!(c.server.requests().len(), 1);
+    }
+    c.offer(ORDER);
+    c.execution(1.0);
+    c.tick().await.unwrap();
+    let view = c.view();
+    assert_eq!(view["briefReviews"][0]["status"], "queued", "{view}");
+    assert_eq!(view["reviewPolicy"]["examples"], 1);
+    assert_eq!(view["reviewPolicy"]["today"], 1);
+    let requests = c.server.requests();
+    assert_eq!(requests.len(), 2);
+    let body: Value = serde_json::from_str(&requests[1].2).unwrap();
+    let evidence: Value =
+        serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(evidence["preferences"], json!({}));
+    assert_eq!(evidence["accept"], "Preserve order");
+    c.due();
+    c.run_work("tests-first", "请直接继续原委托").await;
+    let feedback = json!({"op":"reviewFeedback","requestId":"bad","id":view["briefReviews"][0]["id"],"feedback":"bad"});
+    let after = send(&c.scope, feedback).await.unwrap();
+    assert_eq!(after["reviewPolicy"]["mode"], "draft");
+    assert_eq!(after["reviewPolicy"]["revision"], 3);
+    assert_eq!(after["reviewPolicy"]["global"], true);
+    assert_eq!(
+        after["reviewPolicy"]["shadow"],
+        json!({"compared":0,"agreed":0})
+    );
+    assert!(!reviewer::guidance(&db, "other").unwrap().contains(ORDER));
+    assert!(reviewer::guidance(&db, "other").unwrap().contains(SHORT));
+    sign_out().await;
+}
+
+#[tokio::test]
+async fn ineligible_assignment_never_reserves_execution_quota() {
+    let _home = TestHome::new("review-risky-contract");
+    let c = Case::with_acceptance("execute", "delegate", "Publish the result").await;
+    c.offer(ORDER);
+    c.tick().await.unwrap();
+    assert_eq!(c.view()["reviewPolicy"]["today"], 0);
+    assert_eq!(c.view()["briefReviews"], json!([]));
+    assert_eq!(c.server.requests().len(), 1);
     sign_out().await;
 }
 

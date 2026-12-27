@@ -47,6 +47,33 @@ fn only_real_unsnoozed_runs_light_the_rail_and_rebinding_a_question_is_not_a_new
 }
 
 #[test]
+fn visible_rows_have_only_their_own_scoped_run_keys_even_when_bound_or_snoozed() {
+    let mut rows = vec![
+        json!({"id":"s","status":"waiting","runId":"r","question":{"id":"q"}}),
+        json!({"id":"other","status":"waiting","runId":"r","question":{"id":"other-q"}}),
+        json!({"id":"queued","status":"waiting","runId":"r"}),
+        json!({"id":"approval","status":"approval","runId":"r","briefKey":"forged"}),
+        json!({"id":"empty","status":"waiting","runId":"","question":{"id":"bad"}}),
+        json!({"status":"waiting","runId":"r","question":{"id":"bad"}}),
+    ];
+    attach_keys("login", &mut rows);
+    let visible = rows[0]["briefKey"].clone();
+    assert!(visible.as_str().unwrap().starts_with("brief_"));
+    assert_ne!(visible, rows[1]["briefKey"]);
+    assert!(rows[2..].iter().all(|r| r.get("briefKey").is_none()));
+    let notices = json!({"attention":[{"sessionId":"other","questionId":"other-q","untilMs":1}]});
+    assert_eq!(
+        json!(keys("login", &rows[..5], &notices).unwrap()),
+        json!([visible])
+    );
+    rows[0]["question"]["id"] = "rebound".into();
+    attach_keys("login", &mut rows);
+    assert_eq!(visible, rows[0]["briefKey"]);
+    attach_keys("another", &mut rows);
+    assert_ne!(visible, rows[0]["briefKey"]);
+}
+
+#[test]
 fn a_new_account_or_disable_cannot_reuse_the_old_epoch() {
     let _home = crate::test_support::agent::TestHome::new("council-badge-epoch");
     let mut db = open(Path::new(":memory:")).unwrap();

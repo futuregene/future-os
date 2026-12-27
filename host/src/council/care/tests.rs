@@ -1,6 +1,8 @@
 use super::repair::{admit, Admission, Grant};
 use super::*;
 
+mod patrol;
+
 fn grant<'a>(id: &'a str, incident: &'a str) -> Grant<'a> {
     Grant {
         project_id: "project",
