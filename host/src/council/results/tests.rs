@@ -714,3 +714,33 @@ fn failed_runs_can_incur_cost_but_estimates_and_ambiguous_models_never_count() {
         assert_eq!(telemetry(&db, &run).unwrap(), valid);
     }
 }
+
+#[tokio::test]
+async fn a_decision_with_leading_prose_is_not_a_result_excerpt() {
+    let _home = TestHome::new("outcome-question");
+    let mock = mock_agent();
+    let mut db = fixture();
+    let work = batch(&mut db, CLOCK).pop().unwrap();
+    let text="The comparison is ready.\n\n```futureos-choice\ntitle: Which design?\ncontext: Select a direction.\noption: dusk | Dusk\noption: dawn | Dawn\n```";
+    assert!(future_agent::prompt::reply_offers_choice(text));
+    mock.push_run_state(&work.run, terminal(&work.run, "completed"));
+    mock.push_typed_data(
+        "get_session_entries",
+        json!({"entries":[answer(&work.run,text)],"nextOffset":0,"total":1,"hasMore":false}),
+    );
+    let agent = crate::agent_client::connect_agent().await.unwrap();
+    finish(
+        &mut db,
+        &work,
+        observe::probe(agent, &work).await.unwrap(),
+        CLOCK,
+    );
+    let rows = entries(&db);
+    assert_eq!(
+        rows.len(),
+        1,
+        "a choice belongs to the inbox only: {rows:?}"
+    );
+    assert_eq!(rows[0]["status"], "accepted");
+    assert!(mock.requests_of("prompt").is_empty());
+}

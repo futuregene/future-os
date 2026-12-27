@@ -298,6 +298,11 @@ fn context(db: &Connection, pid: &str, req: &Value, work: &str) -> Result<String
     ))
 }
 
+// An outcome brief is part of the original dispatch, not another planning,
+// reviewing or grading call. Keep it independent of the optional paid reviewer.
+const OUTCOME: &str = "\nLead with the result the user can use, not a process log. Give the actual output or where to find it, meaningful evidence and any unresolved limitation. Never claim a check, delivery or acceptance that did not happen. No new authority is granted.";
+const AUTONOMY: &str = "\nResolve routine, reversible details within the user's goal, existing permissions and budget. Use available evidence or a safe check to settle uncertainty; fix and recheck in scope when useful. Do not seek sign-off for implementation details or settled choices. Respect decisions the user reserved. Ask only for a genuinely blocking choice, a consequential change or required authorization; explain the trade-off and recommend a path. Never infer consent from silence.";
+
 fn prepare(tx: &Transaction<'_>, plan: &Plan, sid: &str, req: &Value) -> Result<String> {
     require_enabled(tx)?;
     let mut message = req["text"].as_str().ok_or(INVALID)?.to_owned();
@@ -334,6 +339,13 @@ fn prepare(tx: &Transaction<'_>, plan: &Plan, sid: &str, req: &Value) -> Result<
     }
     if req["op"] == "submit" {
         message.push_str(&routing::references(tx, req, plan.project.as_deref())?);
+        if !plan.read_only {
+            message.push_str(AUTONOMY);
+            if let Some(pid) = plan.project.as_deref() {
+                reviewer::reserved_decisions(tx, pid, &mut message)?;
+            }
+        }
+        message.push_str(OUTCOME);
         if req["phase"] == "plan" || req["intent"] == "explore" {
             message.push_str("\nFor a single-choice comparison with known fixed and per-unit amounts only, you may place a fenced futureos-estimate JSON block directly before the final futureos-choice. Use {\"version\":1,\"source\":\"quote reference\",\"quantity\":\"copies\",\"unit\":\"cents\",\"levels\":[10,50],\"rows\":[{\"id\":\"a\",\"fixed\":100,\"each\":5},{\"id\":\"b\",\"fixed\":200,\"each\":2}]}. Use actual data, never the example; one row per option, integers only. Keep the choice self-contained without the calculator.");
         }

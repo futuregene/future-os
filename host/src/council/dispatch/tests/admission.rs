@@ -136,3 +136,67 @@ fn stage_instructions_are_authoritative_and_change_at_the_last_check() {
         CONFLICT
     );
 }
+
+#[test]
+fn routine_progress_does_not_require_a_reviewer_or_eclipse_a_human_role() {
+    for (role, intent, independent) in [
+        ("delegate", "delegate", true),
+        ("decisions", "delegate", true),
+        ("lead", "delegate", false),
+        ("delegate", "explore", false),
+    ] {
+        let mut db = open(Path::new(":memory:")).unwrap();
+        let mut req = setup(&mut db);
+        req["intent"] = intent.into();
+        req["involvement"] = role.into();
+        let plan = admit(&mut db, &req);
+        let message = mutate(&mut db, |tx| prepare(tx, &plan, "s1", &req)).unwrap();
+        assert!(message.contains("Lead with the result"), "{message}");
+        assert_eq!(
+            message.contains("Resolve routine, reversible details"),
+            independent,
+            "{message}"
+        );
+        assert_eq!(plan.read_only, !independent);
+        assert!(message.contains("No new authority"));
+        assert!(!message.contains("How long should the report be?"));
+        assert!(message.contains("100 identical queries"));
+        assert_eq!(
+            reviewer::snapshot(&db, now()).unwrap()["reviewPolicy"]["today"],
+            0
+        );
+    }
+}
+
+#[test]
+fn a_reserved_choice_constrains_the_initial_run_even_without_paid_review() {
+    let mut db = open(Path::new(":memory:")).unwrap();
+    let mut req = setup(&mut db);
+    req["intent"] = "delegate".into();
+    let pid = field(&req, "projectId").unwrap();
+    let plan = admit(&mut db, &req);
+    let before = mutate(&mut db, |tx| prepare(tx, &plan, "s1", &req)).unwrap();
+    for topic in ["format", "order", "prototype", "length", "layout"] {
+        db.execute("INSERT INTO council_review_ask VALUES(?,?)", [pid, topic])
+            .unwrap();
+    }
+    let changed = mutate(&mut db, |tx| prepare(tx, &plan, "s1", &req)).unwrap();
+    assert_ne!(
+        before, changed,
+        "a late veto must invalidate the earlier prepared request"
+    );
+    assert_eq!(changed.matches("Ask the user before deciding").count(), 5);
+    assert!(changed.contains("report layout"));
+    assert!(changed.contains("not already specified"));
+    let mut other = String::new();
+    reviewer::reserved_decisions(&db, "unrelated", &mut other).unwrap();
+    assert!(other.is_empty());
+    db.execute_batch("PRAGMA ignore_check_constraints=ON;")
+        .unwrap();
+    db.execute("INSERT INTO council_review_ask VALUES(?,'bogus')", [pid])
+        .unwrap();
+    assert_eq!(
+        mutate(&mut db, |tx| prepare(tx, &plan, "s1", &req)).unwrap_err(),
+        STORAGE
+    );
+}
