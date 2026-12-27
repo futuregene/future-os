@@ -56,3 +56,16 @@ test("a decision leads Today, followed by delivery, then optional invitations", 
   expect(copy.indexOf("Choose paper")).toBeLessThan(copy.indexOf("Spring page proofs"));
   expect(copy.indexOf("Spring page proofs")).toBeLessThan(copy.indexOf("Which cover"));
 });
+
+test("a finished file without a plain excerpt can be opened without first registering a delivery", async () => {
+  response.entries = [{ ...response.entries[0]!, title: "A photo", status: "accepted", buildId: undefined, evidence: undefined,
+    artifacts: [{ id: "1".repeat(64), title: "Trail map" }] }];
+  await mount(screen()); await tab(2);
+  expect(messages()).toContain("Available previews · Not delivered");
+  expect(messages()).toContain("Trail map");
+  expect(messages().replace(/\s+/g, " ")).toContain("Results · 0");
+  await openCard("A photo");
+  expect(action("Preview 1 · Trail map")).toBeDefined();
+  expect(api.mock.calls.filter(([, req]) => req.op === "preview")).toHaveLength(0);
+  expect(mutations()).toEqual([]);
+});

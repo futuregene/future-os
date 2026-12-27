@@ -24,10 +24,10 @@ export function OutcomeRow({ data, host, entry, fleet, onPress }: {
   const project = data.projects.find(p => p.id === entry.projectId)?.name;
   const source = data.sessions.find(x => x.id === entry.sessionId)?.title;
   const meta = [entry.pinned && w("置顶", "Pinned"), entry.buildId, entry.seen && w("已阅", "Read"), time(entry.updatedAtMs)].filter(Boolean).join(" · ");
-  return <StatusCard neutral={fleet} label={fleet ? `${host} · ${entry.title}` : undefined} status={entryStatus(entry)}
+  return <StatusCard neutral={fleet} label={fleet ? `${host} · ${entry.title}` : undefined} status={entry.status === "accepted" ? "preview" : entryStatus(entry)}
     source={<Text style={s.hint}>{[host, project, source].filter(Boolean).join(" · ")}</Text>} onPress={onPress}>
     <Text style={s.title} numberOfLines={3}>{entry.title}</Text>
-    <Text style={s.text} numberOfLines={3}>{entry.status === "saved" ? entry.text : entry.evidence}</Text>
+    <Text style={s.text} numberOfLines={3}>{entry.status === "accepted" ? entry.artifacts!.map(a => a.title).join(" · ") : entry.status === "saved" ? entry.text : entry.evidence}</Text>
     <Text style={s.hint}>{meta}  ›</Text>
   </StatusCard>;
 }

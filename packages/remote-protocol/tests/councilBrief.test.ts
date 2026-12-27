@@ -174,15 +174,24 @@ describe('Council results are a view, not an acceptance action', () => {
   it('keeps read deliveries visible in time order without changing the ledger', () => {
     const accepted: CouncilEntry = { ...done, id: 'second', updatedAtMs: 20, status: 'verified' };
     const rows = Object.freeze([done, excerpt, accepted]);
-    expect(councilOutcomes(rows)).toEqual({ deliveries: [accepted, done], excerpts: [] });
+    expect(councilOutcomes(rows)).toEqual({ previews: [], deliveries: [accepted, done], excerpts: [] });
     expect(rows[0]).toBe(done);
     for (const patch of [{ evidence: ' ' }, { status: 'failed' }, { status: 'rework' }, { buildId: '' }, { folded: true } ] as const) {
-      expect(councilOutcomes([{ ...done, ...patch }, excerpt])).toEqual({ deliveries: [], excerpts: [] });
+      expect(councilOutcomes([{ ...done, ...patch }, excerpt])).toEqual({ previews: [], deliveries: [], excerpts: [] });
     }
     expect(councilOutcomes([{ ...done, id: 'next', sourceId: 'w', runId: 'next-run' }, done]).deliveries.map(x => x.id)).toEqual(['next']);
   });
+  it('opens a preview-only work without counting it as delivered or duplicating an excerpt', () => {
+    const image = { ...entry, artifacts: [{ id: 'image', title: 'Page 2' }] };
+    expect(councilOutcomes([image])).toEqual({ previews: [image], deliveries: [], excerpts: [] });
+    expect(councilOutcomes([image, excerpt])).toEqual({ previews: [], deliveries: [], excerpts: [excerpt] });
+    for (const patch of [{ folded: true }, { runId: '' }, { sessionId: '' }, { status: 'rework' }, { artifacts: [{ id: 'image', title: ' ' }] },
+      { control: { mode: 'lead', version: 1, phase: 'plan', paused: false, readOnly: true, active: true, events: [] } }] as const) {
+      expect(councilOutcomes([{ ...image, ...patch } as CouncilEntry]).previews).toEqual([]);
+    }
+  });
   it('never promotes an excerpt, crosses scope, or surfaces a turn already continued', () => {
-    expect(councilOutcomes([entry, excerpt])).toEqual({ deliveries: [], excerpts: [excerpt] });
+    expect(councilOutcomes([entry, excerpt])).toEqual({ previews: [], deliveries: [], excerpts: [excerpt] });
     const other = { ...entry, id: 'other', runId: 'other-run' };
     const newer = { ...excerpt, id: 'newer', sourceId: other.id, runId: other.runId, updatedAtMs: 3 };
     expect(councilOutcomes([entry, other, excerpt, newer]).excerpts).toEqual([newer, excerpt]);

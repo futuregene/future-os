@@ -31,10 +31,6 @@ function Timeline({ control }: { control: CouncilWorkControl }) {
   const { t, i18n } = useTranslation("council");
   return (
     <section className="cc-timeline">
-      <h2>
-        <History size={17} />
-        {t("steer.timeline")}
-      </h2>
       <ol>
         {control.events.map(({ kind, atMs, text }, index) => (
           <li key={JSON.stringify([atMs, kind, index])}>
@@ -157,7 +153,12 @@ export function WorkControl({ desk, entry, card }: { desk: Desk; entry: CouncilE
         <SourceLink desk={desk} sessionId={entry.sessionId} />
       </div>
       <Actions key={JSON.stringify([entry.id, entry.revision, entry.projectId, entry.sessionId, entry.runId])} desk={desk} entry={entry} control={control} />
-      {!card && <Timeline control={control} />}
+      {!card && (
+        <details open={control.active}>
+          <summary>{t("steer.timeline")}</summary>
+          <Timeline control={control} />
+        </details>
+      )}
     </section>
   );
 }

@@ -25,9 +25,9 @@ const colors = {
   },
 } as const;
 export type CardStatus = CouncilSession["status"] | CouncilEntry["status"] | CouncilReceipt["status"]
-  | "decision" | "invitation" | "later" | "auto" | "excerpt" | "check";
+  | "decision" | "invitation" | "later" | "auto" | "excerpt" | "preview" | "check";
 const states = {
-  decision: ["choice", CircleHelp], invitation: ["invite", MessagesSquare],
+  preview: ["info", PackageOpen], decision: ["choice", CircleHelp], invitation: ["invite", MessagesSquare],
   approval: ["alert", ShieldAlert], failed: ["alert", TriangleAlert], rejected: ["alert", TriangleAlert],
   unknown: ["alert", TriangleAlert], rework: ["alert", TriangleAlert], check: ["alert", TriangleAlert],
   delivered: ["review", PackageOpen], verified: ["quiet", FileCheck], completed: ["quiet", Check],
@@ -49,6 +49,7 @@ function useStatus(raw: CardStatus, neutral = false) {
   const text = {
     ...labels(w), decision: w("待决定", "Decision"), invitation: w("共创邀请", "Invitation"),
     later: w("稍后提醒", "Snoozed"), auto: w("等待自动批复", "Auto-reply pending"),
+    preview: w("可预览", "Preview available"),
     accepted: w("已送达 · 未确认完成", "Received · completion unconfirmed"),
     completed: w("运行已完成", "Run completed"),
     excerpt: w("助手回复摘录 · 还不是成品", "Run excerpt · not delivered"), check: w("待核对", "Check needed"),

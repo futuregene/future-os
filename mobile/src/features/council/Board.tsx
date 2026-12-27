@@ -53,7 +53,7 @@ export function Board({ c, push, tab, scan, reader, covered, setTab, examplesHid
   const approvals = live.filter(x => x.status === "approval");
   const unassigned = data.sessions.filter(x => !projectFor(data, x.id));
   const partial = !!(data.partial || data.moreHistory || data.historyPage || c.page || !data.agentAvailable || !c.online || !c.fresh || c.aging);
-  const { deliveries: results, excerpts } = useMemo(() => councilOutcomes(data.entries), [data.entries]);
+  const { deliveries: results, excerpts, previews } = useMemo(() => councilOutcomes(data.entries), [data.entries]);
   const exceptions = live.filter(x => x.status === "failed" || (x.status === "waiting" && !x.question?.id));
   const previous = new Set(data.entries.filter(e => e.kind === "work" && e.runId && e.sourceId).map(e => e.sourceId));
   const duties = data.duties.filter(d => d.state !== "ended");
@@ -93,9 +93,11 @@ export function Board({ c, push, tab, scan, reader, covered, setTab, examplesHid
     <HistoryPages c={c} />
     {!results.length && <Text style={s.hint}>{w("已载入的记录里还没有交付的成果。", "No deliveries in the loaded records.")}</Text>}
     {results.slice(0, limit).map(outcome)}
+    {!!previews.length && <Text accessibilityRole="header" style={s.title}>{w("可查看的预览 · 尚未交付", "Available previews · Not delivered")}</Text>}
+    {previews.slice(0, limit).map(outcome)}
     {!!excerpts.length && <Text accessibilityRole="header" style={s.title}>{w("回复摘录 · 未核实", "Reply excerpts · unverified")}</Text>}
     {excerpts.slice(0, limit).map(outcome)}
-    {Math.max(results.length, excerpts.length) > limit && <Action label={w("查看更多", "Show more")} onPress={() => setLimit(limit + 30)} />}
+    {Math.max(results.length, previews.length, excerpts.length) > limit && <Action label={w("查看更多", "Show more")} onPress={() => setLimit(limit + 30)} />}
   </Content>;
   if (tab === "projects") return <Content covered={covered}>
     <View style={s.row}>

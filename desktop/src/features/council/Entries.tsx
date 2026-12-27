@@ -40,8 +40,8 @@ export function EntryDetail({ desk, entry }: { desk: Desk; entry: CouncilEntry }
       {!stale && original && <Row title={original.title} note={t("originalWork")} onClick={() => desk.go({ kind: "entry", entry: original })} />}
       <Fact label={t("accept")} text={entry.accept} />
       <Fact label={t("evidence")} text={entry.evidence} />
-      <WorkControl desk={desk} entry={entry} />
       {!stale && !board.problem && entry.kind === "work" && <WorkEvidence key={board.peer?.bridgeInstanceId} entry={entry} desk={desk} />}
+      <WorkControl desk={desk} entry={entry} />
       {entry.kind === "result" && !excerpt && <small>{t("noPreview")}</small>}
       {sessionId && !(board.snapshot.workControl && board.snapshot.entries.find(row => row.id === id)?.control && entry.kind === "work" && runId && !stale) && <SourceLink desk={desk} sessionId={sessionId} disabled={stale} />}
       {runId && <RecordDetails text={t("run", { id: runId })} />}

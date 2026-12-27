@@ -245,3 +245,14 @@ test.each(["light", "dark"])("the %s fleet uses transparent cards on the app sur
     for (const row of rows) expect(row.props.surface).toMatchObject({ backgroundColor: "transparent", borderColor: colors.line });
   }
 });
+
+test("available previews with the same IDs open on the original computer only", async () => {
+  const a = feed("Desk"), b = feed("Lab");
+  for (const f of [a, b]) f.data.entries = [{ ...f.data.entries[0]!, status: "accepted", buildId: undefined, evidence: undefined,
+    artifacts: [{ id: "2".repeat(64), title: "Trail map" }] }];
+  await mount(board([a, b], "results"));
+  expect(messages().replace(/\s+/g, " ")).toContain("Available previews · Not delivered · 2");
+  await press("Lab · Spring page proofs");
+  expect(open).toHaveBeenCalledWith(b, { page: "entry", entry: b.data.entries[0] });
+  expect(open).toHaveBeenCalledTimes(1);
+});

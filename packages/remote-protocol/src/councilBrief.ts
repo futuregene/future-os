@@ -81,11 +81,19 @@ export function councilOutcomes(entries: readonly CouncilEntry[]) {
   }
   const deliveries: CouncilEntry[] = [];
   const excerpts: CouncilEntry[] = [];
+  const previews: CouncilEntry[] = [];
   for (const entry of entries) {
     if (!entry.id || unique.get(entry.id) !== entry || entry.folded || continued.has(entry.id)) continue;
     if (councilIsDelivery(entry)) {
       deliveries.push(entry);
       continue;
+    }
+    // An image or formatted reply may have no safe plain excerpt. Keep the
+    // original work as the target for the host's version-checked preview, not
+    // a synthetic delivery, and do not fetch the contents while browsing.
+    if (entry.kind === 'work' && entry.status === 'accepted' && entry.sessionId && entry.runId
+      && !entry.control?.active && entry.artifacts?.some(a => a.id.trim() && a.title.trim())) {
+      previews.push(entry);
     }
     if (entry.kind !== 'result' || entry.status !== 'saved' || !entry.text.trim()
       || !entry.sourceId || !entry.runId || !entry.sessionId || continued.has(entry.sourceId)) continue;
@@ -95,7 +103,12 @@ export function councilOutcomes(entries: readonly CouncilEntry[]) {
       && source.projectId === entry.projectId) excerpts.push(entry);
   }
   const newest = (a: CouncilEntry, b: CouncilEntry) => b.updatedAtMs - a.updatedAtMs;
-  return { deliveries: deliveries.sort(newest), excerpts: excerpts.sort(newest) };
+  const summarized = new Set(excerpts.map(e => e.sourceId));
+  return {
+    deliveries: deliveries.sort(newest),
+    excerpts: excerpts.sort(newest),
+    previews: previews.filter(e => !summarized.has(e.id)).sort(newest),
+  };
 }
 
 export function councilNeedsAttention(duty: CouncilDuty) {

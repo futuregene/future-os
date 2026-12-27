@@ -39,10 +39,11 @@ export function Deliveries({ desk, entries }: { desk: Desk; entries: CouncilEntr
 export function Results({ desk }: { desk: Desk }) {
   const { t } = useTranslation("council");
   const [query, setQuery] = useState("");
-  const { deliveries, excerpts } = councilOutcomes(desk.board.snapshot.entries);
+  const { deliveries, excerpts, previews } = councilOutcomes(desk.board.snapshot.entries);
   const matches = (entry: CouncilEntry) => [entry.title, entry.text, entry.evidence, entry.buildId, ...context(desk, entry)].join(" ").toLowerCase().includes(query.trim().toLowerCase());
   const results = deliveries.filter(matches);
   const replies = excerpts.filter(matches);
+  const available = previews.filter(matches);
   return (
     <section className="cc-outcomes">
       <div className="cc-row cc-filters">
@@ -54,6 +55,23 @@ export function Results({ desk }: { desk: Desk }) {
       </div>
       <HistoryPager board={desk.board} />
       {results.length ? <Deliveries desk={desk} entries={results} /> : <p>{t(query.trim() ? "empty" : "noOutputs")}</p>}
+      {!!available.length && (
+        <section className="cc-available">
+          <h2 className="cc-heading">{t("readyToView")}</h2>
+          <div className="cc-panel cc-group">
+            {available.map(entry => (
+              <button className="cc-item" type="button" key={entry.id} onClick={() => desk.go({ kind: "entry", entry })}>
+                <span className="cc-grow">
+                  <b dir="auto">{entry.title}</b>
+                  <span className="cc-excerpt" dir="auto">{entry.artifacts!.map(item => item.title).join(" · ")}</span>
+                  <small>{context(desk, entry).filter(Boolean).join(" · ")}</small>
+                </span>
+                <ChevronRight size={16} />
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
       {!!replies.length && (
         <section className="cc-replies">
           <h2 className="cc-heading">{t("excerpts")}</h2>

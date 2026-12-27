@@ -1031,6 +1031,33 @@ describe("results and secondary activity", () => {
     expect(mutations()).toEqual([]);
   });
 
+  it("offers an unregistered preview without calling it delivered, fetching on browse, or pushing the process log", async () => {
+    const original = local.entries[0]!;
+    local.workControl = true;
+    local.entries = [{
+      ...original,
+      status: "accepted",
+      buildId: undefined,
+      evidence: undefined,
+      artifacts: [first],
+      artifactId: undefined,
+      artifactDigest: undefined,
+      control: { version: 1, mode: "delegate", paused: false, phase: "plan", readOnly: false, active: false, events: [] },
+    }];
+    inspect = async view => ({ ...view, preview: proof(view) });
+    await render();
+    await click(en.results);
+    expect(container.querySelector(".cc-output")).toBeNull();
+    expect(find(".cc-available").textContent).toContain(first.title);
+    expect(requests.filter(r => r.input.op === "preview")).toEqual([]);
+    await tap(".cc-available button");
+    expect(find<HTMLDetailsElement>(".cc-work-detail details").open).toBe(false);
+    await click("Preview: Revision A");
+    await waitForPreview();
+    expect(find(".cc-previews pre").textContent).toBe(literal);
+    expect(mutations()).toEqual([]);
+  });
+
   it("lists only attached reply excerpts under a separate label, never as deliveries", async () => {
     const work = local.entries[0]!;
     work.status = "accepted";

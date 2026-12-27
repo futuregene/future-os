@@ -280,6 +280,7 @@
   "projects": "Projects",
   "results": "Results",
   "searchResults": "Search results by title, version, project or conversation",
+  "readyToView": "Available previews · Not delivered",
   "excerpts": "Reply excerpts · Not verified deliveries",
   "optional": "Optional",
   "activityUnknown": "Count unavailable",

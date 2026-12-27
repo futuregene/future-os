@@ -79,6 +79,7 @@ function Board({ feeds, tab, covered, unavailable, openActivity, open, review, b
   // IDs, continuation links and evidence are local to one computer.
   const outcomes = feeds.map(feed => ({ feed, ...councilOutcomes(feed.data.entries) }));
   const results = outcomes.flatMap(({ feed, deliveries }) => deliveries.map(item => ({ feed, item }))).sort(newest);
+  const previews = outcomes.flatMap(({ feed, previews }) => previews.map(item => ({ feed, item }))).sort(newest);
   const excerpts = outcomes.flatMap(({ feed, excerpts }) => excerpts.map(item => ({ feed, item }))).sort(newest);
   const failures = collect(feeds, d => d.sessions.filter(x => x.status === "failed")).sort(newest);
   const waiting = collect(feeds, d => d.sessions.filter(x => x.status === "waiting" && !x.question?.id));
@@ -215,6 +216,7 @@ function Board({ feeds, tab, covered, unavailable, openActivity, open, review, b
     {today ? inbox() : tab === "activity" ? activity() : tab === "projects" ? projects() : <>
       {!results.length && <Text style={s.hint}>{w("已载入的记录里还没有交付的成果。", "No deliveries in the loaded records.")}</Text>}
       {section("results", w("成果", "Results"), results, outcome, 12)}
+      {section("previews", w("可查看的预览 · 尚未交付", "Available previews · Not delivered"), previews, outcome)}
       {section("excerpts", w("回复摘录 · 未核实", "Reply excerpts · unverified"), excerpts, outcome)}
     </>}
     {(today || tab === "activity") && <>
