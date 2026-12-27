@@ -54,14 +54,16 @@ function ReviewForm({ council, policy }: { council: Council; policy: CouncilRevi
   const change = { op: "setReviewPolicy", revision: policy.revision, mode, projectId, model, dailyLimit, learn } as const;
   const dirty = mode !== policy.mode || projectId !== policy.projectId || model !== policy.model || dailyLimit !== policy.dailyLimit || learn !== policy.learn;
   const disabled = !council.writable || council.locked(change);
+  const execute = mode === "execute";
   return (
     <div className="cc-stack cc-review-form">
       <label>
         {t("briefReview.mode")}
         <select value={mode} onChange={event => setMode(event.target.value as CouncilReviewPolicy["mode"])}>
-          {(["off", "draft", "auto"] as const).map(value => <option key={value} value={value}>{t(`briefReview.modes.${value}`)}</option>)}
+          {(["off", "draft", "auto", "execute"] as const).map(value => <option key={value} value={value}>{t(`briefReview.modes.${value}`)}</option>)}
         </select>
       </label>
+      {execute && <strong className="cc-warn">{t("briefReview.executeWarning")}</strong>}
       <small>{t("briefReview.scope")}</small>
       {policy.mode !== "off" && <small>{t("briefReview.changes")}</small>}
       {mode === "off"
@@ -96,14 +98,15 @@ function ReviewForm({ council, policy }: { council: Council; policy: CouncilRevi
               </div>
               <small>{t("briefReview.learning")}</small>
               <div className="cc-context">
-                <p>{t(mode === "auto" ? "briefReview.auto" : "briefReview.draft")}</p>
+                <p>{t(`briefReview.${mode}`)}</p>
                 <small>{t("briefReview.data")}</small>
+                {execute && <small>{t("briefReview.executeData")}</small>}
                 <small>{t("briefReview.cost")}</small>
               </div>
               <Confirm
                 key={JSON.stringify([change, project?.name])}
                 label={t("briefReview.save")}
-                detail={[council.host, project?.name, model, t(`briefReview.modes.${mode}`), t("briefReview.cap", { n: dailyLimit }), t(learn ? "briefReview.learn" : "briefReview.noLearn")].join(" · ")}
+                detail={[council.host, project?.name, model, t(`briefReview.modes.${mode}`), t("briefReview.cap", { n: dailyLimit }), t(learn ? "briefReview.learn" : "briefReview.noLearn"), execute && t("briefReview.executeConsent")].filter(Boolean).join(" · ")}
                 disabled={disabled || !dirty || !project || !available.includes(model) || !valid}
                 onConfirm={() => void council.mutate(change)}
               />
@@ -120,7 +123,7 @@ export function ReviewSettings({ council }: { council: Council }) {
   const project = projects.find(p => p.id === policy.projectId);
   return (
     <details className="cc-advanced cc-review-settings">
-      <summary>{[t("briefReview.title"), t(`briefReview.modes.${policy.mode}`), policy.mode !== "off" && (project?.name ?? policy.projectId)].filter(Boolean).join(" · ")}</summary>
+      <summary>{[t("briefReview.title"), t(`briefReview.modes.${policy.mode}`), policy.mode === "off" ? t("briefReview.discover") : project?.name ?? policy.projectId].join(" · ")}</summary>
       <div className="cc-stack">
         {policy.mode !== "off" && <small>{[policy.model, t("briefReview.usage", { today: policy.today, limit: policy.dailyLimit }), policy.learn && t("briefReview.examples", { n: policy.examples })].filter(Boolean).join(" · ")}</small>}
         <ReviewForm key={policy.revision} council={council} policy={policy} />

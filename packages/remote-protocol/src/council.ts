@@ -215,7 +215,7 @@ export interface CouncilDiscovery {
 }
 export interface CouncilReviewPolicy {
   revision: number;
-  mode: 'off' | 'draft' | 'auto';
+  mode: 'off' | 'draft' | 'auto' | 'execute';
   projectId: string;
   model: string;
   dailyLimit: number;
@@ -224,6 +224,7 @@ export interface CouncilReviewPolicy {
   examples: number;
 }
 export interface CouncilBriefReview {
+  execute?: boolean;
   id: string;
   projectId: string;
   sessionId: string;

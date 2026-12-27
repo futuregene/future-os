@@ -70,11 +70,27 @@ fn forged_auto_flags_and_offline_feedback_never_grant_a_ticket() {
     let mut db = setup();
     let forged = json!({"op":"answer","sessionId":"s","requestId":"invented","questionId":"q","selectedIds":["short"],"automatic":true});
     assert_eq!(
-        mutate(&mut db, |tx| authorize(tx, &forged, "r", Some("length"))).unwrap_err(),
+        mutate(&mut db, |tx| authorize(
+            tx,
+            &forged,
+            "r",
+            Some("length"),
+            Reply::Display,
+            None
+        ))
+        .unwrap_err(),
         STALE
     );
     assert_eq!(
-        mutate(&mut db, |tx| authorize(tx, &forged, "r", None)).unwrap_err(),
+        mutate(&mut db, |tx| authorize(
+            tx,
+            &forged,
+            "r",
+            None,
+            Reply::Display,
+            None
+        ))
+        .unwrap_err(),
         STALE
     );
     assert_eq!(

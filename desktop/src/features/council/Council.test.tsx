@@ -2731,6 +2731,139 @@ describe("opt-in AI brief review", () => {
     }
   });
 
+  it("requires separate confirmation to move from tool-free auto to execution on the selected remote host", async () => {
+    local.reviewPolicy = off;
+    remote.reviewPolicy = { ...off, revision: 4, projectId: "issue", mode: "auto", model: astra };
+    remote.models = [astra];
+    await settings();
+    expect(find(`${section} summary`).textContent).toContain(copy.discover);
+    await change(host, peerKey(device));
+    await open();
+    const form = find(".cc-review-form");
+    expect(find<HTMLSelectElement>(mode).value).toBe("auto");
+    expect(Array.from(find<HTMLSelectElement>(mode).options, o => o.value)).toEqual(["off", "draft", "auto", "execute"]);
+    expect(form.textContent).toContain(copy.auto);
+    expect(form.textContent).not.toContain(copy.executeData);
+    await change(limit, "9");
+    await click(copy.save);
+    expect(button(confirm).disabled).toBe(false);
+    await change(mode, "execute");
+    expect(form.textContent).not.toContain(confirm);
+    expect(form.textContent).not.toContain(copy.auto);
+    expect(form.textContent).toContain(copy.executeData);
+    expect(form.querySelector(".cc-warn")?.textContent).toBe(copy.executeWarning);
+    for (const message of ["existing workspace permissions", "acceptance criteria", "writing tests first", "One reply per assignment", "60 seconds", "external sends", "destructive actions", "tool approvals"])
+      expect(form.textContent).toContain(message);
+    await click(copy.save);
+    const consent = button(confirm).parentElement!.textContent;
+    for (const text of ["Studio", "Remote-only project", astra, copy.modes.execute, copy.executeConsent, "9 per day"])
+      expect(consent).toContain(text);
+    await click(en.cancel);
+    await change(mode, "draft");
+    expect(form.textContent).not.toContain(copy.executeWarning);
+    expect(form.textContent).not.toContain(copy.executeData);
+    await change(mode, "execute");
+    await click(copy.save);
+    expect(mutations()).toEqual([]);
+    await click(confirm);
+    expect(mutations()).toMatchObject([{ target: "remote", input: { op: "setReviewPolicy", revision: 4, mode: "execute", projectId: "issue", scopeId: remote.scopeId, dailyLimit: 9, learn: false, model: astra } }]);
+  });
+
+  it.each(["en", "zh"])("shows a real %s delegated task and handoff without requiring adoption or claiming completion", async (lang) => {
+    window.history.replaceState({}, "", `?council=1&review=1&execute=1&lang=${lang}`);
+    const host = `execute-${lang}`;
+    const scopeId = `shot-${host}`;
+    const zh = lang === "zh";
+    local = councilShot({ op: "snapshot", scopeId }, host);
+    send = async (_, input) => (local = councilShot(input, host));
+    try {
+      await i18n.changeLanguage(lang);
+      await render();
+      await tap(".cc-task");
+      expect(find(".cc-brief h1").textContent).toBe(zh ? "先写测试还是先写实现代码？" : "Which should I write first?");
+      expect(find(".cc-context").textContent).toContain(zh ? "已有搜索测试全部通过" : "Existing search tests still pass");
+      const result = find(".cc-review-result");
+      expect(result.textContent).toContain(zh ? "批复后自动继续执行原任务" : copy.execution.queued);
+      expect(result.textContent).toContain(zh ? "将选「先写测试」" : "Will choose: Tests first");
+      expect(result.textContent).toContain(zh ? "无需采纳" : "No action needed");
+      expect(find(".cc-answer").textContent).toContain(zh ? "无需提交" : copy.execution.pending);
+      expect(result.textContent).toContain("60");
+      expect(result.querySelector(".cc-link")).toBeNull();
+      expect(container.querySelector(".cc-option[aria-pressed=true]")).toBeNull();
+      expect(find(".cc-answer .cc-primary").disabled).toBe(true);
+      expect(find(".cc-review-result .cc-sub").disabled).toBe(false);
+      await settings();
+      await open();
+      expect(find(`${section} summary`).textContent).toContain(zh ? "自动批复并执行" : copy.modes.execute);
+      expect(find(".cc-review-form").textContent).toContain(zh ? "原任务和验收标准的摘录" : copy.executeData);
+      expect(find(".cc-review-form").textContent).toContain(zh ? "不提升权限" : copy.executeWarning);
+      await tap(".cc-review-history summary");
+      const sent = find(".cc-review-history article:last-child");
+      const handoff = zh ? "已批复，原会话已接手" : copy.execution.sent;
+      expect(sent.textContent).toContain(handoff);
+      expect(sent.textContent).toContain(zh ? "已选「Markdown」" : "Chose: Markdown");
+      expect(sent.textContent).not.toContain(zh ? "已完成" : "Completed");
+      expect(mutations()).toEqual([]);
+      await tap(".cc-review-history article:last-child button:last-child");
+      expect(mutations()).toMatchObject([{ input: { op: "reviewFeedback", id: "format-review", feedback: "bad" } }]);
+      expect(find<HTMLSelectElement>(mode).value).toBe("draft");
+      expect(find(".cc-review-history article:first-of-type").textContent).toContain(zh ? "已停止" : copy.status.stopped);
+      expect(sent.textContent).toContain(handoff);
+    }
+    finally {
+      await act(async () => {
+        await i18n.changeLanguage("en");
+      });
+    }
+  });
+
+  it.each([true, false])("replaces the open brief with the confirmed handoff after refresh, label: %s", async (label) => {
+    window.history.replaceState({}, "", "?council=1&review=1&execute=1&lang=en");
+    const host = `handoff-${label}`;
+    local = councilShot({ op: "snapshot", scopeId: `shot-${host}` }, host);
+    await render();
+    await tap(".cc-task");
+    expect(find(".cc-answer").textContent).toContain(copy.execution.pending);
+    const row = local.briefReviews![0]!;
+    row.status = "sent";
+    if (!label)
+      delete row.label;
+    delete local.sessions[1]!.question;
+    await refresh();
+    const brief = find(".cc-brief");
+    expect(brief.textContent).toContain(copy.execution.sent);
+    expect(brief.textContent).not.toContain(en.staleQuestion);
+    expect(brief.textContent?.includes("Chose: Tests first")).toBe(label);
+    expect(container.querySelector(".cc-answer, .cc-option")).toBeNull();
+    expect(find(".cc-source").disabled).toBe(false);
+    await click(copy.execution.continue);
+    expect(mutations()).toEqual([]);
+  });
+
+  it("stops an execution before handoff, without sending, and keeps prior tool-free records distinct", async () => {
+    window.history.replaceState({}, "", "?council=1&review=1&execute=1&lang=en");
+    const host = "stop-execute";
+    const scopeId = `shot-${host}`;
+    local = councilShot({ op: "snapshot", scopeId }, host);
+    send = async (_, input) => (local = councilShot(input, host));
+    await render();
+    await tap(".cc-task");
+    await click(copy.stop);
+    expect(mutations()).toMatchObject([{ input: { op: "stopReview", id: "order-review", scopeId } }]);
+    expect(find(".cc-review-result").textContent).toContain(copy.status.stopped);
+    expect(find(".cc-review-result").textContent).not.toContain(copy.execution.queued);
+    expect(find(".cc-review-result .cc-link").textContent).toContain("Tests first");
+    expect(button(en.sendAnswer).disabled).toBe(true);
+    local.briefReviews![1]!.execute = false;
+    await refresh();
+    await settings();
+    await open();
+    await tap(".cc-review-history summary");
+    const sent = find(".cc-review-history article:last-child");
+    expect(sent.textContent).toContain(copy.status.sent);
+    expect(sent.textContent).not.toContain(copy.execution.sent);
+  });
+
   it("shows real host results and scoped stop/feedback controls; does not infer a rating or retry an uncertain vote", async () => {
     remote.reviewPolicy = off;
     remote.briefReviews = [{ ...review, status: "answered", projectId: "deleted" }, ...(["checking", "unknown", "failed", "manual", "stopped"] as const).map(status => ({ ...review, status, id: status, reason: undefined, selectedId: undefined, label: undefined }))];

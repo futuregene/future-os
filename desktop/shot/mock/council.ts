@@ -172,13 +172,54 @@ function reviewExample(state: CouncilSnapshot, en: boolean) {
   ];
 }
 
+// Add &execute=1 for a separately delegated implementation choice and handoff.
+function executeExample(state: CouncilSnapshot, en: boolean) {
+  const session = state.sessions[1]!;
+  const project = state.projects[1]!;
+  project.participation = "delegate";
+  const model = "future/gpt-6.3-astra";
+  state.models.push("future/gpt-6.3", model);
+  state.reviewPolicy = { revision: 3, mode: "execute", projectId: project.id, model, dailyLimit: 5, learn: true, today: 2, examples: 3 };
+  const title = en ? "Which should I write first?" : "先写测试还是先写实现代码？";
+  const label = en ? "Tests first" : "先写测试";
+  session.question = {
+    id: "order",
+    mode: "single",
+    kind: "decision",
+    phase: "implement",
+    title,
+    context: en ? "Only the order changes. Both tests and implementation are required." : "只调整顺序，测试和实现代码都要写。",
+    options: [{ id: "tests-first", label }, { id: "implementation-first", label: en ? "Implementation first" : "先写实现代码" }],
+  };
+  session.runId = "search-fix";
+  const common = { projectId: project.id, sessionId: session.id };
+  state.entries.unshift({
+    ...common,
+    id: "search-work",
+    runId: session.runId,
+    kind: "work",
+    status: "accepted",
+    revision: 1,
+    title: session.title,
+    text: en ? "Fix duplicate orders in local search results." : "修复本地搜索结果中订单重复显示的问题。",
+    accept: en ? "Each order appears once. Existing search tests still pass." : "同一订单只显示一次，已有搜索测试全部通过。",
+    updatedAtMs: session.updatedAtMs,
+  });
+  state.briefReviews = [
+    { ...common, model, execute: true, id: "order-review", questionId: "order", title, status: "queued", selectedId: "tests-first", label, reason: en ? "A failing test can reproduce the duplicate before the fix." : "先用测试复现订单重复，修复后就能验证结果。", updatedAtMs: session.updatedAtMs },
+    { ...common, model, execute: true, id: "format-review", questionId: "format", title: en ? "Which format should I use for the local draft?" : "本地草稿用哪种格式？", status: "sent", selectedId: "markdown", label: "Markdown", reason: en ? "Headings keep the test cases easy to scan." : "用标题分组，方便查看测试用例。", updatedAtMs: session.updatedAtMs - 3600000 },
+  ];
+}
+
 export function councilShot(input: CouncilRequest, host = "local"): CouncilSnapshot {
   const params = new URLSearchParams(window.location.search);
   const state = hosts.get(host) ?? exampleCouncil(host, params.get("lang") === "en");
   if (!hosts.has(host)) {
     state.enabled = params.has("council");
-    if (params.has("review"))
-      reviewExample(state, params.get("lang") === "en");
+    if (params.has("review")) {
+      const example = params.has("execute") ? executeExample : reviewExample;
+      example(state, params.get("lang") === "en");
+    }
     if (params.has("decider")) {
       state.decider = { enabled: false, revision: 0 };
       state.autoOrganize = false;
@@ -220,7 +261,7 @@ export function councilShot(input: CouncilRequest, host = "local"): CouncilSnaps
       }
       else {
         item.feedback = input.feedback;
-        if (input.feedback === "bad" && policy.mode === "auto" && policy.projectId === item.projectId) {
+        if (input.feedback === "bad" && (policy.mode === "auto" || policy.mode === "execute") && policy.projectId === item.projectId) {
           policy.mode = "draft";
           policy.revision++;
         }

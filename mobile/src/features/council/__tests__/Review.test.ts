@@ -25,6 +25,79 @@ const demo = async (zh = false) => {
   return response.briefReviews![0]!;
 };
 const openReader = async () => { await mount(screen()); await press("Review →"); };
+const execute = "Auto-reply and execute";
+async function executionDemo(zh = false) {
+  const shot = councilShotRequest(zh, "?council=1&review=1&execute=1");
+  setResponse(await shot("mac", { scopeId: "shot", op: "snapshot" }));
+  return response.briefReviews![0]!;
+}
+
+test("execution is separate consent for tool use within existing permissions, not a change to limited auto-reply", async () => {
+  const confirm = dialogs(); await demo(); await mount(settings()); await press(openAuto); await press("Edit review settings");
+  expect(action(execute).props.selected).toBe(false); expect(messages()).toContain("uses no tools");
+  expect(messages()).not.toContain("excerpts of the original task");
+  await press(execute); await press(save);
+  expect(alert()[0]).toBe("Allow automatic replies and tool use?");
+  for (const text of [messages(), alert()[1]]) {
+    for (const fact of ["original conversation", "existing workspace permissions", "no extra permissions", "use tools", "new delegated work", "explicit acceptance criteria", "read-only", "exploration", "high confidence", "exact templates", "presentation", "reversible implementation", "at least 60 seconds", "stop", "once per assignment", "no automatic loop", "payments", "sending externally", "publishing", "destructive actions", "tool approvals", "excerpts of the original task and acceptance criteria"]) expect(text).toContain(fact);
+    expect(text).not.toContain("uses no tools");
+  }
+  expect(alert()[2]![0]).toEqual({ text: "Cancel", style: "cancel" }); expect(mutations()).toEqual([]);
+  await confirm(); await confirm();
+  expect(mutations()).toEqual([{ op: "setReviewPolicy", scopeId: "shot", revision: 2, requestId: expect.any(String), mode: "execute", projectId: "atlas", model: astra, dailyLimit: 5, learn: true }]);
+});
+
+test("execution is opt-in even with an available reviewer, and refreshed consent cannot authorize an older assignment", async () => {
+  const confirm = dialogs(); response.reviewPolicy = off; response.models = [astra]; await mount(settings()); await press(openOff);
+  expect(action(execute).props.selected).toBe(false); await press(execute); expect(action(save).props.disabled).toBe(true);
+  await pick("Review project · Choose", "atlas"); await press(save);
+  setResponse({ ...response, reviewPolicy: { ...off, revision: 5 } }); await press("Refresh"); await confirm();
+  expect(action(execute).props.selected).toBe(false); expect(mutations()).toEqual([]);
+});
+
+test("a dismissed execution confirmation cannot survive a local change back to suggestions or closing the editor", async () => {
+  const confirm = dialogs(); await demo(); await mount(settings()); await press(openAuto); await press("Edit review settings");
+  await press(execute); await press(save); await press("Suggest only"); await confirm();
+  expect(mutations()).toEqual([]); expect(messages()).not.toContain("excerpts of the original task");
+  await press(execute); await press(save); await press("Edit review settings"); await confirm();
+  expect(mutations()).toEqual([]);
+});
+
+test("an execution queue automatically hands off to the original session, not a local draft or a completed task", async () => {
+  const row = await executionDemo(); await openReader();
+  expect(row).toMatchObject({ execute: true, selectedId: "tests-first", status: "queued" });
+  expect(messages()).toContain("Which should I write first?"); expect(messages()).toContain("automatically resume the original task");
+  expect(messages()).toContain("No action needed"); expect(messages()).toContain("at least 60 seconds");
+  expect(action("Stop automatic reply")).toBeDefined(); expect(action("Use in draft: Tests first")).toBeUndefined();
+  expect(action("Submit answer").props.disabled).toBe(true); expect((await readJournal(journal)).drafts).toEqual({});
+  expect(messages()).toContain("No need to submit.");
+  setResponse({ ...response, sessions: [{ ...response.sessions[0]!, status: "running", runId: "follow-up", question: undefined }], briefReviews: [{ ...row, status: "sent" }] });
+  await act(async () => { jest.advanceTimersByTime(12_001); });
+  expect(messages()).toContain("The original conversation took over"); expect(messages()).toContain("not a completion notice");
+  expect(messages()).not.toContain("We can’t confirm this question"); expect(action("Stop automatic reply")).toBeUndefined();
+  expect(action("Submit answer")).toBeUndefined(); expect(field("Add a note")).toBeUndefined();
+  await press("Continue →"); expect(messages()).toContain("Received 1"); expect(mutations()).toEqual([]);
+});
+
+test("execution queue can be stopped before handoff; a stopped decision is no longer scheduled", async () => {
+  const row = await executionDemo(); await openReader();
+  setResponse({ ...response, briefReviews: [{ ...row, status: "stopped" }] }); await press("Stop automatic reply");
+  expect(mutations()).toEqual([{ op: "stopReview", scopeId: "shot", requestId: expect.any(String), id: row.id }]);
+  expect(messages()).toContain("Stopped"); expect(messages()).not.toContain("automatically resume the original task");
+  expect(action("Use in draft: Tests first")).toBeDefined(); expect(action("Submit answer").props.disabled).toBe(true);
+});
+
+test("Chinese execution history uses each review’s own scope, even after turning execution off", async () => {
+  setLanguage("zh"); const confirm = dialogs(); await executionDemo(true); await mount(settings());
+  await press("AI 审阅奏折 · 自动批复并执行"); await press("更改审阅设置");
+  expect(action("自动批复并执行").props.selected).toBe(true); expect(action("保存审阅设置").props.disabled).toBe(true);
+  await input("每日付费审阅上限（1–30）", "10"); await press("保存审阅设置");
+  for (const text of ["原任务和验收标准的片段", "工作区已有权限", "不提升权限", "至少等 60 秒", "每次委托只批复一次"]) expect(alert()[1]).toContain(text);
+  await confirm("自动批复并执行");
+  setResponse({ ...response, reviewPolicy: off }); await press("刷新"); await press("最近的审阅");
+  for (const text of ["先写测试还是先写实现代码？", "批复后自动继续执行原任务", "已批复，原会话已接手", "不代表任务已完成"]) expect(messages()).toContain(text);
+  expect(action("停止自动批复")).toBeDefined(); expect(action("合适")).toBeDefined();
+});
 const alert = () => jest.mocked(AppAlert.alert).mock.calls.at(-1)!;
 
 test("legacy hosts show no review controls, even with an orphan review list", async () => {

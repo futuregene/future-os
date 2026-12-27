@@ -69,3 +69,14 @@ WHEN OLD.participation<>NEW.participation BEGIN
     UPDATE council_review_enrolled SET delegated=0 WHERE project=NEW.project_id AND work IN
         (SELECT work FROM council_handoffs WHERE phase=NEW.phase);
 END;
+
+-- Optional capabilities are separate from the old display-only policy. An
+-- existing opt-in never acquires execution privileges during an upgrade.
+CREATE TABLE IF NOT EXISTS council_review_execute (
+    revision INTEGER PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS council_review_grants (
+    work TEXT PRIMARY KEY REFERENCES council_review_enrolled(work) ON DELETE CASCADE,
+    environment TEXT NOT NULL);
+CREATE TRIGGER IF NOT EXISTS council_review_drop_execute AFTER UPDATE OF revision ON council_review_policy BEGIN
+    DELETE FROM council_review_execute;
+END;

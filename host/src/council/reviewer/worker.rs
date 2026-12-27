@@ -13,11 +13,12 @@ struct Assessment {
     model: String,
     preferences: Value,
     question: Value,
+    work: Option<(String, String)>,
 }
 
 enum Action {
     Assess(Assessment),
-    Send(Value),
+    Send(Value, Reply),
 }
 
 type Card = (Value, Option<&'static str>);
@@ -26,6 +27,8 @@ type Eligible = (String, String, String, bool, bool);
 fn eligible(tx: &Connection, session: &str, question: &str, run: &str) -> Result<Option<Eligible>> {
     tx.query_row("SELECT e.work,e.project,p.model,p.learn,
         p.mode='auto' AND e.delegated AND coalesce(a.participation,j.participation)='delegate'
+          AND (p.revision NOT IN (SELECT revision FROM council_review_execute)
+               OR EXISTS(SELECT 1 FROM council_review_grants WHERE work=e.work))
         FROM council_review_enrolled e JOIN council_review_policy p ON e.revision=p.revision AND e.project=p.project
         JOIN council_bound_runs b ON b.work=e.work AND b.project=e.project AND b.session=e.session
         JOIN council_handoffs h ON h.work=b.work JOIN council_projects j ON j.id=b.project
@@ -59,11 +62,20 @@ fn next(tx: &Transaction<'_>, scope: &str, cards: Vec<Card>, at: i64) -> Result<
         let Some((work, project, model, learn, automatic)) = eligible(tx, sid, key, run)? else {
             continue;
         };
+        let execute: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM council_review_grants WHERE work=?)",
+                [&work],
+                |r| r.get(0),
+            )
+            .map_err(storage)?;
         let mut check = json!({"op":"answer","sessionId":sid,"questionId":key});
         if binding::check(tx, &check).is_err() {
             continue;
         }
-        let category = template.filter(|s| boundary::category(q) == Some(*s));
+        let category = template.filter(|s| {
+            boundary::category(q) == Some(*s) && (execute || matches!(*s, "length" | "layout"))
+        });
         let prior=tx.query_row("SELECT id,question,state,updated,selected,category FROM council_reviews WHERE work=?",[&work],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,i64>(3)?,r.get::<_,Option<String>>(4)?,r.get::<_,Option<String>>(5)?))).optional().map_err(storage)?;
         if let Some((id, old, state, updated, selected, kind)) = prior {
             if state == "queued"
@@ -77,7 +89,18 @@ fn next(tx: &Transaction<'_>, scope: &str, cards: Vec<Card>, at: i64) -> Result<
                 check["requestId"] = request.clone().into();
                 check["nowMs"] = at.into();
                 check["selectedIds"] = json!([selected]);
-                check["text"] = if q["title"].as_str().is_some_and(|s| s.starts_with("报告")) {
+                let reply = if execute {
+                    Reply::Execute
+                } else {
+                    Reply::Display
+                };
+                check["text"] = if execute {
+                    if q["title"].as_str().is_some_and(|t|t.is_ascii()) {
+                        "Council resolved this choice. Continue the original assignment now, using only its existing permissions. Deliver and verify the result against the original requirements. No new authority is granted."
+                    }else{
+                        "军机处已代批该选项。请直接继续原委托，在原有授权范围内完成工作并按原要求验证、交付。此批复不授予任何新权限。"
+                    }
+                } else if q["title"].as_str().is_some_and(|s| s.starts_with("报告")) {
                     "军机处代选，仅用于本次报告的展示方式，不授权执行任何操作。"
                 } else {
                     "Council selected a display preference only. No action is authorized."
@@ -88,7 +111,7 @@ fn next(tx: &Transaction<'_>, scope: &str, cards: Vec<Card>, at: i64) -> Result<
                     params![request, at, id],
                 )
                 .map_err(storage)?;
-                return Ok(Some(Action::Send(check)));
+                return Ok(Some(Action::Send(check, reply)));
             }
             continue;
         }
@@ -102,6 +125,18 @@ fn next(tx: &Transaction<'_>, scope: &str, cards: Vec<Card>, at: i64) -> Result<
                 .as_str()
                 .map(gateway::history::clean_label)
                 .unwrap_or_default();
+            let contract = if execute {
+                Some(
+                    tx.query_row(
+                        "SELECT body,acceptance FROM council_entries WHERE id=?",
+                        [&work],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .map_err(storage)?,
+                )
+            } else {
+                None
+            };
             candidate = Some((
                 work,
                 category,
@@ -111,6 +146,7 @@ fn next(tx: &Transaction<'_>, scope: &str, cards: Vec<Card>, at: i64) -> Result<
                     model,
                     preferences,
                     question: q.clone(),
+                    work: contract,
                 },
             ));
         }
@@ -217,12 +253,23 @@ pub(in crate::council) fn authorize(
     req: &Value,
     run: &str,
     kind: Option<&str>,
+    reply: Reply,
+    environment: Option<&str>,
 ) -> Result<()> {
     let category = kind.ok_or(STALE)?;
     let picked = req["selectedIds"][0].as_str().ok_or(INVALID)?;
     let request = field(req, "requestId")?;
+    let proof = match reply {
+        Reply::Execute => Some(environment.ok_or(STALE)?),
+        Reply::Display => None,
+    };
     let matched=tx.execute("UPDATE council_reviews AS r SET state='unknown',automatic=1 WHERE r.state='sending' AND r.request=?1
         AND r.question=?2 AND r.category=?3 AND r.selected=?4 AND r.updated BETWEEN ?7-60000 AND ?7
+        AND ((?8 IS NULL AND r.category IN ('length','layout') AND NOT EXISTS(SELECT 1 FROM council_review_grants WHERE work=r.work))
+         OR (?8 IS NOT NULL AND EXISTS(SELECT 1 FROM council_review_grants g JOIN council_review_enrolled e USING(work)
+              JOIN council_review_execute x ON x.revision=e.revision JOIN council_entries w ON w.id=g.work
+              JOIN council_turn_limits t ON t.request=w.request_id AND t.read_only=0
+              WHERE g.work=r.work AND g.environment=?8 AND length(trim(w.acceptance))>0)))
         AND EXISTS(SELECT 1 FROM council_review_enrolled e JOIN council_review_policy p
               ON p.project=e.project AND p.revision=e.revision
             JOIN council_bound_runs b ON b.work=e.work AND b.project=e.project AND b.session=e.session
@@ -231,7 +278,7 @@ pub(in crate::council) fn authorize(
             WHERE e.work=r.work AND e.session=?5 AND b.run=?6 AND b.status='accepted'
             AND e.delegated AND p.mode='auto' AND coalesce(a.participation,j.participation)='delegate'
             AND NOT EXISTS(SELECT 1 FROM council_attention_snoozes WHERE session_id=?5 AND question_id=?2))",
-        params![request,field(req,"questionId")?,category,picked,field(req,"sessionId")?,run,now()]).map_err(storage)?;
+        params![request,field(req,"questionId")?,category,picked,field(req,"sessionId")?,run,now(),proof]).map_err(storage)?;
     if matched != 1 {
         return Err(STALE.into());
     }
@@ -265,14 +312,27 @@ async fn run(who: &Account, cards: Vec<Card>) -> Result<()> {
         Some(Action::Assess(job)) => {
             let response = match gateway::review_model(&job.model).await {
                 Ok(()) => {
-                    critic::assess(
-                        who,
-                        &job.ticket,
-                        &job.model,
-                        &job.question,
-                        &job.preferences,
-                    )
-                    .await
+                    if let Some((task, accept)) = &job.work {
+                        critic::assess_execution(
+                            who,
+                            &job.ticket,
+                            &job.model,
+                            &job.question,
+                            &job.preferences,
+                            task,
+                            accept,
+                        )
+                        .await
+                    } else {
+                        critic::assess(
+                            who,
+                            &job.ticket,
+                            &job.model,
+                            &job.question,
+                            &job.preferences,
+                        )
+                        .await
+                    }
                 }
                 Err(e) => Err(e),
             };
@@ -282,9 +342,9 @@ async fn run(who: &Account, cards: Vec<Card>) -> Result<()> {
             })
             .await
         }
-        Some(Action::Send(request)) => {
+        Some(Action::Send(request, reply)) => {
             let key = field(&request, "requestId")?.to_owned();
-            let outcome = Box::pin(dispatch::automatic(who, request)).await;
+            let outcome = Box::pin(dispatch::automatic(who, request, reply)).await;
             // If the check before transmission failed, do not retry or claim
             // that the model's choice was accepted by the original session.
             discovery::database(who,move |db|{
@@ -317,6 +377,7 @@ mod tests {
             model: "future/test".into(),
             preferences: json!({}),
             question: json!({}),
+            work: None,
         };
         assert!(valid(&db, "t", "checking", "scope").is_err());
         mutate(&mut db, |tx| finish(tx, "scope", &job, Ok(None), now())).unwrap();

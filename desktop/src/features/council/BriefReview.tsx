@@ -7,10 +7,12 @@ export function ReviewResult({ council, review }: { council: Council; review: Co
   const { t } = useTranslation("council");
   const { id, model, status, label, reason } = review;
   const stop = { op: "stopReview", id } as const;
+  // The record, not the current policy, tells us what the original assignment authorized.
+  const execution = review.execute && (status === "queued" || status === "sent");
   return (
     <>
       <div className="cc-row">
-        <strong>{t(`briefReview.status.${status}`)}</strong>
+        <strong>{t(execution ? `briefReview.execution.${status}` : `briefReview.status.${status}`)}</strong>
         <small className="cc-grow">{model}</small>
         {(status === "checking" || status === "queued") && (
           <button type="button" className="cc-sub" disabled={!council.writable || council.locked(stop)} onClick={() => void council.mutate(stop)}>
@@ -18,9 +20,9 @@ export function ReviewResult({ council, review }: { council: Council; review: Co
           </button>
         )}
       </div>
-      {label && <b dir="auto">{t("briefReview.suggestion", { label })}</b>}
+      {label && <b dir="auto">{t(execution ? `briefReview.execution.${status}Choice` : "briefReview.suggestion", { label })}</b>}
       {reason && <p dir="auto">{reason}</p>}
-      {status === "queued" && <small className="cc-warn">{t("briefReview.wait")}</small>}
+      {status === "queued" && <small className="cc-warn">{t(execution ? "briefReview.execution.wait" : "briefReview.wait")}</small>}
     </>
   );
 }
@@ -37,7 +39,7 @@ export function BriefReview({ board, item, locked, apply }: { board: Board; item
   return (
     <section className="cc-review-result" aria-label={t("briefReview.title")}>
       <ReviewResult council={board} review={review} />
-      {choice && options.length === 1 && (!review.label || review.label === choice.label) && ["draft", "queued", "stopped"].includes(review.status) && (
+      {choice && options.length === 1 && (!review.label || review.label === choice.label) && ["draft", "queued", "stopped"].includes(review.status) && !(review.execute && review.status === "queued") && (
         <button type="button" className="cc-link" disabled={locked} onClick={() => apply(choice.id)}>{t("briefReview.apply", { label: choice.label })}</button>
       )}
     </section>

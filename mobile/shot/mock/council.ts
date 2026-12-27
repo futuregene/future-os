@@ -56,6 +56,23 @@ export function councilShotRequest(zh: boolean, search = globalThis.window?.loca
         model, status: "sent", selectedId: "bullets", label: zh ? "项目符号列表" : "Bullets", updatedAtMs: session.updatedAtMs - 180000,
         reason: zh ? "逐条列出，方便对照校样。" : "A list makes it easy to check the proof item by item." },
     ];
+    if (params.get("execute") === "1") {
+      scene.reviewPolicy.mode = "execute";
+      session.title = zh ? "校样检查工具" : "Proof checker";
+      session.runId = "proof-checker-run";
+      session.question = { id: "order", mode: "single", phase: "implement", title: zh ? "先写测试还是先写实现代码？" : "Which should I write first?",
+        context: zh ? "只调整顺序，测试和实现代码都要写。" : "Only the order changes. Both tests and implementation are required.",
+        options: [{ id: "tests-first", label: zh ? "先写测试" : "Tests first" }, { id: "implementation-first", label: zh ? "先写实现代码" : "Implementation first" }] };
+      scene.entries.push({ id: "checker", revision: 1, kind: "work", status: "accepted", projectId: project.id, sessionId: session.id, runId: session.runId,
+        title: session.title, updatedAtMs: session.updatedAtMs, text: zh ? "给本地校样工具加上页码检查。" : "Add a page number check to the local proofing tool.",
+        accept: zh ? "能检出缺页和重号，相关测试全部通过。" : "Detect missing and duplicate pages. All related tests must pass." });
+      scene.briefReviews = [
+        { id: "checker-order", execute: true, projectId: project.id, sessionId: session.id, questionId: session.question.id, title: session.question.title,
+          model, status: "queued", selectedId: "tests-first", label: session.question.options[0]!.label, updatedAtMs: session.updatedAtMs,
+          reason: zh ? "先用缺页和重号的样例写测试，再核对实现。" : "Start with tests for missing and duplicate pages to check the implementation." },
+        { ...scene.briefReviews[1]!, execute: true },
+      ];
+    }
   }
   if (params.get("decider") === "1") {
     scene.decider = { enabled: params.get("enabled") === "1", revision: 1 };

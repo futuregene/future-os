@@ -12,6 +12,12 @@ mod tests;
 mod worker;
 
 pub(super) use worker::{authorize, tick};
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Reply {
+    Display,
+    Execute,
+}
 const DAY: i64 = 86_400_000;
 const STALE: &str = "COUNCIL_STALE";
 
@@ -22,7 +28,7 @@ pub(super) fn init(db: &Connection) -> Result<()> {
 }
 
 pub(super) fn snapshot(db: &Connection, at: i64) -> Result<Value> {
-    let mut policy=db.query_row("SELECT revision,mode,project,model,daily_limit,learn,iif(day=?1,spent,0) FROM council_review_policy",[at/DAY],|r|Ok(json!({
+    let mut policy=db.query_row("SELECT revision,iif(mode='auto' AND revision IN (SELECT revision FROM council_review_execute),'execute',mode),project,model,daily_limit,learn,iif(day=?1,spent,0) FROM council_review_policy",[at/DAY],|r|Ok(json!({
         "revision":r.get::<_,i64>(0)?,"mode":r.get::<_,String>(1)?,"projectId":r.get::<_,String>(2)?,
         "model":r.get::<_,String>(3)?,"dailyLimit":r.get::<_,i64>(4)?,"learn":r.get::<_,bool>(5)?,"today":r.get::<_,i64>(6)?
     }))).map_err(storage)?;
@@ -32,11 +38,12 @@ pub(super) fn snapshot(db: &Connection, at: i64) -> Result<Value> {
         0.into()
     };
     let mut q = db.prepare("SELECT r.id,e.project,e.session,r.question,r.title,r.model,iif(r.state='sending','unknown',r.state),r.updated,
-        r.selected,r.label,r.reason,r.feedback FROM council_reviews r JOIN council_review_enrolled e USING(work)
+        r.selected,r.label,r.reason,r.feedback,EXISTS(SELECT 1 FROM council_review_grants g WHERE g.work=r.work) FROM council_reviews r JOIN council_review_enrolled e USING(work)
         ORDER BY r.updated DESC,r.rowid DESC LIMIT 24").map_err(storage)?;
     let reviews = q.query_map([], |r| {
         let mut item=json!({"id":r.get::<_,String>(0)?,"projectId":r.get::<_,String>(1)?,"sessionId":r.get::<_,String>(2)?,
           "questionId":r.get::<_,String>(3)?,"title":r.get::<_,String>(4)?,"model":r.get::<_,String>(5)?,"status":r.get::<_,String>(6)?,"updatedAtMs":r.get::<_,i64>(7)?});
+        if r.get::<_,bool>(12)? {item["execute"]=true.into();}
         for (i,key) in ["selectedId","label","reason","feedback"].iter().enumerate(){
             if let Some(v)=r.get::<_,Option<String>>(8+i)? {item[*key]=v.into();}
         }
@@ -55,7 +62,7 @@ fn configure(tx: &Transaction<'_>, req: &Value) -> Result<()> {
     let learn = mode != "off" && req["learn"].as_bool().ok_or(INVALID)?;
     let (project, model) = match mode {
         "off" => ("", ""),
-        "draft" | "auto" => {
+        "draft" | "auto" | "execute" => {
             let pid = field(req, "projectId")?;
             active_project(&ledger::membership(tx)?, pid)?;
             let model = field(req, "model")?;
@@ -66,7 +73,16 @@ fn configure(tx: &Transaction<'_>, req: &Value) -> Result<()> {
         }
         _ => return Err(INVALID.into()),
     };
+    let execute = mode == "execute";
+    let mode = if execute { "auto" } else { mode };
     if tx.execute("UPDATE council_review_policy SET revision=revision+1,mode=?1,project=?2,model=?3,daily_limit=?4,learn=?5 WHERE revision=?6",params![mode,project,model,limit,learn,revision]).map_err(storage)?!=1 {return Err(CONFLICT.into());}
+    if execute {
+        tx.execute(
+            "INSERT INTO council_review_execute VALUES(?)",
+            [revision + 1],
+        )
+        .map_err(storage)?;
+    }
     if !learn {
         habits::clear(tx)?;
     }
@@ -126,15 +142,12 @@ pub(super) fn enroll(
     pid: &str,
     sid: &str,
     req: &Value,
+    environment: Option<&str>,
 ) -> Result<()> {
-    if !tx
-        .query_row(
-            "SELECT mode<>'off' AND project=? FROM council_review_policy",
-            [pid],
-            |r| r.get::<_, bool>(0),
-        )
-        .map_err(storage)?
-    {
+    let (enabled, execution):(bool,bool)=tx.query_row(
+        "SELECT mode<>'off' AND project=?1,revision IN (SELECT revision FROM council_review_execute) FROM council_review_policy",
+        [pid],|r| Ok((r.get(0)?,r.get(1)?))).map_err(storage)?;
+    if !enabled {
         return Ok(());
     }
     let state = ledger::membership(tx)?;
@@ -143,21 +156,42 @@ pub(super) fn enroll(
     let pref = attention::preference(tx, pid, phase)?;
     let delegated = req["intent"] == "delegate"
         && pref.as_deref().unwrap_or(field(p, "participation")?) == "delegate";
+    let grant = environment.filter(|_| {
+        execution && delegated && req["accept"].as_str().is_some_and(|s| !s.trim().is_empty())
+    });
+    if execution && grant.is_none() {
+        return Ok(());
+    }
     tx.execute("INSERT INTO council_review_enrolled(work,project,session,revision,delegated)
        SELECT ?1,project,?2,revision,?3 FROM council_review_policy WHERE project=?4 AND mode<>'off'",
        params![work,sid,delegated,pid]).map_err(storage)?;
+    if let Some(proof) = grant {
+        tx.execute(
+            "INSERT INTO council_review_grants VALUES(?,?)",
+            params![work, proof],
+        )
+        .map_err(storage)?;
+    }
     Ok(())
 }
 
-pub(super) fn guidance(db: &Connection, pid: &str) -> Result<&'static str> {
-    let on: bool = db
+pub(super) fn guidance(db: &Connection, pid: &str) -> Result<String> {
+    let (on,execute): (bool,bool) = db
         .query_row(
-            "SELECT mode<>'off' AND project=? FROM council_review_policy",
+            "SELECT mode<>'off' AND project=?1,project=?1 AND revision IN (SELECT revision FROM council_review_execute) FROM council_review_policy",
             [pid],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?,r.get(1)?)),
         )
         .map_err(storage)?;
-    Ok(if on { boundary::guidance() } else { "" })
+    let mut text = if on {
+        boundary::guidance().to_owned()
+    } else {
+        String::new()
+    };
+    if execute {
+        text.push_str(boundary::execution_guidance());
+    }
+    Ok(text)
 }
 
 pub(super) fn template(raw: &str) -> Option<&'static str> {

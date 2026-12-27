@@ -1,6 +1,7 @@
-//! Only these whole replies can express an automatic display preference. The
-//! normal choice parser is deliberately more permissive and loses information;
-//! a matching projection alone must never authorize an answer.
+//! Only these whole replies express preferences eligible for automatic answers.
+//! The normal parser loses information; a projection alone never suffices.
+//! The caller must also gate the category by policy: only length and layout
+//! are presentation choices. The other cards require delegated execution.
 use serde_json::{json, Value};
 use std::sync::LazyLock;
 
@@ -81,8 +82,83 @@ pub(super) fn guidance() -> &'static str {
     &PROMPT
 }
 
+// Separate from the report cards so enabling display preferences alone never
+// puts implementation choices in the submitting model's instructions.
+static IMPLEMENTATION: LazyLock<[Card; 6]> = LazyLock::new(|| {
+    [
+        card(
+            "order",
+            "Which should I write first?",
+            "Only the order changes. Both tests and implementation are required.",
+            [
+                ("tests-first", "Tests first"),
+                ("implementation-first", "Implementation first"),
+            ],
+        ),
+        card(
+            "order",
+            "先写测试还是先写实现代码？",
+            "只调整顺序，测试和实现代码都要写。",
+            [
+                ("tests-first", "先写测试"),
+                ("implementation-first", "先写实现代码"),
+            ],
+        ),
+        card(
+            "format",
+            "Which format should I use for the local draft?",
+            "Only the file format changes. The draft stays local.",
+            [("markdown", "Markdown"), ("plain-text", "Plain text")],
+        ),
+        card(
+            "format",
+            "本地草稿用哪种格式？",
+            "只调整文件格式，草稿仅保存在本地。",
+            [("markdown", "Markdown"), ("plain-text", "纯文本")],
+        ),
+        card(
+            "prototype",
+            "Which layout should I use for the local prototype?",
+            "Only the local prototype layout changes.",
+            [("list", "List"), ("grid", "Grid")],
+        ),
+        card(
+            "prototype",
+            "本地原型用哪种布局？",
+            "只调整本地原型的布局。",
+            [("list", "列表"), ("grid", "网格")],
+        ),
+    ]
+});
+
+pub(super) fn execution_guidance() -> &'static str {
+    static PROMPT: LazyLock<String> = LazyLock::new(|| {
+        let mut text = String::from(
+            "\nFor explicitly delegated local work, follow the user's preferences and use sensible \
+             defaults. Ask only if necessary and only if both options are reversible and meet \
+             the assignment's acceptance criteria. If so, you may copy ONE matching example \
+             in the user's language exactly as your entire reply, with no other text or whitespace:",
+        );
+        for card in IMPLEMENTATION.iter() {
+            text.push_str("\n\n");
+            text.push_str(&card.raw);
+        }
+        text.push_str(
+            "\n\nAfter an answer, continue only the assigned work within existing workspace permissions. \
+             An answer never grants additional authority. Never use these choices for payments, \
+             external sends, publishing, destructive actions, elevated access or tool approvals.",
+        );
+        text
+    });
+    &PROMPT
+}
+
+fn cards() -> impl Iterator<Item = &'static Card> {
+    CARDS.iter().chain(IMPLEMENTATION.iter())
+}
+
 pub(super) fn template(raw: &str) -> Option<&'static str> {
-    CARDS.iter().find(|c| c.raw == raw).map(|c| c.category)
+    cards().find(|c| c.raw == raw).map(|c| c.category)
 }
 
 pub(super) fn category(question: &Value) -> Option<&'static str> {
@@ -94,8 +170,7 @@ pub(super) fn category(question: &Value) -> Option<&'static str> {
             _ => return None,
         }
     }
-    CARDS
-        .iter()
+    cards()
         .find(|c| {
             question["title"] == c.title
                 && question["context"] == c.context
@@ -112,6 +187,12 @@ pub(super) fn preference(category: &str, selected: &str) -> Option<&'static str>
         ("length", "detailed") => Some("Detailed"),
         ("layout", "paragraphs") => Some("Paragraphs"),
         ("layout", "bullets") => Some("Bullets"),
+        ("order", "tests-first") => Some("Tests first"),
+        ("order", "implementation-first") => Some("Implementation first"),
+        ("format", "markdown") => Some("Markdown"),
+        ("format", "plain-text") => Some("Plain text"),
+        ("prototype", "list") => Some("List"),
+        ("prototype", "grid") => Some("Grid"),
         _ => None,
     }
 }

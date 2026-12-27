@@ -16,6 +16,9 @@ struct Case {
 }
 impl Case {
     async fn new(mode: &str, participation: &str) -> Self {
+        Self::with_acceptance(mode, participation, "Preserve order").await
+    }
+    async fn with_acceptance(mode: &str, participation: &str, criteria: &str) -> Self {
         let server = MockPlatform::start().await;
         let status = profile(
             &server,
@@ -37,6 +40,7 @@ impl Case {
         assert_eq!(server.requests().len(), 1);
         let mut req = seen(&scope, submit("begin")).await;
         req["intent"] = "delegate".into();
+        req["accept"] = criteria.into();
         let started = accept(&mock, &scope, req).await;
         let run = field(&started["receipt"], "runId").unwrap().to_owned();
         assert!(mock.requests_of("prompt")[0].message.contains(SHORT));
@@ -313,6 +317,16 @@ async fn concurrent_readers_and_a_replaced_question_do_not_issue_a_second_paid_c
     c.verdict(1.);
     let mut both = cards.clone();
     both.extend(cards.clone());
+    c.db()
+        .execute(
+            "UPDATE council_review_policy SET day=?,spent=daily_limit",
+            [now() / 86400000],
+        )
+        .unwrap();
+    reviewer::tick(&c.who, both.clone()).await.unwrap();
+    c.db()
+        .execute("UPDATE council_review_policy SET spent=0", [])
+        .unwrap();
     let (a, b) = tokio::join!(reviewer::tick(&c.who, both), reviewer::tick(&c.who, cards));
     a.unwrap();
     b.unwrap();
@@ -409,5 +423,118 @@ async fn a_human_choice_on_another_brief_during_the_grace_period_vetoes_sending(
     c.tick().await.unwrap();
     assert_eq!(c.mock.requests_of("prompt").len(), 1);
     assert_eq!(c.view()["briefReviews"][0]["status"], "stopped");
+    sign_out().await;
+}
+
+const LOCAL_FORMAT:&str="```futureos-choice\ntitle: Which format should I use for the local draft?\ncontext: Only the file format changes. The draft stays local.\nmode: single\noption: markdown | Markdown\noption: plain-text | Plain text\n```";
+const ORDER:&str="```futureos-choice\ntitle: 先写测试还是先写实现代码？\ncontext: 只调整顺序，测试和实现代码都要写。\nmode: single\noption: tests-first | 先写测试\noption: implementation-first | 先写实现代码\n```";
+impl Case {
+    fn execution(&self, confidence: f64) {
+        self.server.push(PATH,200,json!({"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":json!({"choice":0,"confidence":confidence,"category":"implementation","reason":"This is reversible and meets the criteria."}).to_string()}}]}));
+    }
+    async fn run_work(&self, option: &str, phrase: &str) {
+        let (entered, wait) = oneshot::channel();
+        let (answer, data) = oneshot::channel();
+        self.mock.push("prompt", Reply::Deferred { entered, data });
+        let (result, ()) = tokio::join!(self.tick(), async {
+            tokio::time::timeout(Duration::from_secs(5), wait)
+                .await
+                .expect("no execution prompt")
+                .unwrap();
+            let cmd = self.mock.requests_of("prompt").pop().unwrap();
+            assert_eq!(cmd.busy_policy, future_agent::rpc::council::ANSWER_V2);
+            assert!(cmd.message.contains(phrase));
+            assert!(!cmd.message.contains("reversible and meets"));
+            assert_eq!(cmd.choice.unwrap().selected_ids, [option]);
+            answer
+                .send(
+                    json!({"run_id":cmd.requested_run_id,"accepted_state":"running","run_epoch":2}),
+                )
+                .unwrap();
+        });
+        result.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn strong_model_choice_resumes_same_assignment_without_a_human_and_without_a_loop() {
+    let _home = TestHome::new("review-execute");
+    let c = Case::new("execute", "delegate").await;
+    assert!(c.mock.requests_of("prompt")[0].message.contains(ORDER));
+    c.offer(ORDER);
+    c.execution(0.99);
+    c.tick().await.unwrap();
+    let view = c.view();
+    assert_eq!(view["reviewPolicy"]["mode"], "execute");
+    assert_eq!(view["briefReviews"][0]["execute"], true);
+    assert_eq!(view["briefReviews"][0]["status"], "queued", "{view}");
+    assert_eq!(c.mock.requests_of("prompt").len(), 1);
+    c.due();
+    c.run_work("tests-first", "请直接继续原委托").await;
+    assert_eq!(c.view()["briefReviews"][0]["status"], "sent");
+    let db = c.db();
+    let (session,run,accept,limited):(String,String,String,bool)=db.query_row("SELECT b.session,b.run,e.acceptance,t.read_only FROM council_bound_runs b JOIN council_entries e ON b.work=e.id JOIN council_turn_limits t ON t.request=b.request WHERE e.source_id IS NOT NULL",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
+    assert_eq!(session, "s");
+    assert_ne!(run, c.run);
+    assert!(!limited);
+    assert_eq!(accept, "Preserve order");
+    c.mock.default_data("get_session_entries",json!({"total":1,"nextOffset":1,"entries":[{"id":"followup","kind":"assistant","role":"assistant","runId":run,"run":{"status":"completed"},"createdAtMs":124,"blocks":[{"kind":"text","text":ORDER}]}]}));
+    c.tick().await.unwrap();
+    assert_eq!(c.server.requests().len(), 2);
+    assert_eq!(c.mock.requests_of("prompt").len(), 2);
+    sign_out().await;
+}
+
+#[tokio::test]
+async fn another_workspace_cannot_inherit_an_automatic_execution_grant() {
+    let _home = TestHome::new("review-moved");
+    let c = Case::new("execute", "delegate").await;
+    // Move before the question appears: a perfectly current question stamp
+    // still cannot transfer a grant from the original assignment's cwd.
+    let mut state = idle();
+    state["cwd"] = "/other".into();
+    c.mock.default_data("get_state", state);
+    c.offer(LOCAL_FORMAT);
+    c.execution(1.0);
+    c.tick().await.unwrap();
+    c.due();
+    c.tick().await.unwrap();
+    assert_eq!(c.mock.requests_of("prompt").len(), 1);
+    assert_eq!(c.view()["briefReviews"][0]["status"], "stopped");
+    sign_out().await;
+}
+
+#[tokio::test]
+async fn execution_must_be_opted_into_separately_even_on_a_canonical_question() {
+    let _home = TestHome::new("review-display");
+    let c = Case::new("auto", "delegate").await;
+    c.offer(ORDER);
+    c.execution(1.);
+    c.tick().await.unwrap();
+    c.due();
+    c.tick().await.unwrap();
+    assert_eq!(c.mock.requests_of("prompt").len(), 1);
+    assert_ne!(c.view()["briefReviews"][0]["status"], "sent");
+    assert!(!c.mock.requests_of("prompt")[0].message.contains(ORDER));
+    sign_out().await;
+}
+
+#[tokio::test]
+async fn execution_without_explicit_criteria_never_even_contacts_the_reviewer() {
+    let _home = TestHome::new("review-no-criteria");
+    let c = Case::with_acceptance("execute", "delegate", "").await;
+    c.offer(ORDER);
+    c.tick().await.unwrap();
+    assert_eq!(c.view()["briefReviews"], json!([]));
+    assert_eq!(c.server.requests().len(), 1);
+    sign_out().await;
+}
+#[tokio::test]
+async fn executive_mode_cannot_replace_the_users_role_in_an_undelegated_stage() {
+    let _home = TestHome::new("review-no-delegation");
+    let c = Case::new("execute", "decisions").await;
+    c.offer(ORDER);
+    c.tick().await.unwrap();
+    assert_eq!(c.server.requests().len(), 1);
     sign_out().await;
 }

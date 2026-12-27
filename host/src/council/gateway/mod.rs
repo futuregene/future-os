@@ -349,6 +349,33 @@ async fn submit(
     .await
 }
 
+// Bind a tool-using continuation to the actual workspace, account database,
+// model and permission boundary at submission. A settings change, CLI adapter,
+// read-only turn or changed workspace cannot produce an equivalent grant.
+fn environment(source: &Source, state: &State, read_only: bool) -> Option<String> {
+    if read_only
+        || state.permission_level != "workspace"
+        || !tool_free_model(&state.model)
+        || state.cwd.is_empty()
+    {
+        return None;
+    }
+    Some(identity(
+        "review-workspace-v1",
+        &[
+            &source.database,
+            &source.generation,
+            &state.agent_instance_id,
+            &state.cwd,
+            &state.model,
+            &state.permission_level,
+            state.sandbox_tier.as_deref()?,
+            &state.created_by,
+            &state.source_meta.to_string(),
+        ],
+    ))
+}
+
 /// Run the host's final scope check after all discovery RPCs. The source run
 /// comes from the same Agent entry used to reconstruct the accepted choice.
 pub(super) async fn submit_checked<F, Fut>(
@@ -361,7 +388,7 @@ pub(super) async fn submit_checked<F, Fut>(
     check: F,
 ) -> Result<String>
 where
-    F: FnOnce((Option<String>, Option<&'static str>)) -> Fut,
+    F: FnOnce((Option<String>, Option<&'static str>, Option<String>)) -> Fut,
     Fut: std::future::Future<Output = Result<()>>,
 {
     if !key_ok(session_id)
@@ -470,7 +497,7 @@ where
     );
     prompt.client_request_id = run.clone();
     prompt.entry_id = expectation;
-    check((parent, template)).await?;
+    check((parent, template, environment(&source, &current, read_only))).await?;
     let receipt = execute(&mut agent, prompt).await?;
     decode::decode_prompt_ack(&receipt)
         .filter(|ack| {

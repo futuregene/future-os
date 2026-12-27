@@ -25,6 +25,9 @@ function Decision({ desk, item, position, total, advance }: { desk: Desk; item: 
   const current = board.snapshot.sessions.find(session => session.id === item.id);
   const fresh = current && questionFor(board, current);
   const stale = !fresh || questionKey(fresh) !== key || fresh.runId !== item.runId || board.snapshot.sessions.filter(s => s.id === item.id).length !== 1;
+  const execution = board.snapshot.briefReviews?.find(r => r.execute && r.sessionId === item.id && r.questionId === question.id && r.projectId === item.project?.id);
+  const queued = !stale && execution?.status === "queued";
+  const handedOff = execution?.status === "sent";
   const due = fresh?.context.dueMs;
   const canSnooze = !due || due > (board.at ?? 0) + 3600000;
   const answer = { op: "answer" as const, sessionId: item.id, questionId: question.id, ...draft };
@@ -51,6 +54,18 @@ function Decision({ desk, item, position, total, advance }: { desk: Desk; item: 
     if (!receipt || receipt.status === "rejected")
       return;
     advance(receipt.status === "accepted" ? "accepted" : "pending");
+  }
+
+  if (handedOff) {
+    return (
+      <article className="cc-wrap cc-tight cc-panel cc-detail cc-stack cc-brief">
+        <h1 dir="auto">{question.title}</h1>
+        <strong role="status">{t("briefReview.execution.sent")}</strong>
+        {execution.label && <p>{t("briefReview.execution.sentChoice", { label: execution.label })}</p>}
+        <SourceLink desk={desk} sessionId={item.id} />
+        <button type="button" className="cc-primary" onClick={() => advance("accepted")}>{t("briefReview.execution.continue")}</button>
+      </article>
+    );
   }
 
   return (
@@ -124,7 +139,7 @@ function Decision({ desk, item, position, total, advance }: { desk: Desk; item: 
       <footer className="cc-answer">
         <div className="cc-wrap cc-tight cc-row">
           <div className="cc-grow">
-            <b>{selected.join(" · ") || t("unselected")}</b>
+            <b>{selected.join(" · ") || t(queued ? "briefReview.execution.pending" : "unselected")}</b>
             <small>{[board.host, projectName !== sourceTitle && projectName, sourceTitle].filter(Boolean).join(" · ")}</small>
           </div>
           <button type="button" disabled={board.busy} onClick={() => advance("later")}>{t("later")}</button>

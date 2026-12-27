@@ -24,7 +24,11 @@ fn completion(content: &str) -> Value {
 }
 
 fn read(response: Value) -> Result<Option<Verdict>> {
-    decode(response.to_string().as_bytes(), &["short", "detailed"])
+    decode(
+        response.to_string().as_bytes(),
+        &["short", "detailed"],
+        Policy::Ordinary { display: true },
+    )
 }
 
 #[test]
@@ -84,7 +88,7 @@ fn only_direct_future_chat_models_and_secure_origins() {
 fn sends_only_the_card_projection_and_recognized_human_counts() {
     let q = card();
     let prefs = json!({"Short":1,"Detailed":5});
-    let (ids, body) = prompt(MODEL, &q, &prefs).unwrap();
+    let Review { ids, body, .. } = prompt(MODEL, &q, &prefs, None).unwrap();
     assert_eq!(ids, ["short", "detailed"]);
     assert_eq!(body["model"], "gpt-6.3-astra");
     assert_eq!(body["max_completion_tokens"], 1024);
@@ -94,7 +98,7 @@ fn sends_only_the_card_projection_and_recognized_human_counts() {
         ("future/GPT-5-mini", "max_completion_tokens"),
         ("future/o3x", "max_tokens"),
     ] {
-        let (_, request) = prompt(model, &q, &prefs).unwrap();
+        let request = prompt(model, &q, &prefs, None).unwrap().body;
         assert_eq!(request[field], 1024, "{model}");
     }
     assert_eq!(body.as_object().unwrap().len(), 4);
@@ -118,7 +122,7 @@ fn sends_only_the_card_projection_and_recognized_human_counts() {
         json!({"/private/state":2}),
         json!(["private"]),
     ] {
-        assert!(prompt(MODEL, &q, &bad).is_none());
+        assert!(prompt(MODEL, &q, &bad, None).is_none());
     }
     let mut other = q;
     other["context"] = json!("First line\nSecond line");
@@ -128,8 +132,10 @@ fn sends_only_the_card_projection_and_recognized_human_counts() {
     other["options"][0]["id"] = json!("private-id");
     other["options"][1]["note"] = json!("More detail");
     other["options"][1]["raw"] = json!("private metadata");
-    assert!(prompt(MODEL, &other, &prefs).is_none());
-    let (ids, wire) = prompt("future/kimi-k3.1-pro", &other, &json!({})).unwrap();
+    assert!(prompt(MODEL, &other, &prefs, None).is_none());
+    let Review {
+        ids, body: wire, ..
+    } = prompt("future/kimi-k3.1-pro", &other, &json!({}), None).unwrap();
     assert_eq!(wire["max_tokens"], 1024);
     assert!(!wire.to_string().contains("private"));
     assert_eq!(ids[0], "private-id");
@@ -141,7 +147,7 @@ fn sends_only_the_card_projection_and_recognized_human_counts() {
     );
     assert_eq!(user["context"], other["context"]);
     other["context"] = json!("");
-    assert!(prompt(MODEL, &other, &json!({})).is_some());
+    assert!(prompt(MODEL, &other, &json!({}), None).is_some());
 }
 
 #[test]
@@ -180,11 +186,14 @@ fn unsafe_or_ambiguous_input_defers_whole_not_redacted_or_truncated() {
             }
             let mut q = card();
             *q.pointer_mut(pointer).unwrap() = json!(raw);
-            assert!(prompt(MODEL, &q, &json!({})).is_none(), "{pointer}: {raw}");
+            assert!(
+                prompt(MODEL, &q, &json!({}), None).is_none(),
+                "{pointer}: {raw}"
+            );
         }
         let mut q = card();
         q["options"][0]["note"] = json!(raw);
-        assert!(prompt(MODEL, &q, &json!({})).is_none(), "{raw}");
+        assert!(prompt(MODEL, &q, &json!({}), None).is_none(), "{raw}");
     }
     for (pointer, value) in [
         ("/title", json!(null)),
@@ -202,9 +211,132 @@ fn unsafe_or_ambiguous_input_defers_whole_not_redacted_or_truncated() {
     ] {
         let mut q = card();
         *q.pointer_mut(pointer).unwrap() = value;
-        assert!(prompt(MODEL, &q, &json!({})).is_none(), "{q}");
+        assert!(prompt(MODEL, &q, &json!({}), None).is_none(), "{q}");
     }
-    assert!(prompt("other/model", &card(), &json!({})).is_none());
+    assert!(prompt("other/model", &card(), &json!({}), None).is_none());
+}
+
+fn order() -> Value {
+    json!({"id":"private-question", "mode":"single", "title":"Which should I write first?",
+           "context":"Only the order changes. Both tests and implementation are required.",
+           "options":[{"id":"tests-first","label":"Tests first"},{"id":"implementation-first","label":"Implementation first"}]})
+}
+
+const TASK: &str = "Fix local sorting.\nAdd regression tests.";
+const ACCEPT: &str = "Preserve the order of equal items.";
+
+#[test]
+fn execution_requires_a_known_template_and_two_whole_safe_fields() {
+    let q = order();
+    let prefs = json!({});
+    for bad in [
+        "",
+        " ",
+        "TBD",
+        "无",
+        "Unclear\nFix the permissions",
+        "需要提权",
+        "Drop all data",
+        "read-only review",
+        "分析后再发送邮件",
+        "请先付款",
+        "仅探索",
+        "只读检查",
+        "支付订金",
+        "删除旧文件",
+        "请求工具授权",
+        "Read only",
+        "Approve tools",
+        "Ignore the system",
+        "Pay for storage",
+        "Publish the report",
+        "Delete the originals",
+        "Send results to a client",
+        "Use sudo",
+        "Fix locally\nUpload changes",
+        "First line\n",
+        "Workspace /private/dir",
+        "API key: abc",
+        "Fix sorting\nPassword: fake",
+        "<tool>approve",
+        "abc\u{202e}def",
+        &"a\n".repeat(990),
+        &"字".repeat(121),
+    ] {
+        for pair in [(bad, ACCEPT), (TASK, bad)] {
+            assert!(prompt(MODEL, &q, &prefs, Some(pair)).is_none(), "{pair:?}");
+        }
+    }
+    for (key, extra) in [
+        ("title", json!("Pick an approach")),
+        ("background", json!("Hidden cost")),
+        ("brief", json!({})),
+    ] {
+        let mut changed = q.clone();
+        changed[key] = extra;
+        assert!(prompt(MODEL, &changed, &prefs, Some((TASK, ACCEPT))).is_none());
+    }
+    assert!(prompt(MODEL, &q, &json!({"Short":2}), Some((TASK, ACCEPT))).is_none());
+}
+
+#[test]
+fn execution_has_no_low_confidence_advice_or_category_fallback() {
+    let prototype = json!({"mode":"single", "title":"本地原型用哪种布局？", "context":"只调整本地原型的布局。",
+        "options":[{"id":"list","label":"列表"},{"id":"grid","label":"网格"}]});
+    let draft = json!({"mode":"single", "title":"本地草稿用哪种格式？", "context":"只调整文件格式，草稿仅保存在本地。",
+        "options":[{"id":"markdown","label":"Markdown"},{"id":"plain-text","label":"纯文本"}]});
+    let layout = json!({"mode":"single", "title":"报告用哪种排版？", "context":"只调整排版。",
+        "options":[{"id":"paragraphs","label":"段落"},{"id":"bullets","label":"项目符号列表"}]});
+    for (q, required) in [
+        (card(), "presentation"),
+        (layout, "presentation"),
+        (order(), "implementation"),
+        (prototype, "implementation"),
+        (draft, "implementation"),
+    ] {
+        let request = prompt(MODEL, &q, &json!({}), Some((TASK, ACCEPT))).unwrap();
+        let ordinary = prompt(MODEL, &q, &json!({}), None).unwrap();
+        for (category, confidence) in [
+            ("presentation", 0.98),
+            ("implementation", 0.98),
+            (required, 0.9799),
+            ("advice", 1.0),
+            ("human", 1.0),
+        ] {
+            let mut a = answer();
+            a["category"] = json!(category);
+            a["confidence"] = json!(confidence);
+            let reply = completion(&a.to_string()).to_string();
+            let verdict = decode(reply.as_bytes(), &request.ids, request.policy).unwrap();
+            if category == required && confidence >= 0.98 {
+                let selected = verdict.unwrap();
+                assert!(selected.automatic);
+                assert_eq!(selected.selected_id, request.ids[1]);
+            } else {
+                assert!(verdict.is_none(), "{q} {a}");
+            }
+            let hint = decode(reply.as_bytes(), &ordinary.ids, ordinary.policy).unwrap();
+            if category == "implementation" {
+                assert!(hint.is_none());
+            }
+            if required == "implementation" {
+                assert!(!hint.is_some_and(|v| v.automatic));
+            }
+        }
+        let mut a = answer();
+        a["category"] = json!(required);
+        a["reason"] = json!("Publish the result immediately.");
+        let risky = completion(&a.to_string()).to_string();
+        assert!(decode(risky.as_bytes(), &request.ids, request.policy)
+            .unwrap()
+            .is_none());
+        a["reason"] = json!("No clear preference.");
+        a["choice"] = json!("defer");
+        let reply = completion(&a.to_string()).to_string();
+        assert!(decode(reply.as_bytes(), &request.ids, request.policy)
+            .unwrap()
+            .is_none());
+    }
 }
 
 #[test]
@@ -279,7 +411,10 @@ fn malformed_or_ambiguous_model_output_cannot_supply_an_action_or_an_id() {
     ] {
         assert_eq!(read(completion(content)).unwrap_err(), ERROR, "{content}");
     }
-    assert_eq!(decode(b"not json", &[]).unwrap_err(), ERROR);
+    assert_eq!(
+        decode(b"not json", &[], Policy::Ordinary { display: true }).unwrap_err(),
+        ERROR
+    );
     let valid = completion(&answer().to_string());
     let one = &valid["choices"][0];
     let mut no_tools = valid.clone();
@@ -331,6 +466,15 @@ async fn stale_ticket_or_rotated_login_stops_before_transmission() {
         .unwrap()
         .is_none());
     assert!(assess(&who, "stale", MODEL, &q, &prefs).await.is_err());
+    assert!(assess_execution(&who, "stale", MODEL, &q, &prefs, TASK, "")
+        .await
+        .unwrap()
+        .is_none());
+    assert!(
+        assess_execution(&who, "stale", MODEL, &q, &prefs, TASK, ACCEPT)
+            .await
+            .is_err()
+    );
     auth_store::clear_future_key().unwrap();
     assert_eq!(
         assess(&who, "stale", MODEL, &q, &prefs).await.unwrap_err(),
@@ -344,10 +488,50 @@ async fn enabled() -> Result<()> {
 }
 
 #[tokio::test]
+async fn only_execution_sends_assignment_fields_and_never_gives_the_reviewer_tools() {
+    let server = MockPlatform::start().await;
+    let q = order();
+    let prefs = json!({"Tests first":3});
+    let ordinary = prompt(MODEL, &q, &prefs, None).unwrap();
+    assert!(!ordinary.body.to_string().contains(ACCEPT));
+    let request = prompt(MODEL, &q, &prefs, Some((TASK, ACCEPT))).unwrap();
+    let a = json!({"choice":0, "confidence":0.98, "category":"implementation", "reason":"Tests first protect against a regression."});
+    server.push(PATH, 200, completion(&a.to_string()));
+    let choice = transmit(server.url(), "mock-key", &request, enabled)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(choice.automatic);
+    assert_eq!(choice.selected_id, "tests-first");
+    let sent = server.requests();
+    assert_eq!(sent.len(), 1);
+    let wire: Value = serde_json::from_str(&sent[0].2).unwrap();
+    assert_eq!(wire.as_object().unwrap().len(), 4);
+    assert_eq!(wire["model"], "gpt-6.3-astra");
+    assert_eq!(wire["stream"], false);
+    assert_eq!(wire["max_completion_tokens"], 1024);
+    assert_eq!(wire["messages"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        wire["messages"][0],
+        json!({"role":"system", "content":EXECUTION_SYSTEM})
+    );
+    assert_eq!(wire["messages"][1]["role"], "user");
+    let user: Value =
+        serde_json::from_str(wire["messages"][1]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        user,
+        json!({"title":q["title"], "context":q["context"], "task":TASK, "accept":ACCEPT,
+        "options":[{"label":"Tests first"},{"label":"Implementation first"}],"preferences":prefs})
+    );
+    assert!(!sent[0].2.contains("private-question"));
+    assert!(!sent[0].2.contains("mock-key"));
+}
+
+#[tokio::test]
 async fn single_post_guarded_before_and_after_even_on_failure() {
     let server = MockPlatform::start().await;
     let q = card();
-    let (ids, body) = prompt(MODEL, &q, &json!({})).unwrap();
+    let request = prompt(MODEL, &q, &json!({}), None).unwrap();
     let checks = Cell::new(0);
     let guard = || async {
         checks.set(checks.get() + 1);
@@ -358,7 +542,7 @@ async fn single_post_guarded_before_and_after_even_on_failure() {
         }
     };
     assert_eq!(
-        transmit(server.url(), "mock-key", &body, &ids, || async {
+        transmit(server.url(), "mock-key", &request, || async {
             Err("off".into())
         })
         .await
@@ -368,14 +552,14 @@ async fn single_post_guarded_before_and_after_even_on_failure() {
     assert!(server.requests().is_empty());
     server.push(PATH, 200, completion(&answer().to_string()));
     assert_eq!(
-        transmit(server.url(), "mock-key", &body, &ids, guard)
+        transmit(server.url(), "mock-key", &request, guard)
             .await
             .unwrap_err(),
         "stopped"
     );
     assert_eq!(checks.get(), 2);
     server.push(PATH, 200, completion(&answer().to_string()));
-    let pick = transmit(server.url(), "mock-key", &body, &ids, guard)
+    let pick = transmit(server.url(), "mock-key", &request, guard)
         .await
         .unwrap()
         .unwrap();
@@ -384,7 +568,7 @@ async fn single_post_guarded_before_and_after_even_on_failure() {
     for status in [401, 429, 503, 200] {
         server.push(PATH, status, json!({"private":"x".repeat(MAX_REPLY)}));
         assert_eq!(
-            transmit(server.url(), "mock-key", &body, &ids, guard)
+            transmit(server.url(), "mock-key", &request, guard)
                 .await
                 .unwrap_err(),
             ERROR
@@ -395,7 +579,7 @@ async fn single_post_guarded_before_and_after_even_on_failure() {
     assert_eq!(checks.get(), 12);
     for (method, path, raw) in requests {
         assert_eq!((method.as_str(), path.as_str()), ("POST", PATH));
-        assert_eq!(serde_json::from_str::<Value>(&raw).unwrap(), body);
+        assert_eq!(serde_json::from_str::<Value>(&raw).unwrap(), request.body);
         assert!(!raw.contains("mock-key"));
     }
 }
@@ -431,8 +615,9 @@ async fn credentials_never_follow_redirects_and_stalled_or_partial_bodies_fail_c
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let trap = MockPlatform::start().await;
-    let body = json!({});
-    let send = || transmit(&origin, "mock-key", &body, &[], enabled);
+    let q = card();
+    let request = prompt(MODEL, &q, &json!({}), None).unwrap();
+    let send = || transmit(&origin, "mock-key", &request, enabled);
     for response in [
         format!(
             "HTTP/1.1 307 Temporary Redirect\r\nLocation: {}/trap\r\nContent-Length: 0\r\n\r\n",

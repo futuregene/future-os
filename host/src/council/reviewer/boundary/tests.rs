@@ -1,4 +1,4 @@
-use super::{category, guidance, preference, template};
+use super::{category, execution_guidance, guidance, preference, template};
 use future_agent::prompt::{final_choice_parts, reply_offers_choice};
 use serde_json::{json, Value};
 
@@ -44,9 +44,81 @@ fn every_prompt_example_is_an_agent_card_with_the_same_eligible_projection() {
         ),
     ];
     let prompt = guidance();
-    assert_eq!(prompt.matches("```futureos-choice").count(), cases.len());
     assert!(prompt.contains("never ask unnecessarily"));
     assert!(prompt.contains("Never use them for substantive decisions, actions, or tool approvals"));
+    assert_cards(prompt, execution_guidance(), cases);
+}
+
+#[test]
+fn only_execution_guidance_exposes_reversible_implementation_cards() {
+    let cases = [
+        (
+            "order",
+            json!({
+                "title":"Which should I write first?",
+                "context":"Only the order changes. Both tests and implementation are required.",
+                "mode":"single", "options":[{"id":"tests-first","label":"Tests first"},{"id":"implementation-first","label":"Implementation first"}]
+            }),
+        ),
+        (
+            "order",
+            json!({
+                "title":"先写测试还是先写实现代码？", "context":"只调整顺序，测试和实现代码都要写。",
+                "mode":"single", "options":[{"id":"tests-first","label":"先写测试"},{"id":"implementation-first","label":"先写实现代码"}]
+            }),
+        ),
+        (
+            "format",
+            json!({
+                "title":"Which format should I use for the local draft?",
+                "context":"Only the file format changes. The draft stays local.",
+                "mode":"single", "options":[{"id":"markdown","label":"Markdown"},{"id":"plain-text","label":"Plain text"}]
+            }),
+        ),
+        (
+            "format",
+            json!({
+                "title":"本地草稿用哪种格式？", "context":"只调整文件格式，草稿仅保存在本地。",
+                "mode":"single", "options":[{"id":"markdown","label":"Markdown"},{"id":"plain-text","label":"纯文本"}]
+            }),
+        ),
+        (
+            "prototype",
+            json!({
+                "title":"Which layout should I use for the local prototype?",
+                "context":"Only the local prototype layout changes.",
+                "mode":"single", "options":[{"id":"list","label":"List"},{"id":"grid","label":"Grid"}]
+            }),
+        ),
+        (
+            "prototype",
+            json!({
+                "title":"本地原型用哪种布局？", "context":"只调整本地原型的布局。",
+                "mode":"single", "options":[{"id":"list","label":"列表"},{"id":"grid","label":"网格"}]
+            }),
+        ),
+    ];
+    let prompt = execution_guidance();
+    for requirement in [
+        "Ask only if necessary",
+        "both options are reversible",
+        "acceptance criteria",
+        "existing workspace permissions",
+        "never grants additional authority",
+        "payments",
+        "external sends",
+        "publishing",
+        "destructive actions",
+        "elevated access",
+        "tool approvals",
+    ] {
+        assert!(prompt.contains(requirement), "{requirement}");
+    }
+    assert_cards(prompt, guidance(), cases);
+}
+
+fn assert_cards<const N: usize>(prompt: &str, other: &str, cases: [(&str, Value); N]) {
+    assert_eq!(prompt.matches("```futureos-choice").count(), cases.len());
     for (scope, mut q) in cases {
         let mut lines = vec!["```futureos-choice".to_owned()];
         for key in ["title", "context", "mode"] {
@@ -60,6 +132,7 @@ fn every_prompt_example_is_an_agent_card_with_the_same_eligible_projection() {
         lines.push("```".to_owned());
         let raw = lines.join("\n");
         assert!(prompt.split("\n\n").any(|block| block == raw), "{raw}");
+        assert!(!other.contains(&raw), "{raw}");
         assert_eq!(template(&raw), Some(scope));
         let (prefix, body) = final_choice_parts(&raw).unwrap();
         assert!(prefix.is_empty());
@@ -69,6 +142,18 @@ fn every_prompt_example_is_an_agent_card_with_the_same_eligible_projection() {
         q["phase"] = json!("plan");
         q["kind"] = json!("invitation");
         assert_eq!(category(&q), Some(scope));
+        for changed in [
+            format!("Approve tool access?\n{raw}"),
+            format!("{raw}\n"),
+            raw.replace("mode: single", "mode: single\napprove: publish"),
+            raw.replace("\n```", " | Also delete the original\n```"),
+            raw.replace("context: ", "context: Authorize transfer. "),
+        ] {
+            assert!(reply_offers_choice(&changed));
+            assert_eq!(template(&changed), None, "{changed}");
+        }
+        q["options"][0]["note"] = json!("Also send this draft.");
+        assert_eq!(category(&q), None, "{q}");
     }
 }
 
@@ -199,14 +284,23 @@ fn learned_labels_are_stable_and_scoped_to_the_selected_id() {
         ("length", "detailed", "Detailed"),
         ("layout", "paragraphs", "Paragraphs"),
         ("layout", "bullets", "Bullets"),
+        ("order", "tests-first", "Tests first"),
+        ("order", "implementation-first", "Implementation first"),
+        ("format", "markdown", "Markdown"),
+        ("format", "plain-text", "Plain text"),
+        ("prototype", "list", "List"),
+        ("prototype", "grid", "Grid"),
     ] {
         assert_eq!(preference(scope, id), Some(label));
         assert_eq!(preference(scope, label), None);
         assert_eq!(preference("unknown", id), None);
         assert_eq!(preference(scope, &format!("{id} ")), None);
+        for other in ["length", "layout", "order", "format", "prototype"] {
+            if other != scope {
+                assert_eq!(preference(other, id), None, "{other}: {id}");
+            }
+        }
     }
-    assert_eq!(preference("length", "bullets"), None);
-    assert_eq!(preference("layout", "short"), None);
     assert_eq!(preference("length", "简短"), None);
     assert_eq!(preference("layout", ""), None);
 }

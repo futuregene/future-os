@@ -70,6 +70,8 @@ export function Focus({ c, batch, back, covered }: ScreenProps & { batch: Questi
   const project = c.data.projects.find(p => p.id === projectId);
   const selected = c.journal.drafts[key]?.selected ?? [];
   const text = c.journal.drafts[key]?.text ?? "";
+  const review = c.data.reviewPolicy && q.mode === "single" && c.data.briefReviews?.find(x =>
+    x.sessionId === session.id && x.questionId === q.id && x.projectId === projectId);
   const stale = !currentQuestion(c.data, item);
   const current = live.find(x => answerKey(x) === key) ?? item;
   const wake = wakeAt(current);
@@ -84,6 +86,20 @@ export function Focus({ c, batch, back, covered }: ScreenProps & { batch: Questi
   const compact = width < 365 || fontScale > 1.15 || s.text.fontSize > 17;
   const brief = councilBrief(c.data, session);
   const next = () => setIndex(index + 1);
+  const source = <View style={s.row}>
+    <Text style={[s.hint, s.fill]}>{brief.sourceTitle}</Text>
+    <Action testID="council-source" label={w("查看原会话", "Open conversation")} disabled={!c.canOpen(session.id)} onPress={() => c.openSession(session.id)} />
+  </View>;
+  const result = review && <BriefReview c={c} item={review} question={q} draftKey={key} waiting={waiting} covered={covered} />;
+  // A successful handoff normally removes the question from the live list.
+  // Keep its matching receipt visible, never the old draft or send controls.
+  if (review && review.execute && review.status === "sent") return <Content key={key} testID="council-brief" covered={covered}>
+    <Text accessibilityRole="header" style={s.hero}>{q.title}</Text>
+    {result}
+    {source}
+    <Action label={w("继续查看 →", "Continue →")} onPress={() => { setSent(n => n + 1); next(); }} />
+  </Content>;
+  const queued = !stale && review && review.execute && review.status === "queued";
   async function remind() {
     if (noSnooze) return;
     const untilMs = sleeping ? 0 : Date.now() + 3_600_000;
@@ -108,12 +124,9 @@ export function Focus({ c, batch, back, covered }: ScreenProps & { batch: Questi
       {stale && <Text accessibilityRole="alert" style={s.warn}>{w("暂时无法确认原题。它可能已被回复或移到别处。原稿已保留，不会带到新题。", "We can’t confirm this question. It may have been answered or moved. Your draft stays here, not on a new question.")}</Text>}
       {project?.paused && <Text style={s.warn}>{w("项目已暂停，请先恢复项目。", "Resume this project before replying.")}</Text>}
       {!!q.context && q.context.trim() !== q.title.trim() && <Text selectable style={s.text}>{q.context}</Text>}
-      {!stale && <BriefReview c={c} question={q} sessionId={session.id} projectId={projectId} draftKey={key} waiting={waiting} covered={covered} />}
+      {!stale && result}
       {!stale && <Context brief={brief} />}
-      <View style={s.row}>
-        <Text style={[s.hint, s.fill]}>{brief.sourceTitle}</Text>
-        <Action testID="council-source" label={w("查看原会话", "Open conversation")} disabled={!c.canOpen(session.id)} onPress={() => c.openSession(session.id)} />
-      </View>
+      {source}
       {!stale && q.brief && <Estimate question={q} />}
       <Choices question={q} disabled={stale || waiting || c.busy} selected={selected} choose={ids => c.edit(key, { selected: ids })} />
       <Field multiline label={w("补充一句", "Add a note")} value={text} editable={!c.busy && !stale} onChangeText={value => c.edit(key, { text: value })} />
@@ -125,7 +138,7 @@ export function Focus({ c, batch, back, covered }: ScreenProps & { batch: Questi
     </Content>
     <View style={[s.foot, !compact && s.row]}>
       <View style={!compact && s.fill}>
-        <Text numberOfLines={2} style={s.title}>{checked.map(o => o.label).join(" · ") || w("尚未选择", "Nothing selected")}</Text>
+        <Text numberOfLines={2} style={s.title}>{checked.map(o => o.label).join(" · ") || (queued ? w("等待自动批复，无需提交", "Automatic reply queued. No need to submit.") : w("尚未选择", "Nothing selected"))}</Text>
         <Text style={s.hint} numberOfLines={2}>{[c.host, project?.name, session.title].filter(Boolean).join(" · ")}</Text>
       </View>
       <Action primary testID="answer-council" label={waiting ? w("待核对", "Unconfirmed") : index + 1 < batch.length ? w("提交并看下一件 →", "Submit & next →") : w("提交答复", "Submit answer")} disabled={disabled} onPress={() => void answer()} />

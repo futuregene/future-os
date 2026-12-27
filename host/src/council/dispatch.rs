@@ -13,7 +13,7 @@ struct Plan {
     project: Option<String>,
     model: Option<String>,
     policy_revision: i64,
-    automatic: bool,
+    automatic: Option<reviewer::Reply>,
     read_only: bool,
     project_rev: Option<i64>,
     new_workspace: Option<PathBuf>,
@@ -237,7 +237,7 @@ fn admit_request(
     ledger::settle(tx, &receipt)?;
     Ok(Admission::New(Plan {
         policy_revision,
-        automatic: false,
+        automatic: None,
         read_only,
         receipt,
         session,
@@ -316,7 +316,7 @@ fn prepare(tx: &Transaction<'_>, plan: &Plan, sid: &str, req: &Value) -> Result<
         if req["op"] == "submit" {
             message.push_str(&context(tx, pid, req, field(&plan.receipt, "entryId")?)?);
             message.push_str(&learning::guidance(tx, pid, field(req, "phase")?)?);
-            message.push_str(reviewer::guidance(tx, pid)?);
+            message.push_str(&reviewer::guidance(tx, pid)?);
         }
     } else if items(&state, "projects")?
         .iter()
@@ -431,8 +431,8 @@ async fn send(who: &Account, req: &Value, mut plan: Plan) -> Result<String> {
         &message,
         (req["op"] == "answer").then_some(&decoded),
         stamp.as_deref(),
-        plan.read_only || plan.automatic,
-        move |(parent,template)| async move {
+        plan.read_only || plan.automatic==Some(reviewer::Reply::Display),
+        move |(parent,template,environment)| async move {
             database(who, move |db| {
                 mutate(db, |tx| {
                     let session = plan.session.as_deref().ok_or(SCOPE)?;
@@ -445,17 +445,17 @@ async fn send(who: &Account, req: &Value, mut plan: Plan) -> Result<String> {
                         if let Some(project) = &plan.project {
                             let work=field(&plan.receipt,"entryId")?;
                             learning::link(tx, work, project, field(&input, "phase")?)?;
-                            reviewer::enroll(tx,work,project,session,&input)?;
+                            reviewer::enroll(tx,work,project,session,&input,environment.as_deref())?;
                         }
                     }
                     let key = field(&input,"requestId")?;
                     if let Some(run) = parent {
-                        if plan.automatic {
-                            reviewer::authorize(tx,&input,&run,template)?;
+                        if let Some(reply)=plan.automatic {
+                            reviewer::authorize(tx,&input,&run,template,reply,environment.as_deref())?;
                         } else {
                             reviewer::manual(tx,&input,&run,template)?;
                         }
-                        let no_tools=plan.read_only || plan.automatic;
+                        let no_tools=plan.read_only || plan.automatic==Some(reviewer::Reply::Display);
                         let previous=tx.query_row("SELECT t.phase,t.read_only FROM council_receipts r JOIN council_turn_limits t ON r.request_id=t.request WHERE r.session_id=? AND r.run_id=? AND r.status='accepted'",rusqlite::params![session,run],|r|Ok((r.get::<_,String>(0)?,r.get::<_,bool>(1)?))).optional().map_err(storage)?;
                         if let Some((phase,limited))=previous {
                             let preference = plan.project.as_deref().map(|pid|attention::preference(tx,pid,&phase)).transpose()?.flatten();
@@ -481,16 +481,20 @@ async fn send(who: &Account, req: &Value, mut plan: Plan) -> Result<String> {
 }
 
 pub(super) async fn execute(who: &Account, req: Value) -> Result<Value> {
-    execute_inner(who, req, false).await
+    execute_inner(who, req, None).await
 }
 
-// Only the monitor can request a tool-free automatic answer. A wire field,
+// Only the monitor can request an automatic answer. A wire field,
 // even one carrying the same name, must never change the provenance.
-pub(super) async fn automatic(who: &Account, req: Value) -> Result<Value> {
-    execute_inner(who, req, true).await
+pub(super) async fn automatic(who: &Account, req: Value, reply: reviewer::Reply) -> Result<Value> {
+    execute_inner(who, req, Some(reply)).await
 }
 
-async fn execute_inner(who: &Account, req: Value, automatic: bool) -> Result<Value> {
+async fn execute_inner(
+    who: &Account,
+    req: Value,
+    automatic: Option<reviewer::Reply>,
+) -> Result<Value> {
     let id = field(&req, "requestId")?.to_owned();
     let models = if req["op"] == "submit" && req.get("sessionId").is_none() {
         crate::agent_bridge::list_agent_models()
