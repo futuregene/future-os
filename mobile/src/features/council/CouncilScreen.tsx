@@ -7,7 +7,6 @@ import { readableDeviceName } from "../../remote/deviceName";
 import { useKeyboardHeight } from "../../lib/useKeyboardHeight";
 import { SelectionSheet } from "../../components/SelectionSheet";
 import { useGate } from "./Gate";
-import { acknowledgeBriefs } from "./reader";
 import { problem, useCouncil, type Controller } from "./useCouncil";
 import { Action, Brand, Card, Content, Disclosure, confirmAction, labels, time, useInk, useStyles, useWords } from "./ui";
 import { answerKey, composeKey, questions, type Route, type ScreenProps, type Tab } from "./routes";
@@ -99,21 +98,27 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
   const [reconnectError, setReconnectError] = useState(false);
   const route = stack[stack.length - 1];
   const remote = gate.remote;
-  const projectId = route?.page === "memory" ? route.projectId : undefined;
+  // Keep the focused history page while a child route covers its project.
+  // Older hosts only support project-scoped reads for the memory editor.
+  const [paged, setPaged] = useState(false);
+  const [scanFocus, setScanFocus] = useState<string>();
+  const focus = [...stack].reverse().find(item => item.page === "memory" || (paged && item.page === "project"));
+  const projectId = focus && "projectId" in focus ? focus.projectId : scanFocus;
   const state = useCouncil(desktopId, scopeId, gate.desktopOnline && gate.readable && !gate.failed, remote.councilRequest, projectId, gate.refresh);
+  if (!paged && state.data?.moreHistory !== undefined) setPaged(true);
   const source = useSource({ desktopId, remote, onOpenSession, renderChat, refresh: state.refresh, brief: route?.page === "focus" });
   const scan = useDiscovery({ desktopId, board: state.data, synced: state.synced, request: remote.councilRequest, refresh: state.refresh, setTab,
     visible: !route && !source.active && state.online && state.fresh && !state.loading && !state.busy, projects: tab === "projects" });
+  // A focused scan must start on the exact board the user confirmed. A
+  // navigation-triggered global refresh would invalidate it before dispatch.
+  if (scanFocus && !scan.generating) setScanFocus(undefined);
   const guide = useGuide(!!state.data && !!state.journal && !scan.generating, !!scan.status && tab === "projects");
   const { anchors: { start, more, compose, brief, project, watch }, measure } = guide;
   // Only a foreground, uncovered Today/All board counts. Never acknowledge
   // the gate's status keys: the actual snapshot may have changed since then.
-  const reader = gate.reader;
-  const viewed = scan.enabled && !scan.generating && guide.visible === false && !menu && tab === "today"
-    && gate.verified && !gate.checking && state.journal && state.data?.briefKeys;
-  useEffect(() => {
-    if (reader && viewed && viewed.length) void acknowledgeBriefs(reader, viewed).catch(() => {});
-  }, [reader, viewed]);
+  const boardCovered = !!route || source.active || !!guide.visible;
+  const reader = scan.enabled && !scan.generating && guide.visible === false && !menu && tab === "today"
+    && gate.verified && !gate.checking && !state.locked && !state.memoryProject ? gate.reader : undefined;
   const push = (r: Route) => { Keyboard.dismiss(); setStack(old => [...old, r]); };
   const back = () => { Keyboard.dismiss(); if (route) setStack(old => old.slice(0, -1)); else onBack(); };
   useEffect(() => {
@@ -196,7 +201,8 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
       {!!state.notice && <View style={[s.note, s.row]}><Text accessibilityLiveRegion="polite" style={[s.text, s.fill]}>{state.notice}</Text><Pressable style={s.touch} accessibilityRole="button" accessibilityLabel={w("关闭", "Close")} onPress={state.dismiss}><X color={ink.accent} size={18} /></Pressable></View>}
       {scan.generating ? <Generating scan={scan} /> : common && c && <View style={s.fill}>
         <View style={[s.fill, route && !guide.visible && { display: "none" }]}>
-          <Board {...common} scan={scan} tab={tab} key={tab} openProjects={() => setTab("projects")} examplesHidden={examplesHidden} hideExamples={hideExamples} />
+          <Board {...common} scan={scan} tab={tab} key={tab} reader={reader} covered={boardCovered}
+            openProjects={() => setTab("projects")} examplesHidden={examplesHidden} hideExamples={hideExamples} />
           <View style={s.foot} onLayout={measure}>
             <View ref={compose} onLayout={measure} style={s.inputBar}>
               <Pressable accessibilityRole="button" accessibilityLabel={w("选择意图", "Choose intent")} style={s.touch} onPress={() => setMenu("intent")}><Plus color={ink.accent} size={22} /></Pressable>
@@ -217,7 +223,7 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
               Keyboard.dismiss();
               setStack(old => old[old.length - 1] !== item ? old : id ? [{ page: "project", projectId: id }] : []);
             }} /> : <Detail covered={item !== route || !!source.active || !!guide.visible} route={item} {...common}
-              find={scan.canFind ? project => { setStack([]); setTab("projects"); scan.find(project); } : undefined} />}
+              find={scan.canFind ? project => { setScanFocus(projectId); setStack([]); setTab("projects"); scan.find(project); } : undefined} />}
           </View>)}
       </View>}
     </Surface>
@@ -262,7 +268,8 @@ function Detail({ route, covered, find, ...props }: ScreenProps & { route: Route
           const [kind, projectId, id, version, workId, buildId] = JSON.parse(key) as (string | undefined)[];
           const entry = c.data.entries.find(x => x.id === id && x.buildId === version);
           return <Card key={key}>
-            <Text selectable style={s.hint}>{[c.data.projects.find(x => x.id === projectId)?.name ?? projectId, c.data.sessions.find(x => x.id === id)?.title ?? entry?.title ?? id, version, buildId].filter(Boolean).join(" · ")}</Text>
+            <Text selectable style={s.hint}>{[projectId && (c.data.projects.find(x => x.id === projectId)?.name ?? w("项目不可用", "Project unavailable")),
+              id && (c.data.sessions.find(x => x.id === id)?.title ?? entry?.title ?? w("原记录未载入", "Source not loaded")), kind !== "answer" && version, buildId].filter(Boolean).join(" · ")}</Text>
             {!!draft.selected?.length && <Text selectable style={s.title}>{draft.selected.map(id => item?.session.question?.options.find(o => o.id === id)?.label ?? id).join(" · ")}</Text>}
             <Text selectable style={s.text}>{[draft.text, draft.evidence, draft.accept, draft.check, draft.target].filter(Boolean).join("\n")}</Text>
             {item && <Action label={w("回到原题", "Resume question")} onPress={() => push({ page: "focus", batch: [item] })} />}

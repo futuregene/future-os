@@ -5,7 +5,9 @@ pub(super) mod badge;
 mod catalog;
 mod choice;
 pub(super) mod history;
-pub(crate) use catalog::{discover, sessions_page};
+#[cfg(test)]
+use catalog::discover;
+pub(crate) use catalog::sessions_page;
 #[cfg(test)]
 mod tests;
 

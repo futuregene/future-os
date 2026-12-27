@@ -273,6 +273,12 @@ async fn empty_catalog_uses_local_seed_and_new_work_is_only_proposed_in_review()
     assert_eq!(ledger::membership(&db).unwrap()["projects"], json!([]));
     db.execute_batch("UPDATE council_organizer SET enabled=1")
         .unwrap();
+    crate::council::discovery::organize::tick(&who)
+        .await
+        .unwrap();
+    assert_eq!(ledger::membership(&db).unwrap()["projects"], json!([]));
+    assert_eq!(calls(&server).len(), 1);
+    db.execute_batch("DELETE FROM council_suggestions;UPDATE council_discovery SET generation='later',state='ready',counters='{}';UPDATE council_organizer SET started=0").unwrap();
     let page = entries("Project MeadowLark: prepare the spring exhibition.");
     mock.push_data("get_session_entries", page.clone());
     mock.push_data(

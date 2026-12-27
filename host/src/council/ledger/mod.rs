@@ -12,7 +12,8 @@ mod receipts;
 #[cfg(test)]
 mod tests;
 
-pub(super) use entries::read as read_entries;
+pub(super) use entries::{read as read_entries, window};
+pub(super) use receipts::list as recent_receipts;
 pub(crate) use receipts::{lookup, reserve, settle};
 
 const INVALID: &str = "COUNCIL_INVALID";
@@ -157,6 +158,7 @@ pub(super) fn membership(db: &Connection) -> Result<Value> {
     Ok(state)
 }
 
+#[cfg(test)]
 pub(crate) fn snapshot(db: &Connection) -> Result<Value> {
     // Pin a single read view unless the host already supplied a transaction.
     let guard = db

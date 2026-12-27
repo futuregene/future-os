@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { CouncilEntry, CouncilEstimate, CouncilQuestion, CouncilSession, CouncilSnapshot } from '../src/council';
-import { councilEstimate } from '../src/council';
+import { councilEstimate, councilReadPage, councilResolvePage } from '../src/council';
 import { councilBrief, councilBriefOrder, councilNewBriefs, councilSeenBriefs, councilWaitingSession, councilIsDelivery, councilNeedsAttention, councilPick, councilTour, councilTourKey } from '../src/councilBrief';
 
 const q: CouncilQuestion = { id: 'q', title: 'Paper?', context: 'Next issue', background: 'Use a print proof.', phase: 'plan', mode: 'single', options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }] };
@@ -124,4 +124,43 @@ describe('Cross-device decision routes', () => {
       expect(councilWaitingSession({ ...view, ...patch }, entry)).toBeUndefined();
     }
   });
+});
+
+
+describe('Council conditional paging', () => {
+  it('requests only the bound page and checks the current host before reusing a snapshot', () => {
+    const cached = { ...view, historyPage: 2, snapshotTag: 'v1' };
+    const input = councilReadPage('one', 'p', 2, cached);
+    expect(input).toEqual({ op: 'snapshot', scopeId: 'one', projectId: 'p', historyPage: 2, ifSnapshot: 'v1' });
+    expect(councilReadPage('two', 'p', 2, cached).ifSnapshot).toBeUndefined();
+    expect(councilReadPage('one', 'p', 3, cached).ifSnapshot).toBeUndefined();
+    const first = councilReadPage('one', undefined, 0);
+    expect(first.historyPage).toBeUndefined();
+    const same = { ...cached, unchanged: true, sessions: [] };
+    expect(councilResolvePage(input, same, cached)).toBe(cached);
+    expect(councilResolvePage(input, view, cached)).toBe(view);
+    for (const patch of [{ signedIn: false }, { enabled: false }, { scopeId: 'two' }, { snapshotTag: 'other' }]) {
+      expect(() => councilResolvePage(input, { ...same, ...patch }, cached)).toThrow(/STALE/);
+    }
+    expect(() => councilResolvePage(input, same)).toThrow(/STALE/);
+    expect(() => councilResolvePage(first, same, cached)).toThrow(/STALE/);
+    expect(() => councilResolvePage(input, same, { ...cached, scopeId: 'other' })).toThrow(/STALE/);
+    expect(() => councilResolvePage(input, same, { ...cached, snapshotTag: 'other' })).toThrow(/STALE/);
+  });
+});
+
+
+it('applies only the named matching sections, never reuses decisions after a changed receipt or an unrelated page', () => {
+  const cached = { ...view, historyPage: 0, snapshotTag: 'old.s.p.e' };
+  const input = councilReadPage('one', undefined, 0, cached);
+  const delta: CouncilSnapshot = { ...cached, sessions: [], entries: [], projects: [], snapshotTag: 'new.s.p.x', retained: ['sessions', 'projects'], receipts: [{ requestId: 'submitted', status: 'saved' }] };
+  const next = councilResolvePage(input, delta, cached);
+  expect(next.sessions).toBe(view.sessions);
+  expect(next.projects).toBe(view.projects);
+  expect(next.entries).toEqual([]);
+  expect(next.receipts).toBe(delta.receipts);
+  expect(next.retained).toBeUndefined();
+  for (const changed of [{ sessions: view.sessions }, { historyPage: 1 }, { snapshotTag: 'other.a.p.e' }, { retained: ['policy'] }, { retained: ['entries'] }]) {
+    expect(() => councilResolvePage(input, { ...delta, ...changed } as CouncilSnapshot, cached)).toThrow(/STALE/);
+  }
 });

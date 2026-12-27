@@ -270,3 +270,13 @@ test("Chinese shot shows actual templates, queue and sent history; demo cannot s
   expect(status.briefReviews).toBeUndefined(); expect(status.reviewPolicy).toBeUndefined();
   await expect(shot("mac", { op: "stopReview", id: item.id, scopeId: "shot", requestId: "demo" })).rejects.toThrow("COUNCIL_READ_ONLY");
 });
+
+
+test("Today's pending automatic choice is not another human decision", async () => {
+  await executionDemo(); await mount(screen());
+  expect(messages()).toContain("Council is replying for you.");
+  expect(messages()).not.toContain("1 to decide");
+  await press("1 auto-replies pending ›");
+  expect(visible("council-review-stop")).toBe(true);
+  expect(mutations()).toHaveLength(0);
+});

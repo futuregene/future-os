@@ -111,3 +111,31 @@ test("after reconnect, terminal lookup unlocks a hung write; a late error cannot
   expect(controller.journal?.drafts[compose]?.text).toBe("newer edit");
   expect(api.mock.calls.filter(([, req]) => "requestId" in req)).toHaveLength(1);
 });
+
+
+test("a failed reviewer model probe does not strand the switch for turning off execution", async () => {
+  await render();
+  const edit = { op: "setReviewPolicy", model: "future/test", projectId: "", global: true, revision: 3, mode: "execute", learn: false, dailyLimit: 7 } as const;
+  api.mockRejectedValueOnce(new Error("COUNCIL_AGENT_UNAVAILABLE"));
+  await act(async () => { await controller.send(edit); });
+  expect(controller.blocked("setReviewPolicy")).toBe(false);
+  await render(false); await render(true);
+  api.mockImplementationOnce(async (_, req) => {
+    if (req.op !== "setReviewPolicy" || req.mode !== "off") throw new Error("unexpected request");
+    return { ...host, receipt: { requestId: req.requestId, status: "saved" } };
+  });
+  await act(async () => { expect(await controller.send({ ...edit, mode: "off" })).toMatchObject({ status: "saved" }); });
+  expect((await readJournal(key)).pending).toEqual([]);
+});
+
+test("an unchanged page keeps its data and a mismatched tag never unlocks a stale page", async () => {
+  host.snapshotTag = "a"; host.historyPage = 0;
+  await render();
+  api.mockResolvedValueOnce({ ...host, entries: [], sessions: [], unchanged: true });
+  await act(async () => { await controller.refresh(); });
+  expect(api.mock.calls.at(-1)?.[1]).toMatchObject({ ifSnapshot: "a" });
+  expect(controller.data?.sessions.length).toBeGreaterThan(0);
+  api.mockResolvedValueOnce({ ...host, snapshotTag: "another", unchanged: true });
+  await act(async () => { await controller.refresh(); });
+  expect(controller.locked).toBe(true);
+});

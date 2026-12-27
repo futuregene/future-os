@@ -146,7 +146,7 @@ test("duty pause and freeze require a host-named confirmation before a versioned
   await act(async () => { const sheet = tree.root.findByType(SelectionSheet); sheet.props.onClose(); sheet.props.onSelect("policy"); });
   expect(props.onSettings).toHaveBeenCalled();
   expect(action("Pause improvements")).toBeUndefined();
-  act(() => tree.unmount()); await mount(settings());
+  act(() => tree.unmount()); await mount(settings()); await press("Advanced settings");
   await press("Pause improvements");
   expect(alert.mock.calls[1]?.[1]).toBe("Studio");
   await act(async () => alert.mock.calls[1]?.[2]?.[1]?.onPress?.());

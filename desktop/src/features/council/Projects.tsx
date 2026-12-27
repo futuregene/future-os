@@ -1,14 +1,16 @@
 import type { CouncilProject, CouncilSession } from "@future-os/remote-protocol";
 import type { Desk } from "./navigation";
-import { Folder, FolderPlus, ShieldAlert } from "lucide-react";
-import { useEffect, useState } from "react";
+import { FolderPlus, ShieldAlert } from "lucide-react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { formatDateTime } from "../../lib/date";
 import { DiscoverySummary } from "./Discovery";
 import { DutyList } from "./Duties";
 import { ProjectIdeas } from "./GettingStarted";
+import { HistoryPager } from "./HistoryPager";
 import { Memory } from "./Memory";
 import { delivered, owner, projectStreams, questionFor } from "./navigation";
+import { FilingSuggestions, ProjectCard, ProjectSources } from "./ProjectPortrait";
 import { Confirm, RecordDetails, Row, SourceLink } from "./Shared";
 import { SessionStreams, StreamFilter, StreamManager } from "./Workstreams";
 
@@ -64,7 +66,7 @@ function NewProject({ desk, close }: { desk: Desk; close: () => void }) {
 export function Projects({ desk }: { desk: Desk }) {
   const { t } = useTranslation("council");
   const [creating, setCreating] = useState(false);
-  const { projects, sessions, duties, entries, decider } = desk.board.snapshot;
+  const { projects, sessions, decider } = desk.board.snapshot;
   const suggestions = (
     <>
       {desk.discovery && <DiscoverySummary discovery={desk.discovery} />}
@@ -89,17 +91,9 @@ export function Projects({ desk }: { desk: Desk }) {
       {!projects.length && !desk.discovery && <p>{t("projectHint")}</p>}
       {scoped && suggestions}
       <div className="cc-projects">
-        {projects.map(project => (
-          <button type="button" className="cc-panel cc-pad cc-stack" key={project.id} onClick={() => desk.go({ kind: "project", id: project.id })}>
-            <h2>
-              <Folder size={18} />
-              {project.name}
-            </h2>
-            <p>{project.goal || project.description}</p>
-            <small>{[t(project.paused ? "state.paused" : `participation.${project.participation}`), t("outputCount", { n: entries.filter(item => item.projectId === project.id && delivered(item)).length }), t("dutyCount", { n: duties.filter(item => item.projectId === project.id && item.state === "active").length })].join(" · ")}</small>
-          </button>
-        ))}
+        {projects.map(project => <ProjectCard key={project.id} project={project} desk={desk} />)}
       </div>
+      <FilingSuggestions desk={desk} />
       {!scoped && suggestions}
       {!!unassigned.length && (
         <>
@@ -142,11 +136,7 @@ export function ProjectDetail({ desk, project }: { desk: Desk; project: CouncilP
   const { t } = useTranslation("council");
   const { board } = desk;
   const { id, revision, name, goal, description, sessionIds, brief, participation, paused, workstreamRevision } = project;
-  const { setProject, snapshot } = board;
-  useEffect(() => {
-    setProject(id);
-    return () => setProject(undefined);
-  }, [id, setProject]);
+  const { snapshot } = board;
   const duties = snapshot.duties.filter(item => item.projectId === id);
   const entries = snapshot.entries.filter(item => item.projectId === id);
   const [selected, setSelected] = useState("");
@@ -156,7 +146,10 @@ export function ProjectDetail({ desk, project }: { desk: Desk; project: CouncilP
   const visibleEntries = stream ? entries.filter(item => item.sessionId && members.has(item.sessionId)) : entries;
   const outputs = visibleEntries.filter(delivered);
   const sessions = new Map(snapshot.sessions.filter(item => members.has(item.id)).map(item => [item.id, item]));
-  const deletable = !sessionIds.length && !entries.length && duties.every(d => d.state === "ended");
+  // Absence from a single page, an offline cache or a partial catalogue
+  // cannot establish that the underlying conversation disappeared.
+  const complete = board.memoryProject === id && !board.problem && snapshot.agentAvailable && !snapshot.partial && !snapshot.moreHistory && !snapshot.historyPage && !board.page;
+  const deletable = !sessionIds.length && !entries.length && !project.portrait?.workCount && duties.every(d => d.state === "ended");
   const supportsStreams = workstreamRevision !== undefined;
   const questions = [...sessions.values()].map((session) => {
     const item = questionFor(board, session);
@@ -165,15 +158,18 @@ export function ProjectDetail({ desk, project }: { desk: Desk; project: CouncilP
   const history = (
     <>
       <h2>{t("history")}</h2>
+      <HistoryPager board={board} />
       <div className="cc-history">
         {stream && !members.size && <p>{t("stream.empty")}</p>}
         {visibleEntries.filter(item => !delivered(item)).map(item => <Row key={item.id} title={item.title} note={t(`state.${item.status}`)} onClick={() => desk.go({ kind: "entry", entry: item })} />)}
-        {[...view.all].filter(key => members.has(key)).map((sessionId) => {
+        {[...view.all].filter(key => members.has(key) && (complete || sessions.has(key))).map((sessionId) => {
           const session = sessions.get(sessionId);
+          if (!session) {
+            const change = { op: "assign", previousProjectId: id, projectId: null, sessionId } as const;
+            return <Confirm key={sessionId} label={t("detach")} detail={[board.host, name, sessionId].join(" · ")} disabled={!board.writable || board.locked(change)} onConfirm={() => void board.mutate(change)} />;
+          }
           const tags = view.streams.filter(item => item.members.has(sessionId)).map(item => item.name);
-          return session
-            ? <Row key={sessionId} title={session.title} note={[t(`state.${session.status}`), ...tags].join(" · ")} onClick={() => desk.go({ kind: "session", id: sessionId })} />
-            : <Confirm key={sessionId} label={t("detach")} detail={sessionId} disabled={!board.writable} onConfirm={() => void board.mutate({ op: "assign", previousProjectId: id, projectId: null, sessionId })} />;
+          return <Row key={sessionId} title={session.title} note={[t(`state.${session.status}`), ...tags].join(" · ")} onClick={() => desk.go({ kind: "session", id: sessionId })} />;
         })}
       </div>
     </>
@@ -184,6 +180,7 @@ export function ProjectDetail({ desk, project }: { desk: Desk; project: CouncilP
       <h1>{name}</h1>
       <p>{goal || description}</p>
       {brief && <p>{brief}</p>}
+      {!stream && <ProjectSources project={project} desk={desk} />}
       {snapshot.decider && desk.discovery && (
         <div className="cc-related cc-row">
           <Confirm

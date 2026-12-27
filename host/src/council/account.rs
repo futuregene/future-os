@@ -16,6 +16,7 @@ static VERIFIED: LazyLock<Mutex<Option<Account>>> = LazyLock::new(|| Mutex::new(
 
 #[derive(Clone)]
 pub(super) struct Account {
+    pub(super) inbox: super::gateway::badge::Inbox,
     pub path: PathBuf,
     pub scope: String,
     stamp: [u8; 32],
@@ -213,6 +214,11 @@ pub(super) async fn verified() -> Result<Option<Account>> {
             .unwrap_or_else(|| Uuid::new_v4().to_string())
     };
     let account = Account {
+        inbox: cache
+            .as_ref()
+            .filter(|old| old.scope == scope && old.path == path)
+            .map(|old| old.inbox.clone())
+            .unwrap_or_default(),
         scope,
         path,
         stamp,
@@ -240,6 +246,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("db");
         let who = Account {
+            inbox: Default::default(),
             path: path.clone(),
             scope: Uuid::new_v4().to_string(),
             stamp: [1; 32],

@@ -76,7 +76,7 @@ function DetailPage({ desk, detail }: { desk: Desk; detail: Exclude<Detail, { ki
     case "duties": return (
       <>
         <h1>{t("duties")}</h1>
-        <p>{t("dutyHint")}</p>
+        <p>{t(board.snapshot.runHealth ? "dutyAuto.intro" : "dutyHint")}</p>
         <DutyList desk={desk} duties={duties} />
         {projects.map(p => <Row key={p.id} title={p.name} note={t("intent.duty")} onClick={() => desk.go({ kind: "draft", projectId: p.id, title: "" })} />)}
       </>
@@ -95,7 +95,7 @@ function DetailPage({ desk, detail }: { desk: Desk; detail: Exclude<Detail, { ki
   }
 }
 
-function Body({ desk, tab, navigate, detail, hidden }: { desk: Desk; tab: Tab; navigate: (tab: Tab) => void; detail?: Detail; hidden?: boolean }) {
+function Body({ desk, tab, navigate, detail, hidden, reading = false }: { desk: Desk; tab: Tab; navigate: (tab: Tab) => void; detail?: Detail; hidden?: boolean; reading?: boolean }) {
   const { t } = useTranslation("council");
   const { board } = desk;
   const entry = detail?.kind === "entry" ? detail.entry : undefined;
@@ -123,8 +123,8 @@ function Body({ desk, tab, navigate, detail, hidden }: { desk: Desk; tab: Tab; n
                 ? <article className="cc-wrap cc-tight cc-panel cc-detail cc-stack"><DetailPage detail={detail} desk={desk} /></article>
                 : (
                     <div className={tab === "all" ? "cc-wrap cc-wide" : "cc-wrap"}>
-                      {tab === "today" && <Today desk={desk} navigate={navigate} />}
-                      {tab === "all" && <All desk={desk} navigate={navigate} />}
+                      {tab === "today" && <Today desk={desk} navigate={navigate} reading={reading} />}
+                      {tab === "all" && <All desk={desk} navigate={navigate} reading={reading} />}
                       {tab === "projects" && <Projects desk={desk} />}
                       {tab === "activity" && <ActivityList desk={desk} />}
                     </div>
@@ -159,12 +159,19 @@ function Surface({ council, parked = false, covered, workspacePaths = [], onExit
     wasParkedRef.current = parked;
   }, [parked, refresh, generating]);
   const guiding = (tour ?? (first && (!discovery || tab === "today"))) && !!snapshot && council.enabled && !generating;
-  const reading = visible && !council.settings && !guiding && !generating && !detail && (tab === "today" || tab === "all");
-  const { book, enabled } = council;
+  const reading = visible && !council.settings && !guiding && !generating && !detail && !council.memoryProject
+    && (snapshot?.historyPage ?? 0) === council.page && (tab === "today" || tab === "all");
+  // Keep the project's page while a child detail is open. KeepAlive suspends
+  // effects inside ProjectDetail, which would otherwise unload its sources.
+  const { setProject } = council;
+  const project = pages.find(page => page.kind === "project");
+  const projectId = project?.kind === "project" && snapshot?.projects.some(item => item.id === project.id) ? project.id : undefined;
   useEffect(() => {
-    if (reading && enabled && !problem && snapshot?.briefKeys?.length)
-      book!.markSeen(snapshot.briefKeys);
-  }, [reading, enabled, problem, snapshot, book]);
+    if (projectId) {
+      setProject(projectId);
+      return () => setProject(undefined);
+    }
+  }, [projectId, setProject]);
   const bookmarkRef = useRef<{ focus: HTMLElement; scroll: number } | null>(null);
   const readerRef = useRef<HTMLDivElement>(null);
   const guideButtonRef = useRef<HTMLButtonElement>(null);
@@ -207,6 +214,8 @@ function Surface({ council, parked = false, covered, workspacePaths = [], onExit
     openersRef.current = [];
     setError("");
     setPages([]);
+    if (council.page && (next !== tab || detail))
+      council.setPage(0);
     setTab(next);
     if (next === "today" || next === "all")
       council.book?.drafts.set("all", next === "all");
@@ -324,7 +333,7 @@ function Surface({ council, parked = false, covered, workspacePaths = [], onExit
         {desk && generating && <Generating discovery={discovery} host={council.host} />}
         {desk && !generating && (
           <div className="cc-layer" ref={readerRef}>
-            <div className="cc-layer" hidden={!!detail && !guiding}><Body desk={desk} tab={tab} navigate={navigate} hidden={!!detail && !guiding} /></div>
+            <div className="cc-layer" hidden={!!detail && !guiding}><Body desk={desk} tab={tab} navigate={navigate} hidden={!!detail && !guiding} reading={reading} /></div>
             {/* Park the project while reading a session or brief. Keep its filter, scroll and edits, but suspend effects. */}
             {pages.map(page => (page === detail || page.kind === "project") && (
               <KeepAlive key={page.kind === "project" ? `project:${page.id}` : pages.length} mode={page === detail ? "visible" : "hidden"}>

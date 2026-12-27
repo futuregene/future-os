@@ -98,14 +98,14 @@ pub(super) fn clear(tx: &Transaction<'_>) -> Result<()> {
 
 fn recent(
     db: &Connection,
-    project: &str,
+    project: Option<&str>,
     category: Option<&str>,
     at: i64,
 ) -> Result<BTreeMap<&'static str, usize>> {
     let mut stmt = db
         .prepare(
             "SELECT category,selected,count(*) FROM council_review_habits
-             WHERE project=?1 AND (?2 IS NULL OR category=?2) AND observed_ms>?3 AND observed_ms<=?4
+             WHERE (?1 IS NULL OR project=?1) AND (?2 IS NULL OR category=?2) AND observed_ms>?3 AND observed_ms<=?4
              GROUP BY category,selected",
         )
         .map_err(storage)?;
@@ -125,9 +125,15 @@ fn recent(
 }
 
 pub(super) fn counts(db: &Connection, project: &str, category: &str, at: i64) -> Result<Value> {
-    Ok(json!(recent(db, project, Some(category), at)?))
+    Ok(json!(recent(db, Some(project), Some(category), at)?))
 }
 
 pub(super) fn examples(db: &Connection, project: &str, at: i64) -> Result<usize> {
-    Ok(recent(db, project, None, at)?.values().sum())
+    Ok(recent(db, Some(project), None, at)?.values().sum())
+}
+
+// Only the total is shown in global settings. Model inputs always go through
+// counts(), where both a concrete project and category are mandatory.
+pub(super) fn all_examples(db: &Connection, at: i64) -> Result<usize> {
+    Ok(recent(db, None, None, at)?.values().sum())
 }

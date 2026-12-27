@@ -211,10 +211,47 @@ function executeExample(state: CouncilSnapshot, en: boolean) {
   ];
 }
 
+// &next=1 adds the new host capabilities without changing legacy demos.
+function nextExample(state: CouncilSnapshot, en: boolean) {
+  const model = "future/gpt-6.3-astra";
+  if (!state.models.includes(model))
+    state.models.push(model);
+  state.reviewPolicy ??= { revision: 1, mode: "off", model, projectId: "", dailyLimit: 5, today: 0, examples: 0, learn: false };
+  state.reviewPolicy = { ...state.reviewPolicy, supportsGlobal: true, global: true, projectId: "", shadow: { agreed: 7, compared: 9 } };
+  state.briefReviews ??= [];
+  state.autoOrganize = true;
+  state.organizeLocalOnly = true;
+  state.runHealth = true;
+  state.modelStats = [
+    { model, phase: "implement", attempts: 12, failed: 1, rework: 2, verified: 8, knownCosts: 10, totalCostMicros: 1840000 },
+    { model: "studio/editor", phase: "review", attempts: 4, failed: 0, rework: 1, verified: 2, knownCosts: 0, totalCostMicros: 0 },
+  ];
+  // The live portrait counts original work, not standalone results.
+  const lake = state.entries.find(entry => entry.id === "lake")!;
+  lake.kind = "work";
+  lake.runId = "lake-proof";
+  const topics = en ? ["Spring cover proofs", "Ridge trail map", "Lakeside photo credits"] : ["春刊封面打样", "山脊步道地图", "湖畔路线照片署名"];
+  state.entries.filter(entry => entry.kind === "idea").slice(0, topics.length).forEach((entry, i) => {
+    entry.title = topics[i]!;
+  });
+  for (const project of state.projects) {
+    const entries = state.entries.filter(entry => entry.projectId === project.id && (entry.kind === "work" || entry.kind === "idea"));
+    const work = entries.filter(entry => entry.kind === "work");
+    project.portrait = {
+      focus: (project.workstreams ?? []).slice().sort((a, b) => b.sessionIds.length - a.sessionIds.length).map(stream => stream.name),
+      recent: entries.slice(0, 3).map(({ id, title }) => ({ id, title })),
+      workCount: work.length,
+      delivered: work.filter(entry => entry.status === "verified" || entry.status === "delivered").length,
+    };
+  }
+}
+
 export function councilShot(input: CouncilRequest, host = "local"): CouncilSnapshot {
   const params = new URLSearchParams(window.location.search);
-  const state = hosts.get(host) ?? exampleCouncil(host, params.get("lang") === "en");
-  if (!hosts.has(host)) {
+  const next = params.get("next") === "1";
+  const key = JSON.stringify([host, next]);
+  const state = hosts.get(key) ?? exampleCouncil(host, params.get("lang") === "en");
+  if (!hosts.has(key)) {
     state.enabled = params.has("council");
     if (params.has("review")) {
       const example = params.has("execute") ? executeExample : reviewExample;
@@ -243,8 +280,10 @@ export function councilShot(input: CouncilRequest, host = "local"): CouncilSnaps
         groups: [{ name: project.name, projectId: project.id, projectRevision: project.revision, generation: "spring", workstreams: project.workstreams!.map(s => s.name), sessions: [session] }],
       };
     }
+    if (next)
+      nextExample(state, params.get("lang") === "en");
   }
-  hosts.set(host, state);
+  hosts.set(key, state);
   if (input.op === "enable")
     state.enabled = input.enabled;
   if (state.reviewPolicy && state.briefReviews) {
@@ -252,6 +291,8 @@ export function councilShot(input: CouncilRequest, host = "local"): CouncilSnaps
     const revision = policy.revision;
     if (input.op === "setReviewPolicy") {
       const { mode, projectId, model, dailyLimit, learn } = input;
+      if (policy.supportsGlobal)
+        policy.global = input.global === true && !projectId;
       Object.assign(policy, { mode, projectId, model, dailyLimit, learn, revision: revision + 1, examples: learn ? policy.examples : 0 });
     }
     if (input.op === "stopReview" || input.op === "reviewFeedback") {
@@ -261,7 +302,7 @@ export function councilShot(input: CouncilRequest, host = "local"): CouncilSnaps
       }
       else {
         item.feedback = input.feedback;
-        if (input.feedback === "bad" && (policy.mode === "auto" || policy.mode === "execute") && policy.projectId === item.projectId) {
+        if (input.feedback === "bad" && (policy.mode === "auto" || policy.mode === "execute") && (policy.global || policy.projectId === item.projectId)) {
           policy.mode = "draft";
           policy.revision++;
         }
@@ -334,6 +375,22 @@ export function councilShot(input: CouncilRequest, host = "local"): CouncilSnaps
       duty.state = input.action === "pause" ? "paused" : input.action === "end" ? "ended" : "active";
   }
   const result = structuredClone(state);
+  if (next && state.enabled) {
+    result.briefKeys = [];
+    for (const [i, session] of result.sessions.entries()) {
+      if (session.status !== "waiting" || !session.question)
+        continue;
+      session.runId ??= `demo-run-${i}`;
+      session.briefKey = `demo-${host}-${i}`;
+      if (!state.attention?.some(item => item.sessionId === session.id && item.questionId === session.question?.id && item.untilMs))
+        result.briefKeys.push(session.briefKey);
+    }
+    if (input.op === "snapshot") {
+      result.historyPage = input.historyPage ?? 0;
+      result.moreHistory = !result.historyPage && (!input.projectId || input.projectId === "issue");
+      result.entries = result.entries.filter(entry => entry.kind !== "idea" || (result.historyPage ? entry.id === "note-11" : entry.id !== "note-11"));
+    }
+  }
   if (input.op === "preview") {
     const item = state.entries.find(row => row.id === input.id && row.revision === input.revision);
     const selected = reportVersions(params.get("lang") === "en").find(row => row.id === input.artifactId);
@@ -347,6 +404,7 @@ export function councilShot(input: CouncilRequest, host = "local"): CouncilSnaps
   if (input.op === "status" || !state.enabled) {
     delete result.reviewPolicy;
     delete result.briefReviews;
+    delete result.modelStats;
     Object.assign(result, { projects: [], sessions: [], entries: [], receipts: [], duties: [], memories: [], models: [], improvements: [] });
   }
   if ("requestId" in input)
