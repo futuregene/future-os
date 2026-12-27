@@ -8,7 +8,6 @@
 .cc .cc-counts small { margin-top: .25rem; }
 .cc-generating { display: flex; flex-direction: column; padding-block: 2rem; }
 .cc-generating .cc-wrap { max-width: 36rem; margin-block: auto; padding-bottom: 6vh; }
-.cc-generating .cc-landscape { position: static; width: 100%; max-height: 23vh; margin-bottom: -.5rem; }
 .cc-generating .cc-wrap > small { color: var(--cc-action); font-weight: 600; }
 .cc-generating h1 { margin-top: -.5rem; }
 .cc-generating p { line-height: 1.8; }
