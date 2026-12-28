@@ -541,9 +541,11 @@ async fn tool_free_turns_require_explicit_agent_support_and_never_reconfigure_ch
     cli["model"] = json!("codex-cli/test");
     mock.push_data("get_state", cli);
     assert_eq!(
-        submit_checked("s", "cli", "hi", None, None, true, |_| async { Ok(()) })
-            .await
-            .unwrap_err(),
+        submit_checked("s", "cli", "hi", None, None, true, |_| async {
+            Ok(Batch::default())
+        })
+        .await
+        .unwrap_err(),
         "COUNCIL_PERMISSION"
     );
     assert!(mock.requests_of("prompt").is_empty());
@@ -552,9 +554,11 @@ async fn tool_free_turns_require_explicit_agent_support_and_never_reconfigure_ch
         Reply::RejectCode("invalid_busy_policy", "legacy".into()),
     );
     assert_eq!(
-        submit_checked("s", "guarded", "hi", None, None, true, |_| async { Ok(()) })
-            .await
-            .unwrap_err(),
+        submit_checked("s", "guarded", "hi", None, None, true, |_| async {
+            Ok(Batch::default())
+        })
+        .await
+        .unwrap_err(),
         UNAVAILABLE
     );
     tail(&mock, last(CARD));
@@ -576,7 +580,7 @@ async fn tool_free_turns_require_explicit_agent_support_and_never_reconfigure_ch
             true,
             |(parent, _, _)| async move {
                 assert_eq!(parent.as_deref(), Some("r1"));
-                Ok(())
+                Ok(Batch::default())
             }
         )
         .await

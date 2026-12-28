@@ -103,7 +103,6 @@
 .cc-results button.cc-output { padding: 1.05rem 0; font-size: .94rem; }
 .cc-footer { flex: none; padding: .75rem 4vw 1.1rem; max-height: 50%; overflow: auto; }
 .cc-compose-advanced { max-height: 23vh; overflow: auto; scrollbar-width: thin; overscroll-behavior: contain; }
-.cc-compose-options [aria-expanded="true"] svg { transform: rotate(180deg); }
 .cc-compose-options > .cc-grow { flex-basis: 12rem; }
 .cc-advice { color: var(--cc-action); }
 .cc-compose, .cc-compose-options { width: min(870px, 100%); margin: auto; padding: .55rem .7rem; display: flex; align-items: center; gap: .6rem; }
@@ -117,6 +116,8 @@
 .cc-compose .cc-toggle:is(:hover, [aria-expanded="true"]) { color: var(--cc-paper); background: var(--cc-action); }
 .cc-compose textarea::placeholder { color: var(--cc-mid); opacity: 1; }
 .cc-footnote { width: min(870px, 100%); margin: .55rem auto 0; text-align: center; font-size: .75rem; }
+.cc-footnote:empty { display: none; }
+.cc-footnote .cc-link { margin-inline-start: .5rem; }
 .cc-back { padding-block: .75rem; }
 .cc-agreement { width: min(870px, 100%); margin: 0 auto .55rem; padding-inline: .65rem; }
 .cc-agreement label { color: var(--cc-action); font-weight: 550; }

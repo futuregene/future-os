@@ -1,5 +1,7 @@
 import type { CouncilMutation, CouncilReceipt } from "@future-os/remote-protocol";
+import type { MessageAttachment } from "@future-os/thread-projection";
 import { councilSeenBriefs } from "@future-os/remote-protocol";
+import { deleteTempAttachment } from "../../integrations/storage/files";
 import { operationKey } from "./client";
 
 interface Draft {
@@ -82,6 +84,8 @@ function validDraft(key: string, value: unknown) {
   const strings = (...fields: string[]) => fields.every(field => typeof draft[field] === "string");
   switch (parts[0]) {
     case "composer": return strings("text", "accept", "model", "phase", "intent") && (draft.involvement === undefined || ["delegate", "lead", "decisions"].includes(String(draft.involvement))) && Array.isArray(draft.refs)
+      && (draft.files === undefined || (Array.isArray(draft.files) && draft.files.every(f => typeof f?.path === "string" && !!f.path && typeof f.name === "string"
+        && ["image", "audio", "video", "file"].includes(f.kind) && (f.temporary === undefined || typeof f.temporary === "boolean"))))
       && draft.refs.every(r => typeof r?.id === "string" && typeof r.title === "string");
     case "target": return strings("projectId", "sessionId", "cwd");
     case "answer": return strings("text") && Array.isArray(draft.selectedIds) && draft.selectedIds.every(id => typeof id === "string");
@@ -98,8 +102,8 @@ function durable([key, { value }]: [string, Draft]) {
     return false;
   if (!key.startsWith("[\"composer\","))
     return true;
-  const draft = value as { text: string; accept: string; model: string; refs: unknown[] };
-  return !!(draft.text || draft.accept || draft.model || draft.refs.length);
+  const draft = value as { text: string; accept: string; model: string; refs: unknown[]; files?: unknown[] };
+  return !!(draft.text || draft.accept || draft.model || draft.refs.length || draft.files?.length);
 }
 
 /**
@@ -292,8 +296,17 @@ export class Book {
     return ids.length ? { receiptIds: ids } : {};
   }
 
+  retainsFile(path: string) {
+    for (const [key, record] of this.records) {
+      if (key.startsWith("[\"composer\",") && (record.value as { files?: MessageAttachment[] }).files?.some(file => file.path === path))
+        return true;
+    }
+    return false;
+  }
+
   reconcile(receipts: CouncilReceipt[]) {
     let settled: CouncilReceipt | undefined;
+    const promoted = new Set<string>();
     for (const [key, item] of this.pending) {
       const receipt = receipts.find(r => r.requestId === item.requestId && (r.status === item.expected || r.status === "rejected"));
       if (!receipt)
@@ -302,13 +315,27 @@ export class Book {
       settled = receipt;
       if (receipt.status === "rejected")
         continue;
-      if (item.draftKey && this.unchanged(item))
+      if (item.draftKey && this.unchanged(item)) {
+        if (item.op === "submit" && item.draftKey.startsWith("[\"composer\",")) {
+          const draft = this.records.get(item.draftKey)?.value as { files?: MessageAttachment[] } | undefined;
+          for (const file of draft?.files ?? []) {
+            if (file.temporary)
+              promoted.add(file.path);
+          }
+        }
         this.records.delete(item.draftKey);
+      }
       if (item.op === "answer")
         this.answered.add(key);
     }
-    if (settled || this.storageError)
-      this.flush();
+    // The host now owns durable copies. Unknown or refused requests, later
+    // edits and any other draft sharing a source must keep their originals.
+    if ((settled || this.storageError) && this.flush() && promoted.size) {
+      for (const path of promoted) {
+        if (!this.retainsFile(path))
+          void deleteTempAttachment(path).catch(() => {});
+      }
+    }
     return settled;
   }
 }

@@ -16,6 +16,8 @@ import { useCouncil } from "./useCouncil";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 const ipc = vi.hoisted(() => vi.fn());
+const pickFiles = vi.hoisted(() => vi.fn());
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: pickFiles }));
 const platform = vi.hoisted(() => ({ isMacOS: false }));
 vi.mock("../../lib/platform", () => ({
   get isMacOS() {
@@ -99,8 +101,11 @@ const text = ".cc-compose textarea";
 const intentPicker = `select[aria-label="${en.intentLabel}"]`;
 const projectPicker = `.cc-footer select[aria-label="${en.project}"]`;
 async function openAdvanced() {
-  await click(en.options);
   await click(en.advancedOptions);
+}
+async function composeIn(project: CouncilSnapshot["projects"][number]) {
+  await tap("nav [data-tip=projects]");
+  await openProject(project);
 }
 const note = ".cc-detail textarea";
 
@@ -125,6 +130,10 @@ beforeEach(() => {
     return { ...snapshot, receipt: { requestId: input.requestId, status: input.op === "answer" || input.op === "submit" ? "accepted" : "saved" } };
   };
   ipc.mockImplementation(async (command, args) => {
+    if (command === "inspect_attachment")
+      return { isDir: false, size: 42 };
+    if (command === "validate_image_attachment" || command === "prepare_image_preview")
+      return null;
     if (command === "list_threads")
       return [{ id: "mirror", agentSessionId: "cover", status: "active" }];
     const target = command === "remote_peer_request" ? args.desktopId : "local";
@@ -385,15 +394,13 @@ describe("council host gate", () => {
     expect(find(".cc-compose .cc-primary").textContent).toBe("Send task");
     expect(button("Send task").disabled).toBe(true);
     expect(container.querySelector(".cc-compose select")).toBeNull();
-    await click("Project & options");
-    await change(intentPicker, "explore");
-    await click("Project & options");
+    await change(text, "Just discuss tents");
     expect(input.placeholder).toContain("Compare");
     expect(find(".cc-footnote").textContent).toContain(en.newSession);
-    await change(text, "Compare tents");
+    await change(text, "Just discuss tents");
     expect(mutations()).toEqual([]);
     await click("Start discussion");
-    expect(mutations()).toMatchObject([{ input: { op: "submit", intent: "explore", text: "Compare tents" } }]);
+    expect(mutations()).toMatchObject([{ input: { op: "submit", intent: "explore", text: "Just discuss tents" } }]);
   });
 
   it("keeps an offline draft, checks on reconnect and never auto-dispatches", async () => {
@@ -803,16 +810,14 @@ describe("council decisions and evidence", () => {
 
   it("separates saving an idea from assigning work and binds feedback to the original build", async () => {
     await render();
-    await click(en.options);
-    await change(intentPicker, "idea");
-    await change(text, "a note, not work");
+    await change(text, "Idea: a note, not work");
     await click("Save idea");
     await act(async () => find(".cc-output").click());
     await tap(".cc-feedback > summary");
     await change("textarea[aria-label='Report a problem or suggest a change']", "Check paragraph 2");
     await click("Send feedback");
     expect(mutations()).toMatchObject([
-      { input: { op: "saveEntry", kind: "idea", text: "a note, not work" } },
+      { input: { op: "saveEntry", kind: "idea", text: "Idea: a note, not work" } },
       { input: { op: "feedback", sourceId: "report", buildId: "PDF r3", revision: 2, text: "Check paragraph 2" } },
     ]);
   });
@@ -930,13 +935,13 @@ describe("council decisions and evidence", () => {
     await click("Copy draft to Summit editorial");
     await change("select[aria-label='Add a reference']", "report");
     expect(button(en.submit.delegate).disabled).toBe(true);
-    await click(en.options);
+    await click(en.advancedOptions);
     expect(find(".cc-footnote").textContent).toContain(en.checkSharing);
     expect(find(".cc-footnote").textContent).toContain(local.projects[1]!.name);
     expect(button(en.submit.delegate).disabled).toBe(true);
     await openAdvanced();
     await act(async () => find(".cc-routing input[type=checkbox]").click());
-    await click(en.options);
+    await click(en.advancedOptions);
     expect(find(".cc-footnote").textContent).toContain(en.sharing);
     expect(mutations()).toEqual([]);
     await click(en.submit.delegate);
@@ -995,16 +1000,16 @@ describe("council decisions and evidence", () => {
 
   it("never restores cross-project consent on returning to a target or after adding a reference", async () => {
     await render();
+    await composeIn(local.projects[0]!);
     await openAdvanced();
-    const project = projectPicker;
     const add = "select[aria-label='Add a reference']";
-    await change(project, "issue");
     await change(text, "compare");
     await change(add, "report");
     await act(async () => find(".cc-routing input").click());
     expect(button(en.submit.delegate).disabled).toBe(false);
-    await change(project, "store");
-    await change(project, "issue");
+    await composeIn(local.projects[1]!);
+    await composeIn(local.projects[0]!);
+    await openAdvanced();
     expect(button(en.submit.delegate).disabled).toBe(true);
     expect(find<HTMLTextAreaElement>(text).value).toBe("compare");
     await act(async () => find(".cc-routing input").click());
@@ -1019,13 +1024,11 @@ describe("council decisions and evidence", () => {
 
   it("keeps work drafts isolated across project selections", async () => {
     await render();
-    await click(en.options);
-    const selector = projectPicker;
-    await change(selector, "issue");
+    await composeIn(local.projects[0]!);
     await change(text, "for editorial");
-    await change(selector, "store");
+    await composeIn(local.projects[1]!);
     expect(find<HTMLTextAreaElement>(text).value).toBe("");
-    await change(selector, "issue");
+    await composeIn(local.projects[0]!);
     expect(find<HTMLTextAreaElement>(text).value).toBe("for editorial");
     expect(mutations()).toEqual([]);
   });
@@ -2050,15 +2053,13 @@ describe("projects, delivered work and care", () => {
 
   it("separates a new duty from ordinary dispatch in the global composer", async () => {
     await render();
-    await change(text, "Watch issues");
-    await click(en.options);
-    await change(intentPicker, "duty");
-    await click(en.chooseProject);
-    expect(container.textContent).toContain("Choose a project first");
-    await change(projectPicker, "issue");
-    await change(text, "Watch this issue");
+    await change(text, "Keep an eye on issues");
+    expect(button(en.submit.duty).disabled).toBe(true);
+    expect(container.textContent).toContain(en.dutyProject);
+    await composeIn(local.projects[0]!);
+    await change(text, "Keep an eye on this issue");
     await click(en.submit.duty);
-    expect(find<HTMLInputElement>(".cc-detail input").value).toBe("Watch this issue");
+    expect(find<HTMLInputElement>(".cc-detail input").value).toBe("Keep an eye on this issue");
     expect(mutations()).toEqual([]);
   });
 
@@ -2189,12 +2190,12 @@ describe("board shortcuts and refusal recovery", () => {
     session.status = "idle";
     delete session.question;
     await render();
+    await composeIn(local.projects[0]!);
     await openAdvanced();
-    const project = projectPicker;
-    await change(project, "issue");
     await change(`select[aria-label="${en.sessionLabel}"]`, "cover");
     await change(text, "do not overwrite");
-    await change(project, "");
+    await click(en.briefs);
+    await openAdvanced();
     await change(text, "new text");
     await change("select[aria-label='Add a reference']", "lake");
     await click(`Remove: ${local.entries[1]!.title}`);
@@ -2377,14 +2378,13 @@ it("never offers feedback on a blank delivery identifier", async () => {
 });
 
 describe("routing without implicit consent", () => {
-  const project = projectPicker;
   const add = "select[aria-label='Add a reference']";
   const model = `select[aria-label="${en.model}"]`;
 
   it("can revoke sharing consent before sending, and never adds an empty reference", async () => {
     await render();
+    await composeIn(local.projects[0]!);
     await openAdvanced();
-    await change(project, "issue");
     await change(text, "compare");
     await change(add, "");
     expect(container.querySelector(".cc-routing input")).toBeNull();
@@ -2399,10 +2399,11 @@ describe("routing without implicit consent", () => {
   it("preserves a reference-only draft when an ambiguous suggestion offers a choice of projects", async () => {
     inspect = async view => ({ ...view, suggestion: { reason: "ambiguous", alternatives: ["issue", "store"] } });
     await render();
+    await composeIn(local.projects[0]!);
     await openAdvanced();
-    await change(project, "issue");
     await change(add, "lake");
-    await change(project, "");
+    await click(en.briefs);
+    await openAdvanced();
     await change(text, "check both");
     await click("Suggest routing");
     expect(find(".cc-routing").textContent).toContain("Several possible projects");
@@ -2410,7 +2411,8 @@ describe("routing without implicit consent", () => {
     await click("Copy draft to Summit editorial");
     expect(find(".cc-routing [role=alert]").textContent).toContain("already has a draft");
     expect(find<HTMLTextAreaElement>(text).value).toBe("check both");
-    await change(project, "issue");
+    await composeIn(local.projects[0]!);
+    await openAdvanced();
     expect(find<HTMLTextAreaElement>(text).value).toBe("");
     expect(find(".cc-routing").textContent).toContain(local.entries[1]!.title);
     expect(mutations()).toEqual([]);
@@ -2418,8 +2420,8 @@ describe("routing without implicit consent", () => {
 
   it("does not change an explicit project on mismatch or transport failure, or offer to copy to itself", async () => {
     await render();
+    await composeIn(local.projects[1]!);
     await openAdvanced();
-    await change(project, "store");
     await change(text, "compare");
     inspect = async () => {
       throw new Error("transport lost");
@@ -2429,7 +2431,7 @@ describe("routing without implicit consent", () => {
     inspect = async view => ({ ...view, suggestion: { reason: "name", projectId: "issue", alternatives: [] } });
     await click("Suggest routing");
     expect(find(".cc-routing [role=alert]").textContent).toContain("Changed or already handled");
-    expect(find<HTMLSelectElement>(project).value).toBe("store");
+    expect(find(".cc-footnote").textContent).toContain("Merchant app");
     inspect = async view => ({ ...view, suggestion: { reason: "explicit", projectId: "store", alternatives: [] } });
     await click("Suggest routing");
     expect(find(".cc-routing span").textContent).toBe("Merchant app");
@@ -2467,8 +2469,8 @@ describe("routing without implicit consent", () => {
     delete session.question;
     inspect = async view => ({ ...view, suggestion: { reason: "explicit", projectId: "issue", sessionId: "cover", alternatives: [] } });
     await render();
+    await composeIn(local.projects[0]!);
     await openAdvanced();
-    await change(project, "issue");
     await change(model, "studio/editor");
     await change(text, "same project");
     await click("Suggest routing");
@@ -3658,7 +3660,53 @@ describe("automatic composer", () => {
     view.suggestion = { intent: "delegate", reason: "none", decider: true, alternatives: [], ...suggestion };
   }
 
-  it("makes local choices immediately on an older host and keeps manual intent until that draft is delivered", async () => {
+  it("keeps local files on their draft until acknowledgment and never gives them to the router or a paired host", async () => {
+    enable(local, { projectId: "issue" });
+    local.submitAttachments = true;
+    pickFiles.mockResolvedValue(["/docs/map.png", "/docs/itinerary.pdf"]);
+    await render();
+    await click("Attach files");
+    await change(text, "Compare the two routes");
+    await change(host, peerKey(device));
+    expect(container.querySelector(".cc-file-chip")).toBeNull();
+    expect(container.querySelector("[aria-label='Attach files']")).toBeNull();
+    await change(host, "");
+    expect(container.querySelectorAll(".cc-file-chip")).toHaveLength(2);
+    const accept = send;
+    send = async (view, input) => ({ ...view, receipt: { requestId: input.requestId, status: "rejected" } });
+    await click(en.submit.delegate);
+    expect(suggestions()).toHaveLength(1);
+    expect(JSON.stringify(suggestions())).not.toContain("/docs/");
+    expect(mutations()[0]).toMatchObject({ target: "local", input: { op: "submit", projectId: "issue", attachments: [
+      { name: "map.png", kind: "image", path: "/docs/map.png" },
+      { name: "itinerary.pdf", kind: "file", path: "/docs/itinerary.pdf" },
+    ] } });
+    expect(container.querySelectorAll(".cc-file-chip")).toHaveLength(2);
+    send = accept;
+    await click("Remove map.png");
+    await click(en.submit.delegate);
+    expect(mutations()[1]!.input).toMatchObject({ attachments: [{ name: "itinerary.pdf" }] });
+    expect(container.querySelector(".cc-file-chip")).toBeNull();
+    expect(find<HTMLTextAreaElement>(text).value).toBe("");
+  });
+
+  it("does not restore removed files when text input arrives in the same render batch", async () => {
+    local.submitAttachments = true;
+    pickFiles.mockResolvedValue(["/docs/guide.pdf"]);
+    await render();
+    await click("Attach files");
+    const editor = find<HTMLTextAreaElement>(text);
+    await act(async () => {
+      button("Remove guide.pdf").click();
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(editor, "Only this text");
+      editor.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(container.querySelector(".cc-file-chip")).toBeNull();
+    await click(en.submit.delegate);
+    expect(mutations()[0]!.input).not.toHaveProperty("attachments");
+  });
+
+  it("honors explicit discussion and notes without charging on older hosts", async () => {
     local.decider = { enabled: true, revision: 1 };
     await render();
     await change(text, "请只记录这次想法");
@@ -3666,9 +3714,7 @@ describe("automatic composer", () => {
     await change(text, "Just discuss possible dates");
     expect(find(".cc-footnote").textContent).toContain(en.steer.noTools);
     await click(en.submit.explore);
-    await click(en.options);
-    await change(intentPicker, "idea");
-    await change(text, "Plan an outing");
+    await change(text, "Idea: Plan an outing");
     await click(en.submit.idea);
     expect(mutations().map(r => r.input)).toMatchObject([{ op: "submit", intent: "explore" }, { op: "saveEntry", kind: "idea" }]);
     expect(suggestions()).toHaveLength(0);
@@ -3679,9 +3725,7 @@ describe("automatic composer", () => {
     enable(remote, { reason: "explicit", projectId: "issue" });
     await render();
     await change(host, peerKey(device));
-    await click(en.options);
-    await change(projectPicker, "issue");
-    await click(en.options);
+    await composeIn(remote.projects[0]!);
     expect(find(".cc-footnote").textContent).not.toContain(en.intentCost);
     await change(text, "Prepare a draft");
     expect(find(".cc-footnote").textContent).toContain(en.intentCost);
@@ -3692,41 +3736,33 @@ describe("automatic composer", () => {
     expect(find<HTMLTextAreaElement>(text).value).toBe("");
   });
 
-  it("confirms a different project before starting a new conversation without overwriting its own draft", async () => {
-    enable(local, { reason: "name", projectId: "issue" });
+  it.each(["decider", "local"] as const)("uses the %s decision directly without overwriting a destination draft", async (intake) => {
+    enable(local, { intake, intent: "explore", reason: "name", projectId: "issue" });
+    local.intake = intake;
+    if (intake === "local") {
+      local.decider!.enabled = false;
+      delete local.suggestion!.decider;
+    }
     await render();
-    await click(en.options);
-    await change(projectPicker, "issue");
+    await composeIn(local.projects[0]!);
     await change(text, "Keep the existing draft");
-    await change(projectPicker, "");
-    await click(en.options);
-    await change(text, "Prepare the cover");
+    await click(en.briefs);
+    await change(text, "Compare cover styles");
     await click(en.submit.delegate);
-    expect(find(".cc-advice").textContent).toContain(local.projects[0]!.name);
-    expect(find(".cc-footnote").textContent).toContain(en.steer.noTools);
-    expect(container.querySelector(".cc-compose .cc-primary")).toBeNull();
-    await act(async () => find(text).dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true })));
-    expect(mutations()).toEqual([]);
-    await tap(".cc-advice .cc-primary");
     expect(suggestions()).toHaveLength(1);
-    expect(mutations()).toMatchObject([{ input: { op: "submit", intent: "delegate", projectId: "issue", sessionId: undefined, model: undefined } }]);
-    await click(en.options);
-    await change(projectPicker, "issue");
+    expect(suggestions()[0]!.input).toMatchObject({ intake, automatic: true, text: "Compare cover styles" });
+    expect(mutations()).toMatchObject([{ input: { op: "submit", intent: "explore", projectId: "issue", sessionId: undefined, model: undefined } }]);
+    await composeIn(local.projects[0]!);
     expect(find<HTMLTextAreaElement>(text).value).toBe("Keep the existing draft");
   });
 
-  it("offers a different intent without applying it and lets the user send their own choice without a second charge", async () => {
+  it("saves a classified note without starting work or asking for a mode", async () => {
     enable(local, { intent: "idea" });
     await render();
     await change(text, "A trip to the lake");
     await click(en.submit.delegate);
-    expect(find(".cc-advice").textContent).toContain(en.intent.idea);
     expect(container.querySelector(intentPicker)).toBeNull();
-    expect(mutations()).toEqual([]);
-    await click(en.intentAdjust);
-    await change(intentPicker, "explore");
-    await click(en.submit.explore);
-    expect(mutations()).toMatchObject([{ input: { op: "submit", intent: "explore" } }]);
+    expect(mutations()).toMatchObject([{ input: { op: "saveEntry", kind: "idea" } }]);
     expect(suggestions()).toHaveLength(1);
   });
 
@@ -3735,24 +3771,22 @@ describe("automatic composer", () => {
     await render();
     await change(text, "Follow changes in the next issue");
     await click(en.submit.delegate);
-    expect(find(".cc-advice").textContent).toContain(en.intent.duty);
-    await tap(".cc-advice .cc-primary");
     expect(find<HTMLInputElement>(".cc-detail input").value).toBe("Follow changes in the next issue");
     expect(mutations()).toEqual([]);
   });
 
-  it("keeps the text when an explicit local duty needs a project", async () => {
+  it("keeps the text when a duty lacks a clear project", async () => {
+    enable(local, { intent: "duty" });
     await render();
     await change(text, "Keep an eye on the print queue");
-    expect(container.querySelector(projectPicker)).toBeNull();
-    await click(en.chooseProject);
-    await change(projectPicker, "issue");
     await click(en.submit.duty);
-    expect(find<HTMLInputElement>(".cc-detail input").value).toBe("Keep an eye on the print queue");
+    expect(container.querySelector(projectPicker)).toBeNull();
+    expect(find(".cc-advice").textContent).toContain(en.dutyProject);
+    expect(find<HTMLTextAreaElement>(text).value).toBe("Keep an eye on the print queue");
     expect(mutations()).toEqual([]);
   });
 
-  it.each(["error", "session", "stale", "ambiguous"])("requires a manual choice after %s, never guessing or resubmitting", async (reason) => {
+  it.each(["error", "session", "stale", "ambiguous"])("asks for clarification after %s without guessing or retrying", async (reason) => {
     enable(local);
     inspect = async (view) => {
       if (reason === "error")
@@ -3768,10 +3802,10 @@ describe("automatic composer", () => {
     expect(button(en.submit.delegate).disabled).toBe(true);
     expect(mutations()).toEqual([]);
     await click(en.intentAdjust);
-    await change(intentPicker, "idea");
-    await click(en.submit.idea);
-    expect(mutations()).toMatchObject([{ input: { op: "saveEntry", text: "Compare quotes", projectId: undefined } }]);
+    expect(document.activeElement).toBe(find(text));
+    expect(find<HTMLTextAreaElement>(text).value).toBe("Compare quotes");
     expect(suggestions()).toHaveLength(1);
+    expect(mutations()).toEqual([]);
   });
 
   it.each(["edit", "cancel", "settings", "project", "host", "snapshot", "park", "draft", "unmount"])("drops a pending check after %s and ignores duplicate sends", async (reason) => {
@@ -3793,10 +3827,8 @@ describe("automatic composer", () => {
       await tap(".cc-compose .cc-link");
     if (reason === "settings")
       await act(async () => latest.setSettings(true));
-    if (reason === "project") {
-      await click(en.options);
-      await change(projectPicker, "store");
-    }
+    if (reason === "project")
+      await composeIn(local.projects[1]!);
     if (reason === "host")
       await change(host, peerKey(device));
     if (reason === "snapshot")
@@ -3821,21 +3853,20 @@ describe("automatic composer", () => {
     await change(`select[aria-label="${en.model}"]`, "studio/editor");
     await change(text, "Make a plan");
     await click(en.submit.delegate);
+    await composeIn(local.projects[0]!);
     await openAdvanced();
-    await change(projectPicker, "issue");
     await change(`select[aria-label="${en.sessionLabel}"]`, "cover");
     await change(text, "Continue here");
     await click(en.submit.delegate);
     const key = JSON.stringify(["composer", "", "", "", null, null, null]);
     latest.book!.drafts.set(key, { intent: "explore", text: "Legacy", phase: "plan", model: "", accept: "", refs: [] });
-    await click(en.options);
-    await change(projectPicker, "");
+    await click(en.briefs);
     await click(en.submit.explore);
     expect(mutations().map(r => r.input)).toMatchObject([{ model: "studio/editor" }, { sessionId: "cover" }, { intent: "explore", text: "Legacy" }]);
     expect(suggestions()).toEqual([]);
   });
 
-  it("warns about both calls and withdraws a proposal when its destination changes", async () => {
+  it("warns about both calls and refuses a response when its destination changes", async () => {
     enable(local, { intent: "explore", reason: "name", projectId: "issue" });
     local.models = ["a", "b"];
     local.policy.mode = "auto";
@@ -3843,11 +3874,9 @@ describe("automatic composer", () => {
     await render();
     await change(text, "Compare layouts");
     expect(find(".cc-footnote").textContent).toContain(en.intentModelCost);
-    await click(en.submit.delegate);
-    expect(find(".cc-advice").textContent).toContain(en.intent.explore);
     local.projects[0]!.paused = true;
     local.projects[0]!.revision++;
-    await click("Refresh");
+    await click(en.submit.delegate);
     expect(container.querySelector(".cc-advice .cc-primary")).toBeNull();
     expect(find(".cc-advice").textContent).toContain(en.intentUncertain);
     expect(mutations()).toEqual([]);
@@ -3867,8 +3896,8 @@ describe("automatic composer", () => {
   it("keeps a reference-bearing submission on the selected project and out of automatic suggestions", async () => {
     enable(local);
     await render();
+    await composeIn(local.projects[0]!);
     await openAdvanced();
-    await change(projectPicker, "issue");
     await change(text, "Review the article");
     await change(`select[aria-label="${en.references}"]`, "lake");
     expect(find(".cc-footnote").textContent).not.toContain(en.intentCost);
@@ -3877,14 +3906,13 @@ describe("automatic composer", () => {
     expect(mutations()).toMatchObject([{ input: { op: "submit", projectId: "issue", references: [{ id: "lake" }] } }]);
   });
 
-  it("opens only project and intent choices, leaving expert options behind a second action", async () => {
+  it("does not ask for a project or action, even in advanced options", async () => {
     await render();
-    expect(find(".cc-toggle").getAttribute("aria-expanded")).toBe("false");
-    await click(en.options);
-    expect(container.querySelectorAll(".cc-footer select")).toHaveLength(2);
+    expect(button(en.advancedOptions).getAttribute("aria-expanded")).toBe("false");
     expect(container.querySelector(".cc-compose select, .cc-routing, .cc-agreement")).toBeNull();
-    expect(find<HTMLSelectElement>(intentPicker).value).toBe("auto");
-    await click(en.advancedOptions);
+    await openAdvanced();
+    expect(container.querySelector(projectPicker)).toBeNull();
+    expect(container.querySelector(intentPicker)).toBeNull();
     expect(find(".cc-routing")).toBeDefined();
     await click(en.advancedOptions);
     expect(container.querySelector(".cc-routing")).toBeNull();
@@ -3982,10 +4010,10 @@ describe("host-scoped Decider consent and drafting", () => {
     await change(picker, "studio/editor");
     expect(find(".cc-footnote").textContent).not.toContain(en.decider.dispatch);
     await change(picker, "");
-    await change(intentPicker, "idea");
+    await change(text, "Idea: check prices");
     expect(find(".cc-footnote").textContent).not.toContain(en.decider.dispatch);
-    await change(intentPicker, "delegate");
-    await change(projectPicker, "issue");
+    await composeIn(local.projects[0]!);
+    await openAdvanced();
     await change(`select[aria-label="${en.sessionLabel}"]`, "ridge");
     expect(find(".cc-footnote").textContent).not.toContain(en.decider.dispatch);
     expect(requests.every(r => ["status", "snapshot"].includes(r.input.op))).toBe(true);
@@ -4047,7 +4075,7 @@ describe("host-scoped Decider consent and drafting", () => {
     expect(find(".cc-routing").textContent).toContain(en.decider.improved);
     expect(find(".cc-routing").textContent).not.toContain(en.suggestion.ambiguous);
     await click("Copy draft to Remote-only project");
-    expect(find<HTMLSelectElement>(projectPicker).value).toBe("issue");
+    expect(find(".cc-footnote").textContent).toContain(remote.projects[0]!.name);
     expect(find<HTMLTextAreaElement>(text).value).toBe("Review both covers");
     expect(mutations()).toEqual([]);
     await click(en.submit.delegate);

@@ -8,6 +8,7 @@ pub(super) mod matching;
 use super::decisions::{self, JOB};
 pub(super) mod organize;
 mod planner;
+pub(super) use planner::intake;
 #[cfg(test)]
 mod tests;
 

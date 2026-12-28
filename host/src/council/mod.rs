@@ -6,6 +6,7 @@ mod decider;
 mod decisions;
 use decisions::{consent, reserve_decision};
 mod artifacts;
+mod attachments;
 mod attention;
 mod binding;
 mod briefs;
@@ -278,6 +279,16 @@ fn history_view(
         Value::Array(discovery::organize::visible_suggestions(&tx, &sessions)?);
     view["discovery"] = discovery::summary(&tx)?;
     view["decider"] = decisions::snapshot(&tx)?;
+    if local {
+        view["submitAttachments"] = true.into();
+        if discovery::intake::available() {
+            view["intake"] = "local".into();
+        } else if view["decider"]["enabled"] == true {
+            view["intake"] = "decider".into();
+        } else {
+            view["intake"] = "rules".into();
+        }
+    }
     merge(&mut view, reviewer::snapshot(&tx, now())?)?;
     view["autoOrganize"] = discovery::organize::enabled(&tx)?.into();
     binding::project(&tx, &mut sessions)?;
@@ -687,6 +698,11 @@ async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
         return Err(INVALID.into());
     }
     let op = field(&req, "op")?.to_owned();
+    // A paired reader may never name files on the executing host. Reject
+    // even empty attachment fields on other operations, including suggestions.
+    if req.get("attachments").is_some() && (!local || op != "submit") {
+        return Err(INVALID.into());
+    }
     let Some(who) = account::verified().await? else {
         return if op == "status" {
             Ok(status("", false))
@@ -790,7 +806,42 @@ async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
                     .remove("sessionId");
             }
         }
-        if question.get("automatic").is_some() {
+        if let Some(mode) = question.get("intake") {
+            // Never turn an on-device request into a paid lookup, even if
+            // configuration changed between displaying the draft and sending it.
+            if !local
+                || mode != &view["intake"]
+                || question["automatic"] != true
+                || [
+                    "attachments",
+                    "references",
+                    "sessionId",
+                    "cwd",
+                    "model",
+                    "requestId",
+                ]
+                .iter()
+                .any(|k| question.get(k).is_some())
+            {
+                return Err(INVALID.into());
+            }
+            match mode.as_str() {
+                Some("local") => {
+                    suggestion = tokio::time::timeout(
+                        Duration::from_secs(12),
+                        discovery::intake::suggest(&who, &question, &view),
+                    )
+                    .await
+                    .map_err(|_| "COUNCIL_PLANNER_UNAVAILABLE")??;
+                }
+                Some("decider") => {
+                    advisor::automatic(&who, &question, &view, &mut suggestion).await?;
+                    suggestion["intake"] = "decider".into();
+                }
+                Some("rules") => suggestion["intake"] = "rules".into(),
+                _ => return Err(INVALID.into()),
+            }
+        } else if question.get("automatic").is_some() {
             advisor::automatic(&who, &question, &view, &mut suggestion).await?;
         } else if view["decider"]["enabled"] == true {
             let revision = view["decider"]["revision"].as_i64().ok_or(STORAGE)?;

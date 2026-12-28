@@ -7,7 +7,10 @@ use tokio_stream::wrappers::ReceiverStream;
 /// Sends a write even when the Agent advertised no tools. This checks the
 /// execution gate as well as the actual request, not just the prompt text.
 #[derive(Default)]
-struct Probe(parking_lot::Mutex<Vec<Vec<String>>>);
+struct Probe(
+    parking_lot::Mutex<Vec<Vec<String>>>,
+    parking_lot::Mutex<Vec<crate::types::AgentMessage>>,
+);
 
 #[async_trait::async_trait]
 impl crate::types::LLMProvider for Probe {
@@ -16,6 +19,9 @@ impl crate::types::LLMProvider for Probe {
         request: ModelRequest,
     ) -> Result<ReceiverStream<ModelStreamEvent>> {
         use ModelStreamEvent::*;
+        if let Some(user) = request.messages.iter().rev().find(|m| m.role == "user") {
+            self.1.lock().push(user.clone());
+        }
         let mut calls = self.0.lock();
         calls.push(request.tools.into_iter().map(|t| t.function.name).collect());
         let (tx, rx) = tokio::sync::mpsc::channel(4);
@@ -59,6 +65,7 @@ fn registry(id: &str) -> Registry {
             provider: "test".into(),
             api_key: "fixture".into(),
             context_window: 64000,
+            input: vec!["text".into(), "image".into()],
             output: vec!["text".into()],
             ..Default::default()
         }],
@@ -132,6 +139,47 @@ async fn assert_tool_free(state: &AppState, cmd: RpcCommand, probe: &Probe, leve
         .read()
         .iter()
         .any(|m| m.role == "tool" && m.text().contains("denied")));
+}
+
+#[tokio::test]
+async fn submit_attachments_reach_model_without_unlocking_tools_or_answers() {
+    use crate::types::{Attachment, ContentBlock};
+    let dir = tempfile::tempdir().unwrap();
+    let image = dir.path().join("look.png");
+    image::RgbImage::new(2, 2).save(&image).unwrap();
+    let file = dir.path().join("note.txt");
+    std::fs::write(&file, "file contents").unwrap();
+    let files = vec![
+        Attachment {
+            path: image.display().to_string(),
+            name: "look.png".into(),
+            kind: "image".into(),
+            thumbnail: None,
+        },
+        Attachment {
+            path: file.display().to_string(),
+            name: "note.txt".into(),
+            kind: "file".into(),
+            thumbnail: None,
+        },
+    ];
+    let (state, mut cmd, probe) = ready("Done", "council");
+    cmd.attachments = files.clone();
+    let mut invalid = cmd.clone();
+    invalid.attachments[0].path = "relative.png".into();
+    rejected(&state, invalid);
+    assert_tool_free(&state, cmd, &probe, "workspace").await;
+    let messages = probe.1.lock();
+    let user = &messages[0];
+    assert!(user.content.iter().any(|b| matches!(b, ContentBlock::Image { image_url } if image_url.url.as_deref().is_some_and(|s| s.starts_with("data:image/")))));
+    assert!(user.text().contains("note.txt"));
+    assert!(!user.text().contains("file contents"));
+    let (state, _, _) = ready(CARD, "council");
+    let mut cmd = answer(&state);
+    cmd.attachments = files;
+    rejected(&state, cmd.clone());
+    cmd.busy_policy = READ_ONLY_V2.into();
+    rejected(&state, cmd);
 }
 
 #[tokio::test]

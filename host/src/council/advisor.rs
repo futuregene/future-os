@@ -207,13 +207,19 @@ pub(super) async fn automatic(
     }
     let text = clean_turn(req["text"].as_str().unwrap_or_default());
     // Never act on an arbitrary prefix that could omit a final restriction.
-    if text.is_empty() || text.chars().count() > 1024 {
+    let contextual = req["intake"] == "decider";
+    if text.is_empty() || (!contextual && text.chars().count() > 1024) {
         return Ok(());
     }
     let mut questions = vec![decider::Question {
         instruction: "What does the user want now? Distinguish discussion from implementation. Do not choose execution for planning, advice, a note or a standing duty. Abstain on mixed or unclear requests.".to_string(),
         options: ["Complete a concrete task now, within the existing permissions", "Discuss, compare or plan only; no changes", "Save an idea or note without starting work", "Draft a recurring duty to be confirmed later"].map(str::to_owned).into(),
     }];
+    // A name mentioned in the request is evidence, not a destination. Ask
+    // about all projects unless the composer is already inside one.
+    if contextual && req.get("projectId").is_none() {
+        *suggestion = json!({"reason":"none","alternatives":[]});
+    }
     let candidates = projects(view, suggestion);
     let mut names = HashSet::new();
     if suggestion.get("projectId").is_none()
@@ -222,12 +228,46 @@ pub(super) async fn automatic(
             .iter()
             .all(|(_, label)| names.insert(label.to_lowercase()))
     {
+        let mut options: Vec<_> = candidates.iter().map(|(_, label)| label.clone()).collect();
+        let instruction = if contextual {
+            if options.len() == MAX_OPTIONS {
+                return Ok(());
+            }
+            options.push("New work unrelated to existing projects".into());
+            "Which project owns this request? Consider the project names and conversation titles. Choose the new project option only for clearly unrelated work. Abstain when ambiguous."
+        } else {
+            PROJECT
+        };
         questions.push(decider::Question {
-            instruction: PROJECT.to_owned(),
-            options: candidates.iter().map(|(_, label)| label.clone()).collect(),
+            instruction: instruction.to_owned(),
+            options,
         });
+    } else if contextual
+        && req.get("projectId").is_none()
+        && rows(&view["projects"]).iter().any(|p| p["paused"] == false)
+    {
+        return Ok(());
     }
-    let state = json!({"phase":req["phase"],"text":text});
+    let mut state = json!({"phase":req["phase"],"text":text});
+    if contextual && questions.len() == 2 {
+        // Only the disclosed labels go to Decider. No memory, paths, raw
+        // transcripts, replies, file names or attachment bytes.
+        state["projects"] = candidates
+            .iter()
+            .map(|(id, name)| {
+                let project = rows(&view["projects"]).iter().find(|p| p["id"] == *id);
+                let titles: Vec<_> = project
+                    .into_iter()
+                    .flat_map(|p| rows(&p["sessionIds"]))
+                    .filter_map(|sid| rows(&view["sessions"]).iter().find(|s| s["id"] == *sid))
+                    .filter_map(|s| candidate(s, "title").map(|(_, label)| label))
+                    .take(4)
+                    .collect();
+                json!({"name":name,"titles":titles})
+            })
+            .collect::<Vec<_>>()
+            .into();
+    }
     let Ok(Ok(answer)) = tokio::time::timeout(
         std::time::Duration::from_secs(4),
         decider::ask(who, revision, state, &questions),
@@ -241,9 +281,13 @@ pub(super) async fn automatic(
         return Ok(());
     };
     if let Some(index) = answer.get(1).copied().flatten() {
-        suggestion["projectId"] = candidates[index].0.into();
-        suggestion["alternatives"] = json!([]);
-        suggestion["reason"] = "none".into();
+        if let Some((id, _)) = candidates.get(index) {
+            suggestion["projectId"] = (*id).into();
+            suggestion["alternatives"] = json!([]);
+            suggestion["reason"] = "none".into();
+        }
+    } else if contextual && questions.len() == 2 {
+        return Ok(());
     }
     suggestion["intent"] = (*intent).into();
     suggestion["decider"] = true.into();
