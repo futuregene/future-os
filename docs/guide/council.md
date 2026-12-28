@@ -7,7 +7,7 @@ Describe the outcome you want and what is off limits. Leave routine details to y
 ## Open Council
 
 1. Sign in and enable **Settings → Council** on each computer you want to use. You can also open each paired computer’s settings from your phone. Opening settings alone doesn’t scan history. The recommended first-use action, **Enable Council with automation**, enables Decider, model-assisted filing and automatic replies with execution (when a suitable Future reviewer is available). This shares cleaned excerpts with Future and uses account credits. Choose local filing instead to start without these platform services.
-2. Open **Council** in the phone’s conversation list or the desktop sidebar. When you first open one computer’s Council, let the computer group past conversations or skip to Today. If Decider is on, review the notice before a platform-assisted scan.
+2. Open **Council** in the phone’s conversation list or the desktop sidebar. When you first open one computer’s Council, let the computer group past conversations or skip to Chat. If Decider is on, review the notice before a platform-assisted scan.
 3. Open **Projects** to see all suggestions, one row per project. Expand a row to rename a new project, uncheck conversations or add it separately. Or select **Add all** and confirm the project and conversation totals. Initial suggestions require at least three distinct conversations per new project. Manual creation and additions to existing projects have no such minimum.
 4. Projects are ordered by latest activity by default; you can sort by name or conversation count. Sorting only changes the display.
 
@@ -19,9 +19,18 @@ Describe the outcome you want and what is off limits. Leave routine details to y
 
 The first tour is optional. Replay it with **⋯ → Council guide** in a single computer’s Council on mobile or **?** on desktop. Cards marked **Example** are for practice and send nothing.
 
+## Chat in one place or delegate directly
+
+**Chat** opens by default. Ask “What are the trade-offs?” and then start a different topic without waiting. Each reply links to the message it answers. Follow that link to the original and return to where you were.
+
+- **Quote:** Quote your own messages or Council replies. On desktop, select a passage before choosing Quote. On mobile, swipe or hold a message and tap its quote near the composer to select a passage. Quote up to eight messages from the same project scope and computer. Find older messages by text, date or project.
+- **Open a card:** Review a brief, inspect a specific result or open a project. Opening a card never submits an answer or accepts a delivery. If the record has changed, check the current brief or project instead.
+- **Start work:** Chat alone does not edit files. Delegate directly or review and confirm a proposed task. The worker gets your original request and chosen quotes, not the suggested title. When a reply excerpt or result is available, it links back to the work in Chat.
+- **Main model:** Choose **Settings → Council → Main model** on the current computer. It follows the computer default unless you choose another. It does not change the worker model. Chat uses recent relevant messages, explicit quotes and available card titles. Your provider may charge for calls. If the default cannot run without tools, select a supported model here.
+
 ## Review several computers on your phone
 
-In the conversation list, choose **All desktops → Council**. With multiple pairings, see briefs, projects and results together. Tap **All computers** to filter or check connections. Projects with the same name stay separate. Open a card for details on its own computer.
+In the conversation list, choose **All desktops → Council**. With multiple pairings, see chat, briefs, projects and results together. Tap **All computers** to filter or check connections. Projects with the same name stay separate. Open a card for details on its own computer.
 
 - **2+ waiting** means at least two questions. Not every computer has returned a count. Offline or inaccessible does not mean empty, and other computers remain usable. The briefing counts loaded records only.
 - Tap **Review →** to work through briefs from different computers. Check the question and computer before submitting, snoozing or skipping. Use **Open conversation → Back to brief** to keep your place and selection. If a question has changed, return to the overview and refresh. Unconfirmed replies are not resent automatically.
