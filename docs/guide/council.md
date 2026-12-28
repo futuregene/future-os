@@ -23,14 +23,16 @@ Describe the outcome you want and what is off limits. Leave routine details to y
 
 The first tour is optional. Replay it with **⋯ → Council guide** in a single computer’s Council on mobile or **?** on desktop. Cards marked **Example** are for practice and send nothing.
 
-## Chat in one place or delegate directly
+## One input for questions and tasks
 
 **Chat** opens by default. Ask “What are the trade-offs?” and then start a different topic without waiting. Each reply links to the message it answers. Follow that link to the original and return to where you were.
 
 - **Quote:** Quote your own messages or Council replies. On desktop, select a passage before choosing Quote. On mobile, swipe or hold a message and tap its quote near the composer to select a passage. Quote up to eight messages from the same project scope and computer. Find older messages by text, date or project.
 - **Open a card:** Review a brief, inspect a specific result or open a project. Opening a card never submits an answer or accepts a delivery. If the record has changed, check the current brief or project instead.
-- **Start work:** Chat alone does not edit files. Delegate directly or review and confirm a proposed task. The worker gets your original request and chosen quotes, not the suggested title. When a reply excerpt or result is available, it links back to the work in Chat.
-- **Main model:** Choose **Settings → Council → Main model** on the current computer. It follows the computer default unless you choose another. It does not change the worker model. Chat uses recent relevant messages, explicit quotes and available card titles. Your provider may charge for calls. If the default cannot run without tools, select a supported model here.
+- **Just send your message.** Ask “How is this report structured?” for an answer. A clear request like “Turn this report into a PDF” can start work immediately and may use credits. Say “Just discuss, don’t edit” for discussion only. If Council proposes a task, it waits for confirmation. Older work computers still require confirmation.
+- **Choosing a project is optional.** Use **+** to specify one, quote a message in it, or name it explicitly. Council can ask which project you mean. Independent tasks start in a fresh workspace. The worker receives your original request and chosen quotes, not the entire conversation. Quote a previous plan to carry it forward.
+- **After sending:** A work card links to a task, not proof of completion. Available reply excerpts and results link back to the original message. Messages with local attachments require confirmation; the main model does not receive the files.
+- **Main model:** Choose **Settings → Council → Main model** on the current computer. It follows the computer default unless you choose another. It answers questions and decides when to delegate without changing the worker model. Chat uses recent relevant messages, explicit quotes and available card titles. Your provider may charge for calls. If the default cannot run without tools, select a supported model here.
 
 ## Review several computers on your phone
 

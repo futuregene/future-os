@@ -12,6 +12,7 @@ import en from "../../i18n/locales/en/council.json";
 import { peerKey } from "./client";
 import { CouncilSettings } from "./CouncilSettings";
 import { CouncilView } from "./CouncilView";
+import { chatKey } from "./outbox";
 import { useCouncil } from "./useCouncil";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -5335,6 +5336,65 @@ describe("council chat", () => {
     remote.chat = { model: "studio/editor", revision: 8, more: false, messages: [{ ...user, text: "Remote question" }] };
   });
 
+  const enter = () => act(async () => {
+    find(text).dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  });
+
+  it("sends one automatic chat turn on either host, with optional project scope under +", async () => {
+    local.chat!.automatic = true;
+    remote.chat!.automatic = true;
+    remote.submitAttachments = true;
+    await render();
+    expect(find<HTMLTextAreaElement>(text).placeholder).toBe(chat.automatic);
+    expect(container.querySelector(projectPicker)).toBeNull();
+    expect(container.querySelector(".cc-chat-controls [aria-pressed]")).toBeNull();
+    expect(find(submit).textContent).toBe("");
+    await change(text, "Draft a note to the printer");
+    await enter();
+    expect(mutations()).toMatchObject([{ target: "local", input: { op: "chat", automatic: true, text: "Draft a note to the printer", revision: 3 } }]);
+    expect(find<HTMLTextAreaElement>(text).value).toBe("");
+    await change(host, peerKey(device));
+    await click(chat.chooseProject);
+    expect(find(".cc-chat-controls").textContent).not.toContain("Attach files");
+    await change(projectPicker, "issue");
+    expect(container.querySelector(projectPicker)).toBeNull();
+    expect(find(".cc-chat-project").textContent).toContain(remote.projects[0]!.name);
+    await click(chat.clearProject);
+    expect(container.querySelector(".cc-chat-project")).toBeNull();
+    await click(chat.chooseProject);
+    await change(projectPicker, "issue");
+    await change(text, "What changed?");
+    await tap(submit);
+    expect(mutations()[1]).toMatchObject({ target: "remote", input: { op: "chat", automatic: true, scopeId: remote.scopeId, text: "What changed?", projectId: "issue", revision: 8 } });
+    expect(container.querySelector(".cc-chat-project")).toBeNull();
+    expect(requests.some(r => r.input.op === "suggest")).toBe(false);
+  });
+
+  it("shows the quoted project while leaving automatic quote scope to the host", async () => {
+    local.chat!.automatic = true;
+    local.chat!.messages[1] = { ...reply, projectId: "issue" };
+    await render();
+    await tap(ai);
+    expect(find(".cc-chat-project").textContent).toContain(local.projects[0]!.name);
+    await change(text, "Please update the comparison");
+    await tap(submit);
+    expect(mutations()).toMatchObject([{ input: { op: "chat", automatic: true, projectId: undefined, quotes: [{ id: reply.id, revision: 1 }] } }]);
+  });
+
+  it("describes only the current host’s chat behavior in the tour", async () => {
+    local.chat!.automatic = true;
+    await render();
+    for (const [target, copy] of [["", chat.tourBody], [peerKey(device), chat.legacyTour]] as const) {
+      if (target)
+        await change(host, target);
+      await click("Council guide");
+      await click("Next");
+      expect(find(".cc-tour[data-step=compose]").textContent).toContain(copy);
+      await click("Skip");
+    }
+    expect(mutations()).toEqual([]);
+  });
+
   it("starts in one chronological thread, quotes selected AI text and a full user message, then admits an independent turn", async () => {
     send = async (snapshot, input) => {
       if (input.op === "chat")
@@ -5343,6 +5403,7 @@ describe("council chat", () => {
     };
     await render();
     expect(find("nav [aria-current]").textContent).toBe(chat.tab);
+    expect(find<HTMLTextAreaElement>(text).placeholder).toBe(chat.legacy);
     expect([...container.querySelectorAll(".cc-chat-message p")].map(e => e.textContent)).toEqual([user.text, reply.text]);
     await tap(me);
     const range = document.createRange();
@@ -5362,10 +5423,24 @@ describe("council chat", () => {
     await tap(submit);
     expect(mutations()[1]?.input).toMatchObject({ op: "chat", text: "Another request" });
     expect(mutations()[1]?.input).not.toHaveProperty("chatQuotes");
+    expect(mutations()[1]?.input).not.toHaveProperty("automatic");
     await click(en.briefs);
     expect(container.querySelector(".cc-chat-message")).toBeNull();
     await tap("nav [data-tip=chat]");
     expect(find(".cc-chat-thread").textContent).toContain("Another request");
+  });
+
+  it("restores a pre-upgrade draft without honoring the retired direct-work toggle", async () => {
+    await render();
+    latest.book!.drafts.set(chatKey, { text: user.text, projectId: "issue", quotes: [], work: true });
+    await change(host, peerKey(device));
+    await change(host, "");
+    expect(find<HTMLTextAreaElement>(text).value).toBe(user.text);
+    expect(find(".cc-chat-project").textContent).toContain(local.projects[0]!.name);
+    expect(mutations()).toEqual([]);
+    await tap(submit);
+    expect(mutations()).toMatchObject([{ input: { op: "chat", text: user.text, projectId: "issue" } }]);
+    expect(mutations()[0]?.input).not.toHaveProperty("automatic");
   });
 
   it("keeps uncertain drafts and reservations isolated across local and remote computers", async () => {
@@ -5416,6 +5491,7 @@ describe("council chat", () => {
     await change(text, "More detail");
     await tap(submit);
     expect(mutations()).toMatchObject([{ target: "remote", input: { op: "chat", revision: 8, quotes: [{ id: older.id, revision: 7 }] } }]);
+    expect(mutations()[0]?.input).not.toHaveProperty("automatic");
   });
 
   it("opens only the exact brief and artifact, and returns without approving or running a task", async () => {
@@ -5463,17 +5539,54 @@ describe("council chat", () => {
     expect(find<HTMLButtonElement>("[data-kind=delegate]").disabled).toBe(true);
   });
 
-  it("sends direct work with a quote and local attachments without calling the main model", async () => {
+  it.each([true, false])("requires explicit confirmation of the current attached task (automatic: %s)", async (automatic) => {
+    if (automatic)
+      local.chat!.automatic = true;
     local.submitAttachments = true;
     pickFiles.mockResolvedValue(["/sample/note.txt"]);
     await render();
     await tap(me);
-    await tap(".cc-chat-modes button:last-child");
-    await tap(".cc-chat-controls .cc-toggle");
+    await click(chat.options);
+    await click("Attach files");
+    expect(find(".cc-chat-controls").textContent).toContain(chat.files);
     await change(text, "Prepare a draft");
+    await enter();
+    await enter();
+    expect(find(".cc-chat-handoff").textContent).toContain(chat.reviewFiles);
+    await click(en.cancel);
+    expect(container.querySelector(".cc-chat-handoff")).toBeNull();
     await tap(submit);
-    expect(mutations()).toMatchObject([{ input: { op: "submit", text: "Prepare a draft", chatQuotes: [{ id: user.id, revision: 1 }], attachments: [{ name: "note.txt" }] } }]);
+    await tap(submit);
+    await change(text, "Prepare a revised draft");
+    expect(container.querySelector(".cc-chat-handoff")).toBeNull();
+    await tap(submit);
+    expect(mutations()).toEqual([]);
+    await click(chat.startTask);
+    expect(mutations()).toMatchObject([{ input: { op: "submit", text: "Prepare a revised draft", chatQuotes: [{ id: user.id, revision: 1 }], attachments: [{ name: "note.txt" }] } }]);
+    expect(mutations()[0]?.input).not.toHaveProperty("automatic");
+    expect(container.querySelector(".cc-file-chip")).toBeNull();
     expect(requests.some(r => r.input.op === "suggest")).toBe(false);
+  });
+
+  it.each([true, false])("can remove a restored file and return to chat (attachments still supported: %s)", async (supported) => {
+    local.chat!.automatic = true;
+    local.submitAttachments = true;
+    pickFiles.mockResolvedValue(["/sample/note.txt"]);
+    await render();
+    await click(chat.options);
+    await click("Attach files");
+    await change(text, "What is this?");
+    await tap(submit);
+    await change(host, peerKey(device));
+    if (!supported)
+      delete local.submitAttachments;
+    await change(host, "");
+    expect(find(submit).disabled).toBe(!supported);
+    expect(container.querySelector(".cc-chat-handoff")).toBeNull();
+    expect(find<HTMLTextAreaElement>(text).value).toBe("What is this?");
+    await click("Remove note.txt");
+    await tap(submit);
+    expect(mutations()).toMatchObject([{ input: { op: "chat", automatic: true, text: "What is this?" } }]);
   });
 
   it("blocks mixed-project quotes and never treats a proposal linked to another reply as authorization", async () => {

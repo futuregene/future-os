@@ -1,11 +1,14 @@
 //! One durable conversation per Council account. An accepted message is not
-//! an accepted job. Only a separate, explicit submit may reach the executor.
+//! an accepted job. A unified turn can own a separate, verified submit;
+//! legacy chat and proposal cards never opt in to automatic execution.
 use super::*;
 use rusqlite::{params, OptionalExtension};
 use uuid::Uuid;
 
 mod bot;
 mod context;
+mod handoff;
+pub(super) use handoff::Handoff;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -91,6 +94,7 @@ pub(super) struct Turn {
     project: Option<String>,
     scope: String,
     input: Value,
+    refs: Value,
 }
 
 fn bound(db: &Connection, scope: &str) -> Result<()> {
@@ -114,10 +118,20 @@ pub(super) async fn send(who: &Account, req: Value) -> Result<(Value, Option<Tur
         .filter(|s| !s.trim().is_empty() && s.len() <= 32768 && !s.contains('\0'))
         .ok_or(INVALID)?
         .to_owned();
+    if req.get("automatic").is_some_and(|v| v != true) {
+        return Err(INVALID.into());
+    }
     if req.as_object().ok_or(INVALID)?.keys().any(|k| {
         !matches!(
             k.as_str(),
-            "op" | "text" | "requestId" | "scopeId" | "nowMs" | "quotes" | "projectId" | "revision"
+            "op" | "text"
+                | "requestId"
+                | "scopeId"
+                | "nowMs"
+                | "quotes"
+                | "projectId"
+                | "revision"
+                | "automatic"
         )
     }) {
         return Err(INVALID.into());
@@ -155,8 +169,9 @@ pub(super) async fn send(who: &Account, req: Value) -> Result<(Value, Option<Tur
            VALUES(?1,'user',?2,?3,?4,1,?5,'[]','pending',?6)",params![id,text,at,project,refs.to_string(),request]).map_err(storage)?;
         let receipt=json!({"status":"saved","entryId":id,"requestId":request});
         ledger::settle(tx,&receipt)?;
-        let input=json!({"id":id,"text":text,"quotes":quotes,"recent":recent});
-        Ok((receipt,Some(Turn { id, model, revision, follow_default, epoch:page_epoch(tx)?, project, scope, input })))
+        let automatic = req["automatic"] == true && !handoff::discussion_only(&text);
+        let input=json!({"id":id,"text":text,"quotes":quotes,"recent":recent,"automatic":automatic,"fixedProject":project.is_some()});
+        Ok((receipt,Some(Turn { id, model, revision, follow_default, epoch:page_epoch(tx)?, project, scope, input, refs })))
     })).await
 }
 
@@ -169,9 +184,11 @@ impl Turn {
         if let Some(pid) = &self.project {
             active_project(&ledger::membership(db)?, pid)?;
         }
-        let refs:String=db.query_row("SELECT quotes FROM council_chat_messages WHERE id=? AND state='pending' AND role='user' AND project_id IS ?",params![self.id,self.project],|r|r.get(0)).optional().map_err(storage)?.ok_or(EXPIRED)?;
+        let refs:String=db.query_row("SELECT quotes FROM council_chat_messages WHERE id=? AND state='pending' AND role='user' AND project_id IS ? AND body=? AND revision=1",params![self.id,self.project,self.input["text"].as_str().ok_or(INVALID)?],|r|r.get(0)).optional().map_err(storage)?.ok_or(EXPIRED)?;
         let refs: Value = serde_json::from_str(&refs).map_err(|_| STORAGE)?;
-        if self.input["quotes"] != json!(store::quotes(db, &refs, self.project.as_deref())?) {
+        if refs != self.refs
+            || self.input["quotes"] != json!(store::quotes(db, &refs, self.project.as_deref())?)
+        {
             return Err(EXPIRED.into());
         }
         Ok(())
@@ -192,18 +209,46 @@ async fn guard(who: &Account, turn: std::sync::Arc<Turn>) -> Result<()> {
 
 pub(super) fn launch(who: Account, mut turn: Turn, view: Option<&Value>) {
     turn.input["cards"] = Value::Array(context::cards(view, turn.project.as_deref()));
+    if view.is_none_or(|v| v["agentAvailable"] != true) {
+        turn.input["automatic"] = false.into();
+    }
     let turn = std::sync::Arc::new(turn);
     crate::runtime::spawn(async move {
-        let result = tokio::time::timeout(
+        let mut result = tokio::time::timeout(
             Duration::from_secs(120),
             Box::pin(bot::reply(&who, &turn.model, turn.input.clone(), || {
                 guard(&who, turn.clone())
             })),
         )
         .await;
+        if let Ok(Ok(bot::Outcome::Start(index))) = &result {
+            // Admission links the worker atomically. Never retry an unknown
+            // dispatch or turn an admission failure into an ordinary reply.
+            if guard(&who, turn.clone()).await.is_ok() {
+                match Box::pin(dispatch::from_chat(
+                    &who,
+                    Handoff::new(turn.clone(), *index),
+                ))
+                .await
+                {
+                    Ok(_) => return,
+                    Err(reason) if reason == handoff::UNCLEAR => {
+                        let question = if turn.input["text"].as_str().is_some_and(|s| {
+                            s.contains(|c: char| ('\u{3400}'..='\u{9fff}').contains(&c))
+                        }) {
+                            "这件事属于哪个项目？请点「＋」指定项目，再发一次要求。我还没有开始。"
+                        } else {
+                            "Which project is this for? Choose it under + and send the request again. I haven’t started work."
+                        };
+                        result = Ok(Ok(bot::Outcome::Reply(question.into(), vec![])));
+                    }
+                    Err(_) => (),
+                }
+            }
+        }
         let _ = database(&who, move |db| mutate(db, |tx| {
             let state = match result {
-                Ok(Ok((body,cards))) if turn.check(tx).is_ok() && (!body.trim().is_empty() || !cards.is_empty()) && body.len() <= 65536 => {
+                Ok(Ok(bot::Outcome::Reply(body,cards))) if turn.check(tx).is_ok() && (!body.trim().is_empty() || !cards.is_empty()) && body.len() <= 65536 => {
                     let id = format!("chat:{}",Uuid::new_v4());
                     tx.execute("INSERT INTO council_chat_messages(id,role,body,created_ms,project_id,revision,reply_to,quotes,cards,state)
                     VALUES(?,'assistant',?,max(?,(SELECT created_ms FROM council_chat_messages WHERE id=?)),?,1,?,'[]',?,'sent')",
@@ -232,7 +277,9 @@ pub(super) fn quote_project(db: &Connection, req: &Value) -> Result<Option<Strin
 
 fn page(db: &Connection, req: &Value, view: &Value) -> Result<Value> {
     let mut page = store::page(db, req, view)?;
+    page["automatic"] = true.into();
     for message in page["messages"].as_array_mut().ok_or(STORAGE)? {
+        handoff::project(db, message)?;
         if let Some(cards) = message["cards"].as_array_mut() {
             for card in cards.iter_mut().filter(|card| card["kind"] == "delegate") {
                 let work = db.query_row("SELECT r.entry_id FROM council_chat_delegations d JOIN council_receipts r ON r.request_id=d.request WHERE d.message=? AND r.status<>'rejected'",[field(card,"id")?], |r|r.get::<_,String>(0)).optional().map_err(storage)?;

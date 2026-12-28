@@ -322,6 +322,7 @@ function chatExample(state: CouncilSnapshot, en: boolean) {
   const model = "future/gpt-6.3-astra";
   state.models = [...new Set([model, "future/gpt-6.3", ...state.models])];
   state.chat = {
+    automatic: true,
     model,
     revision: 1,
     more: false,

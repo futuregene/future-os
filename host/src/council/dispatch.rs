@@ -523,17 +523,21 @@ async fn send(
 }
 
 pub(super) async fn execute(who: &Account, req: Value) -> Result<Value> {
-    execute_inner(who, req, None, None).await
+    execute_inner(who, req, None, None, None).await
+}
+
+pub(super) async fn from_chat(who: &Account, handoff: chat::Handoff) -> Result<Value> {
+    execute_inner(who, handoff.request()?, None, None, Some(handoff)).await
 }
 
 // Only the monitor can request an automatic answer. A wire field,
 // even one carrying the same name, must never change the provenance.
 pub(super) async fn automatic(who: &Account, req: Value, reply: reviewer::Reply) -> Result<Value> {
-    execute_inner(who, req, Some(reply), None).await
+    execute_inner(who, req, Some(reply), None, None).await
 }
 
 pub(super) async fn forward(who: &Account, req: Value, work: String) -> Result<Value> {
-    execute_inner(who, req, None, Some(work)).await
+    execute_inner(who, req, None, Some(work), None).await
 }
 
 async fn execute_inner(
@@ -541,6 +545,7 @@ async fn execute_inner(
     req: Value,
     automatic: Option<reviewer::Reply>,
     forwarded_from: Option<String>,
+    handoff: Option<chat::Handoff>,
 ) -> Result<Value> {
     let id = field(&req, "requestId")?.to_owned();
     if req.get("attachments").is_some()
@@ -565,22 +570,31 @@ async fn execute_inner(
         } else {
             None
         };
-    let input = req.clone();
     let pool = models.clone();
-    let mut plan = match database(who, move |db| {
+    let (admission, mut req) = database(who, move |db| {
         mutate(db, |tx| {
+            let mut input = req;
+            if let Some(origin) = &handoff {
+                origin.resolve(tx, &mut input)?;
+            }
             binding::submit_stamp(tx, &input)?;
-            admit_request(tx, &input, &models, default.as_deref())
+            let admission = admit_request(tx, &input, &models, default.as_deref())?;
+            if let Some(origin) = handoff {
+                if !matches!(admission, Admission::New(_)) {
+                    return Err(CONFLICT.into());
+                }
+                origin.link(tx, field(&input, "requestId")?)?;
+            }
+            Ok((admission, input))
         })
     })
-    .await?
-    {
+    .await?;
+    let mut plan = match admission {
         Admission::Existing(receipt) => return Ok(receipt),
         Admission::New(plan) => plan,
     };
     // The ledger fingerprint includes the original selection, but the route
     // adviser and prompt text builder have no need for names or paths.
-    let mut req = req;
     req.as_object_mut().ok_or(INVALID)?.remove("attachments");
     plan.automatic = automatic;
     plan.forwarded_from = forwarded_from;

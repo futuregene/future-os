@@ -148,11 +148,27 @@ test("cards visit the actual pairing without automatic actions and return to the
   expect(writes()).toEqual([["B", expect.objectContaining({ op: "submit", text: "Question B" })]]);
 });
 
-test("direct handoff requires confirmation and reuses the original draft and exact references", async () => {
-  await enter(); await click("Quote · Answer B"); await input("Chat message", "Direct work");
-  await press("Chat options"); await pick("delegate"); expect(writes()).toEqual([]);
-  await click("Confirm and start work");
-  expect(writes()).toEqual([["B", expect.objectContaining({ op: "submit", text: "Direct work", chatQuotes: [{ id: "two", revision: 2 }] })]]);
+test("automatic chat follows the recipient, not the active computer, the previous writer or a stored draft", async () => {
+  host("B").data.chat!.automatic = true;
+  host("B").data.chat!.messages[1]!.projectId = "atlas";
+  await enter(); expect(button("New work")).toBeUndefined();
+  await recipient("B"); expect(field("Chat message").props.placeholder).toContain("start a task");
+  await press("Choose project");
+  expect(tree.root.findByType(SelectionSheet).props.options.map((o: { value: string }) => o.value)).toEqual(["", "atlas"]);
+  await pick("atlas"); expect(button("Change project").props.accessibilityValue.text).toBe("Garden B");
+  await click("Quote · Question B"); expect(messages()).toContain("Choose messages from one project");
+  await click("Quote · Answer B"); await input("Chat message", "Prepare an index");
+  const previous = button("Send to Desk B").props.onPress;
+  await recipient("A"); expect(field("Chat message").props.placeholder).toBe("Message Desk A");
+  expect(button("Change project")).toBeUndefined();
+  await act(async () => previous()); expect(writes()).toEqual([]);
+  await input("Chat message", "Is it ready?"); await click("Send to Desk A");
+  expect(writes()).toEqual([["A", expect.objectContaining({ op: "chat", scopeId: "account-A", text: "Is it ready?" })]]);
+  expect(writes()[0]![1]).not.toHaveProperty("automatic");
+  await recipient("B"); await click("Send to Desk B");
+  expect(writes()).toHaveLength(2);
+  expect(writes()[1]).toEqual(["B", expect.objectContaining({ op: "chat", automatic: true, scopeId: "account-B", revision: 3,
+    projectId: "atlas", text: "Prepare an index", quotes: [{ id: "two", revision: 2 }] })]);
 });
 
 test("a pending answer never blocks a separate turn; only its own computer polls for replies", async () => {

@@ -10,7 +10,6 @@ export type Target = { projectId?: string; sessionId?: string; cwd?: string; wor
 export type WorkView = "progress" | "source" | "supplement" | "redirect" | "manage";
 export type Route =
   | { page: "chatCard"; card: CouncilChatCard; message: CouncilChatMessage }
-  | { page: "chatDelegate"; draftKey: string }
   | { page: "work"; entry: CouncilEntry; view: WorkView }
   | { page: "replies"; reviewId?: string }
   | { page: "compose"; target: Target; onDelivered?(kind: "idea" | "work"): void }

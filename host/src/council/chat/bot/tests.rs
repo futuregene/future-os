@@ -70,6 +70,34 @@ fn only_supplied_card_ordinals_and_current_turn_can_be_returned() {
 }
 
 #[test]
+fn start_requires_an_explicit_capability_and_exact_current_instruction() {
+    let mut input = turn();
+    let start = json!({"start":{"instruction":"改成双栏","project":0}});
+    assert!(interpret(&start.to_string(), &input).is_err());
+    input["automatic"] = true.into();
+    assert!(matches!(
+        interpret(&start.to_string(), &input),
+        Ok(Outcome::Start(0))
+    ));
+    for invalid in [
+        json!({"start":{"instruction":"保留图例","project":0}}),
+        json!({"start":{"instruction":"改成双栏","project":2}}),
+        json!({"start":{"instruction":"改成双栏","project":0,"cwd":"/tmp"}}),
+        json!({"start":start["start"],"text":"also answer"}),
+        json!({"start":{"instruction":" ","project":0}}),
+    ] {
+        assert!(
+            interpret(&invalid.to_string(), &input).is_err(),
+            "{invalid}"
+        );
+    }
+    assert!(matches!(
+        interpret(r#"{"text":"Talk only"}"#, &input),
+        Ok(Outcome::Reply(_, _))
+    ));
+}
+
+#[test]
 fn project_relationships_use_only_the_current_cards_numbering() {
     let input = turn();
     let cards = [
@@ -208,9 +236,12 @@ async fn one_guarded_request_to_the_pinned_model_with_no_handles_or_tools() {
     assert!(calls().is_empty());
 
     mock.push(PATH, 200, completion());
-    let (text, cards) = reply(&who, model, turn(), || async { Ok(()) })
+    let Outcome::Reply(text, cards) = reply(&who, model, turn(), || async { Ok(()) })
         .await
-        .unwrap();
+        .unwrap()
+    else {
+        panic!("legacy chat must not start a job")
+    };
     assert_eq!(text, "确认后可交给助手处理。");
     assert_eq!(
         cards,

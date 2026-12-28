@@ -6,6 +6,7 @@ import { DesktopScope } from "../../remote/RemoteContext";
 import { useKeyboardHeight } from "../../lib/useKeyboardHeight";
 import { SelectionSheet } from "../../components/SelectionSheet";
 import { ChatRow } from "./ChatRow";
+import { ChatIntro } from "./ChatComposer";
 import { Action, Content, Disclosure, Pick, useInk, useStyles, useWords } from "./ui";
 import { combine, lineKey, useFleetHistory, useHostSearch, type ChatFeed, type Line } from "./FleetChatHistory";
 import { FleetChatComposer } from "./FleetChatComposer";
@@ -129,7 +130,7 @@ export function FleetChat({ feeds, single, covered, approvals, back, open, refre
             show(n => n + 40 * feeds.length);
           }} />}
           {!!failure && <Text style={s.warn}>{w(`未能载入历史：${failure}`, `History unavailable: ${failure}`)}</Text>}
-          {!lines.length && <Text style={s.hint}>{w("可以先聊聊想法，或直接交代工作。", "Talk through an idea, or delegate work directly.")}</Text>}
+          {!lines.length && target && <ChatIntro chat={target.data.chat} />}
           {lines.slice(-limit).map((line, i, visible) => {
             const date = new Date(line.message.atMs).toLocaleDateString();
             const previous = visible[i - 1];
@@ -156,7 +157,7 @@ export function FleetChat({ feeds, single, covered, approvals, back, open, refre
       {!covered && (target && index ? <DesktopScope key={target.reader} desktopId={target.desktopId}>
         <FleetChatComposer feed={target} dismissExcerpt={dismissExcerpt} messages={combine(search.visible?.page?.messages ?? [], source === index ? focus?.messages ?? [] : [], index.messages)}
           toggle={request?.feed.history === target.history ? request.message : undefined} consumed={consumed} selection={select}
-          jump={q => void jump(target, q.id, q.revision)} delegate={draftKey => open(target, { page: "chatDelegate", draftKey })}
+          jump={q => void jump(target, q.id, q.revision)}
           sent={() => { refresh(target); visit([]); search.close(); home(); }} />
       </DesktopScope> : <Pressable accessibilityRole="button" accessibilityLabel={w("选择电脑开始对话", "Choose where to chat")} onPress={() => pick("chat")}
         style={[s.inputBar, { marginHorizontal: 10, marginBottom: 6, paddingHorizontal: 14, minHeight: 50 }]}>

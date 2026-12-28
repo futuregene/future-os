@@ -6,7 +6,7 @@ import { ArrowDown, ArrowLeft, BookOpen, BriefcaseBusiness, ChevronRight, FileCh
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { formatDateTime, formatTime } from "../../lib/date";
-import { cardPage, chatMutation, emptyChat, originalRequest, unique, withQuote } from "./chat";
+import { cardPage, chatSubmission, emptyChat, originalRequest, unique, withQuote } from "./chat";
 import { ChatComposer } from "./ChatComposer";
 import { chatKey } from "./outbox";
 import { useChatHistory } from "./useChatHistory";
@@ -30,7 +30,7 @@ function LinkedCard({ desk, card, message, history }: { desk: Desk; card: Counci
   const unavailable = !delegate && !destination;
   const projectId = proposal?.projectId;
   const project = unique(board.snapshot.projects, projectId ?? "");
-  const change = proposal && chatMutation(board, { text: proposal.text, quotes: proposal.quotes ?? [], projectId: projectId ?? "", work: true });
+  const change = proposal && chatSubmission(board, { text: proposal.text, quotes: proposal.quotes ?? [], projectId: projectId ?? "" });
   const original = delegate && history.lookup(card.id);
   const changed = proposal && (!original || !originalRequest(card, message, [original]) || original.text !== proposal.text || original.revision !== proposal.revision || JSON.stringify(original.quotes) !== JSON.stringify(proposal.quotes));
   function review(messages: CouncilChatMessage[]) {
@@ -52,8 +52,6 @@ function LinkedCard({ desk, card, message, history }: { desk: Desk; card: Counci
   }
   async function confirm() {
     if (!change || !proposal || board.settings || board.problem || changed || accepted)
-      return;
-    if (change.op !== "submit")
       return;
     const receipt = await board.mutate({ ...change, chatSource: proposal.id });
     if (receipt?.status === "accepted")

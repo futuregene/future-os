@@ -47,7 +47,7 @@ test("historical search and around reads do not replace the live board; jump bac
   seed(reply); response.chat!.more = true; response.chat!.before = 101;
   await mount(screen()); await input(chat, "Check the index too"); await press("Search history");
   await input("Keywords", "missing"); await input("Date", "2026-12-25"); await pick("Project · All projects", "atlas");
-  const history = { ...response, projects: [], entries: [], chat: { ...response.chat!, revision: 1, messages: [user], more: false } };
+  const history = { ...response, projects: [], entries: [], chat: { ...response.chat!, automatic: true as const, revision: 1, messages: [user], more: false } };
   api.mockResolvedValueOnce(history); await press("Search");
   expect(api.mock.calls.at(-1)?.[1]).toMatchObject({ op: "chatHistory", day: "2026-12-25", query: "missing", projectId: "atlas", scopeId: "shot" });
   api.mockResolvedValueOnce(history); await press("View in chat");
@@ -59,7 +59,8 @@ test("historical search and around reads do not replace the live board; jump bac
   expect(rows()).toEqual(["u", "a"]);
   await tap("chat-jump-a-u"); expect(tree.root.findAllByType(ChatRow)[0]!.props.highlighted).toBe(true);
   await press("Back"); expect(props.onBack).not.toHaveBeenCalled(); await press(send);
-  expect(mutations()[0]).toMatchObject({ revision: 7, quotes: [{ id: "u", revision: 4 }], text: "Check the index too" });
+  expect(mutations()[0]).toMatchObject({ op: "chat", revision: 7, quotes: [{ id: "u", revision: 4 }], text: "Check the index too" });
+  expect(mutations()[0]).not.toHaveProperty("automatic");
 });
 
 test("an outstanding model turn does not block the next; refresh polls for independent replies without replay", async () => {
@@ -102,7 +103,8 @@ test("main model setting writes only the host chat revision and can revert to de
 test("delegate card uses the original request and its original quotes, never the AI text or the newer draft", async () => {
   const card: CouncilChatCard = { id: user.id, kind: "delegate", title: "Untrusted model text" };
   const original = { ...user, quotes: [{ id: "before", revision: 5, excerpt: "No print" }] };
-  seed(original, { ...reply, cards: [card] }); await mount(screen()); await input(chat, "Different task");
+  seed(original, { ...reply, cards: [card] }); response.chat!.automatic = true;
+  await mount(screen()); await input(chat, "Different task");
   await tap("chat-card-delegate-u"); expect(mutations()).toEqual([]); await press("Back");
   await tap("chat-card-delegate-u"); expect(mutations()).toEqual([]); await press(confirm);
   expect(mutations()).toEqual([expect.objectContaining({ op: "submit", chatSource: user.id, projectId: "atlas", text: user.text, chatQuotes: original.quotes, intent: "delegate" })]);
@@ -133,11 +135,30 @@ test("quotes may not cross a project boundary; a foreign history result cannot p
   await press("Search"); expect(messages()).not.toContain("Wrong computer"); expect(mutations()).toEqual([]);
 });
 
-test("manual delegation sends one worker request with user-selected references and no chat round", async () => {
-  seed(user, reply); await mount(screen()); await tap("chat-quote-a"); await input(chat, "Prepare an index");
-  await press("Delegate directly"); expect(mutations()).toEqual([]); await press(confirm);
-  expect(mutations()).toEqual([expect.objectContaining({ op: "submit", intent: "delegate", projectId: "atlas", text: "Prepare an index", chatQuotes: [{ id: "a", revision: 2 }] })]);
-  expect(mutations()[0]).not.toHaveProperty("chatSource"); expect(field(chat).props.value).toBe("");
+test("one arrow sends both questions and work through automatic chat, with an optional project and exact quotes", async () => {
+  seed(user, reply); response.chat!.automatic = true; await mount(screen());
+  expect(field(chat).props.placeholder).toContain("Get answers or start a task");
+  const controls = () => tree.root.findAll(n => typeof n.props.onPress === "function").map(n => n.props.accessibilityLabel);
+  expect(controls()).not.toContain("Change project");
+  await input(chat, "What is missing?"); await press(send);
+  expect(mutations()).toEqual([{ op: "chat", automatic: true, text: "What is missing?", revision: 7, scopeId: "shot", requestId: expect.any(String) }]);
+  await pick("Choose project", "atlas"); expect(controls()).toContain("Change project");
+  await tap("chat-quote-a"); await input(chat, "Prepare an index");
+  expect(controls()).not.toContain("Delegate directly"); expect(controls()).not.toContain("Choose intent");
+  await press(send);
+  expect(mutations()).toHaveLength(2);
+  expect(mutations()[1]).toMatchObject({ op: "chat", automatic: true, revision: 7, projectId: "atlas", text: "Prepare an index", quotes: [{ id: "a", revision: 2 }] });
+  expect(field(chat).props.value).toBe(""); expect(controls()).not.toContain("Change project");
+});
+
+test("the empty chat explains work only when this host advertises it, and a refresh can withdraw it", async () => {
+  setLanguage("zh"); seed(); response.chat!.automatic = true; await mount(screen());
+  expect(field("对话消息").props.placeholder).toContain("开工"); expect(messages()).toContain("帮我写周报");
+  await input("对话消息", "帮我写周报"); seed(); await pick("更多", "refresh");
+  expect(messages()).toContain("确认后才会开工"); expect(field("对话消息").props.placeholder).not.toContain("开工");
+  await press("发送消息");
+  expect(mutations()).toEqual([expect.objectContaining({ op: "chat", text: "帮我写周报" })]);
+  expect(mutations()[0]).not.toHaveProperty("automatic");
 });
 
 test("demo opens the exact brief and verified artifact, back preserves draft and scroll container without mutations", async () => {

@@ -147,11 +147,11 @@ export function Fleet({ onBack, settings, detail }: {
           </View>
           <ChevronDown size={15} color={ink.accent} />
         </Pressable>
-        <Pressable testID="fleet-new-work" accessibilityRole="button" accessibilityLabel={w("交代工作", "New work")} accessibilityState={{ disabled: !visible.length }}
+        {tab !== "chat" && <Pressable testID="fleet-new-work" accessibilityRole="button" accessibilityLabel={w("交代工作", "New work")} accessibilityState={{ disabled: !visible.length }}
           style={[s.touch, !visible.length && s.disabled]} disabled={!visible.length}
           onPress={() => { if (focused && visible[0]) open(visible[0], { page: "compose", target: {} }); else setMenu("work"); }}>
           <Plus size={21} color={ink.accent} />
-        </Pressable>
+        </Pressable>}
         <Pressable accessibilityLabel={titles.more} accessibilityRole="button" style={s.touch} onPress={() => setMenu("more")}><Ellipsis color={ink.ink} size={21} /></Pressable>
       </View>}
       {menu && <SelectionSheet key={menu} visible title={titles[menu]} options={options} selectedValue={menu === "filter" ? filter : null}

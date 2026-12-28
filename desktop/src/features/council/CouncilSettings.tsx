@@ -454,7 +454,7 @@ export function CouncilSettings({ council }: { council: Council }) {
         <label className="cc-coordinator">
           <span className="cc-grow">
             <strong>{t("chat.model")}</strong>
-            <small>{t("chat.modelHint", { host: council.host })}</small>
+            <small>{t(snapshot.chat.automatic === true ? "chat.automaticModelHint" : "chat.modelHint", { host: council.host })}</small>
           </span>
           <select
             aria-label={t("chat.model")}

@@ -316,6 +316,8 @@ export interface CouncilChatMessage {
   state?: 'pending' | 'failed' | 'unknown' | 'sent';
 }
 export interface CouncilChat {
+  /** This host can route clear work requests from a unified message. */
+  automatic?: true;
   /** Only models that can run without tools. Never changes the worker pool. */
   models?: string[];
   model: string;
@@ -390,7 +392,7 @@ export interface CouncilSnapshot {
 export type CouncilMutation =
   | { op: 'dismissSuggestion'; generation: string; name: string }
   | { op: 'removeFiledProject'; projectId: string; revision: number }
-  | { op: 'chat'; text: string; quotes?: CouncilChatQuote[]; projectId?: string; revision: number }
+  | { op: 'chat'; automatic?: true; text: string; quotes?: CouncilChatQuote[]; projectId?: string; revision: number }
   | { op: 'setChatModel'; model: string; revision: number }
   | ({ op: 'setReviewPolicy' } & Omit<CouncilReviewPolicy, 'today' | 'examples' | 'supportsGlobal' | 'shadow' | 'insights'>)
   | { op: 'reviewFeedback'; id: string; feedback: 'good' | 'bad' }
