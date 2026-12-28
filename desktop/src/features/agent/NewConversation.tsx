@@ -361,6 +361,7 @@ export function NewConversation({
             )}
           >
             <Composer
+              portalModelMenu
               className="w-full rounded-t-xl rounded-b-none border-0 bg-surface shadow-none"
               onDragStateChange={setDragState}
               modelId={modelId}

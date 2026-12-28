@@ -238,6 +238,18 @@ it("closes the other panels when one is opened", async () => {
   expect(openPanels().length).toBeLessThanOrEqual(1);
 });
 
+it("keeps thinking choices outside the new conversation's clipping scroll area", async () => {
+  const onThinkingLevelChange = vi.fn();
+  render({ portalModelMenu: true, onThinkingLevelChange, thinkingLevel: "high" });
+  await click(trigger("Model and thinking level"));
+  const toggle = document.querySelector<HTMLButtonElement>("[data-thinking-trigger]");
+  expect(container.contains(toggle)).toBe(false);
+  await click(toggle);
+  const options = document.querySelectorAll<HTMLButtonElement>("[data-thinking-options] button");
+  await click(options[1]);
+  expect(onThinkingLevelChange).toHaveBeenCalledWith("off");
+});
+
 it("picks a model and a thinking level from their menus", async () => {
   const onModelChange = vi.fn();
   const onThinkingLevelChange = vi.fn();
