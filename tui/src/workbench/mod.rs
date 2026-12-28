@@ -842,6 +842,9 @@ pub struct Workbench {
     /// Folds outlive the process (`foldedWorkspaces` in `settings.json`; a rail
     /// the reader has organised should come back organised).
     pub rail: panels::Folded,
+    /// Session ids, not row offsets: refreshes can move a family. Unlike
+    /// workspace folds these are opt-in for this terminal only.
+    expanded_sessions: std::collections::BTreeSet<String>,
     /// The pictures the last frame wanted on screen, in paint order.
     ///
     /// A terminal picture is not text: the frame is a list of rows, and a
@@ -949,6 +952,7 @@ impl Workbench {
             preview_return: None,
             preview_drag: None,
             rail: panels::Folded::default(),
+            expanded_sessions: Default::default(),
             image_requests: Vec::new(),
             painted_images: PaintedImages::default(),
         }
@@ -1103,6 +1107,11 @@ impl Workbench {
     pub fn render(&mut self, data: &WorkbenchData, w: u16, h: u16) -> Vec<String> {
         if self.session_key != data.session.id {
             self.session_key = data.session.id.clone();
+            if data.sessions.iter().any(|row| row.parent_id.is_some()) {
+                if let Some(row) = self.current_row(data) {
+                    self.sidebar_index = row;
+                }
+            }
             self.scroll.reset();
             // The cursor belonged to the conversation that just left the screen.
             self.chat_index = None;
@@ -1634,7 +1643,7 @@ impl Workbench {
             // `enter` is the draft's — it sends — and with nothing typed there is
             // nothing to send (`submit_draft` answers empty), so an empty draft
             // hands it to the rail's selected row instead: a workspace heading
-            // folds, a conversation opens. That is the one key the rail shares
+            // or parent folds, a leaf opens. That is the one key the rail shares
             // with the composer, and the empty draft is what tells the two
             // apart — the rail never *holds* the keys, so a key that cannot be
             // told apart from typing must not take precedence over typing.
@@ -1642,10 +1651,9 @@ impl Workbench {
                 if data.input.text.trim().is_empty()
                     && !data.on_launchpad()
                     && self.sidebar_visible
-                    && layout::sidebar_fits(self.last_frame.0)
-                    && self.rail_row_openable(data) =>
+                    && layout::sidebar_fits(self.last_frame.0) =>
             {
-                self.open_selected(data)
+                self.enter_rail(data)
             }
             "enter" => self.submit_draft(data),
             // `↑`/`↓` and the page keys belong to the transcript: a row at a
@@ -1793,7 +1801,38 @@ impl Workbench {
 
     /// The panel's rows, as the renderer paints them.
     fn panel_rows(&self, data: &WorkbenchData) -> Vec<panels::Row> {
-        panels::rows_with(self.panel, data, &self.rail)
+        self.panel_model(data).rows
+    }
+
+    fn panel_model(&self, data: &WorkbenchData) -> panels::Model {
+        panels::Model::new(self.panel, data, &self.rail, &self.expanded_sessions)
+    }
+
+    fn toggle_children(&mut self, index: usize, id: &str) -> Vec<WbAction> {
+        if !self.expanded_sessions.remove(id) {
+            self.expanded_sessions.insert(id.to_owned());
+        }
+        self.sidebar_index = index;
+        let scroll = &mut self.panel_scroll[self.panel.index()];
+        *scroll = (*scroll).min(index);
+        vec![WbAction::Redraw]
+    }
+
+    /// Only an explicit Enter toggles a branch. Walking onto the row or
+    /// clicking its title still opens the conversation.
+    fn enter_rail(&mut self, data: &WorkbenchData) -> Vec<WbAction> {
+        let model = self.panel_model(data);
+        let index = self.sidebar_index;
+        if let Some(at) = model.parent_at(index) {
+            return self.toggle_children(index, &data.sessions[at].id);
+        }
+        match model.rows.get(index) {
+            Some(panels::Row::Workspace(at)) => self.toggle_workspace(*at, data),
+            Some(panels::Row::Session(at)) => {
+                vec![WbAction::SwitchSession(data.sessions[*at].id.clone())]
+            }
+            _ => Vec::new(),
+        }
     }
 
     /// Fold a workspace's conversations away, or unfold them.
@@ -1831,9 +1870,7 @@ impl Workbench {
 
     /// The row the conversation on screen stands on, if the panel lists it.
     fn current_row(&self, data: &WorkbenchData) -> Option<usize> {
-        let rows = self.panel_rows(data);
-        let current = data.sessions.iter().position(|row| row.current)?;
-        rows.iter().position(|row| row.session() == Some(current))
+        self.panel_model(data).current_row(data)
     }
 
     /// Put the rail's cursor on `row`, if that row holds something the cursor
@@ -1876,22 +1913,6 @@ impl Workbench {
             .and_then(|row| row.session())
             .and_then(|index| data.sessions.get(index))
             .map(|session| session.id.clone())
-    }
-
-    /// Open what the cursor stands on: a conversation, or the workspace
-    /// heading that folds the conversations under it.
-    fn open_selected(&mut self, data: &WorkbenchData) -> Vec<WbAction> {
-        let rows = self.panel_rows(data);
-        let Some(row) = rows.get(self.sidebar_index) else {
-            return Vec::new();
-        };
-        if let panels::Row::Workspace(at) = row {
-            return self.toggle_workspace(*at, data);
-        }
-        row.session()
-            .and_then(|index| data.sessions.get(index))
-            .map(|session| vec![WbAction::SwitchSession(session.id.clone())])
-            .unwrap_or_default()
     }
 
     /// The conversation's openable spans, rescanned only when something they
@@ -2273,8 +2294,8 @@ impl Workbench {
         if self.sidebar_index < self.panel_scroll[index] {
             self.panel_scroll[index] = self.sidebar_index;
         }
-        if rows.get(from).is_some_and(|row| row.session().is_some()) {
-            self.open_selected(data)
+        if let Some(at) = rows[from].session() {
+            vec![WbAction::SwitchSession(data.sessions[at].id.clone())]
         } else {
             vec![WbAction::Redraw]
         }
@@ -2310,14 +2331,6 @@ impl Workbench {
         let next = (self.panel_scroll[index] as i32 + page).clamp(0, max as i32) as usize;
         self.panel_scroll[index] = next;
         vec![WbAction::Redraw]
-    }
-
-    /// Is the rail's cursor on a row `enter` can act on — a conversation, or a
-    /// workspace heading that folds?
-    fn rail_row_openable(&self, data: &WorkbenchData) -> bool {
-        self.panel_rows(data)
-            .get(self.sidebar_index)
-            .is_some_and(|row| row.session().is_some() || matches!(row, panels::Row::Workspace(_)))
     }
 
     /// The preview box's keys: zoom a picture, pan it, scroll a document.
@@ -2728,6 +2741,13 @@ impl Workbench {
                 _ => Vec::new(),
             },
             Overlay::PanelFull => match key {
+                "enter" => self.enter_rail(data),
+                _ if self.keys.action(key) == Some(preferences::Action::NextSession) => {
+                    vec![WbAction::SessionStep(1)]
+                }
+                _ if self.keys.action(key) == Some(preferences::Action::PrevSession) => {
+                    vec![WbAction::SessionStep(-1)]
+                }
                 "escape" | "q" => {
                     self.overlay = None;
                     vec![WbAction::Redraw]
@@ -3661,6 +3681,13 @@ impl Workbench {
             // The box's own padding, its title rule, its hints: part of the
             // overlay, so a click there is absorbed rather than dismissing it.
             "overlay.surface" => Vec::new(),
+            _ if overlay == Overlay::PanelFull && id.starts_with("sidebar.") => {
+                let actions = self.click(&id, event, data);
+                if matches!(actions.first(), Some(WbAction::SwitchSession(_))) {
+                    self.overlay = None;
+                }
+                actions
+            }
             "approval.y" => self.handle_overlay_key(overlay, "y", data),
             "approval.n" => self.handle_overlay_key(overlay, "n", data),
             "approval.a" => self.handle_overlay_key(overlay, "a", data),
@@ -4034,6 +4061,15 @@ impl Workbench {
             let row = self.current_row(data);
             self.select_row(row, data);
             return vec![WbAction::SwitchPanel(panel)];
+        }
+        if let Some(index) = id
+            .strip_prefix("sidebar.children.")
+            .and_then(|s| s.parse().ok())
+        {
+            let Some(at) = self.panel_model(data).parent_at(index) else {
+                return Vec::new();
+            };
+            return self.toggle_children(index, &data.sessions[at].id);
         }
         if let Some(index) = id
             .strip_prefix("sidebar.row.")
@@ -11235,6 +11271,73 @@ mod tests {
             "{activity}"
         );
         assert_eq!(data.activity.kind, ActivityKind::Thinking);
+    }
+
+    #[test]
+    fn sub_sessions_toggle_without_switching_and_only_visible_rows_are_targets() {
+        let mut data = demo::chat();
+        data.sessions[1].parent_id = Some("s1".into());
+        data.sessions[3].parent_id = Some("s1".into());
+        data.sessions[4].parent_id = Some("s2".into());
+        let (mut wb, rows) = frame(&data, 132, 32);
+        assert!(plain(&rows).contains("+2"));
+        assert_eq!(wb.session_beside(&data, 1).as_deref(), Some("s3"));
+        let enter = WbEvent::Key("enter".into());
+        assert_eq!(wb.handle(enter.clone(), &data), [WbAction::Redraw]);
+        let text = plain(&wb.render(&data, 132, 32));
+        assert!(
+            text.contains("−2") && text.contains("├─ +1") && text.contains("└─ "),
+            "{text}"
+        );
+        assert_eq!(wb.session_beside(&data, 1).as_deref(), Some("s2"));
+        assert_eq!(
+            wb.step_session(1, &data),
+            [WbAction::SwitchSession("s2".into())]
+        );
+        assert_eq!(wb.session_beside(&data, 1).as_deref(), Some("s4"));
+        assert_eq!(
+            click_region(&mut wb, &data, 132, 32, "sidebar.children.1"),
+            [WbAction::Redraw]
+        );
+        assert_eq!(
+            click_region(&mut wb, &data, 132, 32, "sidebar.row.2"),
+            [WbAction::SwitchSession("s5".into())]
+        );
+        assert_eq!(
+            click_region(&mut wb, &data, 132, 32, "sidebar.children.0"),
+            [WbAction::Redraw]
+        );
+        assert_eq!(wb.sidebar_index, 0);
+        assert_eq!(wb.session_beside(&data, 1).as_deref(), Some("s3"));
+        assert_eq!(
+            click_region(&mut wb, &data, 132, 32, "sidebar.row.0"),
+            [WbAction::SwitchSession("s1".into())]
+        );
+        data.input.text = "keep typing".into();
+        assert_eq!(
+            wb.handle(enter, &data),
+            [WbAction::Submit("keep typing".into())]
+        );
+        assert_eq!(wb.session_beside(&data, 1).as_deref(), Some("s3"));
+        assert!(wb.folded_workspaces().is_empty());
+    }
+
+    #[test]
+    fn sub_sessions_in_a_narrow_panel_use_the_painted_fold_control() {
+        let mut data = demo::chat();
+        data.sessions[1].parent_id = Some("s1".into());
+        let (mut wb, _) = frame(&data, 68, 24);
+        wb.overlay = Some(Overlay::PanelFull);
+        assert_eq!(
+            click_region(&mut wb, &data, 68, 24, "sidebar.children.0"),
+            [WbAction::Redraw]
+        );
+        assert_eq!(wb.overlay, Some(Overlay::PanelFull));
+        assert_eq!(
+            click_region(&mut wb, &data, 68, 24, "sidebar.row.1"),
+            [WbAction::SwitchSession("s2".into())]
+        );
+        assert_eq!(wb.overlay, None);
     }
 
     #[test]
