@@ -148,7 +148,7 @@ fn windows_capability_shape_secret_target_suppresses_suggestion() {
     let ws = temp_ws("windows-capability-secret");
     let sandbox = enabled(&ws);
     // A secret path (~/.ssh) must suppress the persistable-rule suggestion.
-    let secret = dirs::home_dir().unwrap().join(".ssh/id_rsa");
+    let secret = crate::utils::home_dir().join(".ssh/id_rsa");
     let prepared = PreparedWritePermissions {
         command_hash: "hash".to_string(),
         targets: vec![FrozenWriteTarget {
