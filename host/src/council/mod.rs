@@ -6,6 +6,7 @@ mod decider;
 mod decisions;
 use decisions::{consent, reserve_decision};
 mod artifacts;
+mod attachments;
 mod attention;
 mod binding;
 mod briefs;
@@ -279,6 +280,7 @@ fn history_view(
     view["discovery"] = discovery::summary(&tx)?;
     view["decider"] = decisions::snapshot(&tx)?;
     if local {
+        view["submitAttachments"] = true.into();
         if discovery::intake::available() {
             view["intake"] = "local".into();
         } else if view["decider"]["enabled"] == true {
@@ -696,6 +698,11 @@ async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
         return Err(INVALID.into());
     }
     let op = field(&req, "op")?.to_owned();
+    // A paired reader may never name files on the executing host. Reject
+    // even empty attachment fields on other operations, including suggestions.
+    if req.get("attachments").is_some() && (!local || op != "submit") {
+        return Err(INVALID.into());
+    }
     let Some(who) = account::verified().await? else {
         return if op == "status" {
             Ok(status("", false))
