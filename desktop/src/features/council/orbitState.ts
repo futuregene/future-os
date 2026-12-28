@@ -3,11 +3,12 @@ import type { Board } from "./useCouncil";
 
 /** A cached or project-scoped page isn't a live host-wide count. */
 export function runningSessions({ snapshot, problem, peer, memoryProject }: Board) {
-  if (problem || !snapshot.agentAvailable || peer?.agentAvailable === false || memoryProject || snapshot.historyPage || (snapshot.readIncomplete ?? snapshot.partial))
+  if (problem || !snapshot.agentAvailable || peer?.agentAvailable === false || memoryProject || snapshot.historyPage || snapshot.runningIncomplete || (snapshot.readIncomplete ?? snapshot.partial))
     return;
+  const verified = snapshot.runningSessionIds && new Set(snapshot.runningSessionIds);
   const live = new Map<string, CouncilSession>();
   for (const item of snapshot.sessions) {
-    if (item.status === "running" && item.id.trim())
+    if (item.id.trim() && (verified ? verified.has(item.id) : item.status === "running"))
       live.set(item.id, item);
   }
   return [...live.values()];

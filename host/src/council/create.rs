@@ -24,6 +24,30 @@ pub(super) fn selection(req: &Value) -> Result<Vec<(&str, &str)>> {
     Ok(selected)
 }
 
+// Only the explicit, generation-bound review path can use a file-only
+// version. Do not publish it in the live session list: that would make an
+// unrestricted conversation look resumable to older clients.
+pub(super) async fn probe(ids: &[String], req: &Value) -> Result<Vec<Value>> {
+    let mut rows = gateway::sessions_for(ids).await?;
+    if req["op"] == "createFromSessions" && req["generation"].is_string() {
+        for (id, expected) in selection(req)? {
+            if !expected.starts_with("file_") {
+                continue;
+            }
+            let Some(row) = rows
+                .iter_mut()
+                .find(|s| s["id"] == id && s["submitStamp"].is_null())
+            else {
+                continue;
+            };
+            if let Some((_, Some(stamp), _)) = gateway::history::verify(id).await? {
+                row["submitStamp"] = stamp.into();
+            }
+        }
+    }
+    Ok(rows)
+}
+
 pub(super) fn apply(tx: &Transaction<'_>, req: &Value, probed: &[Value]) -> Result<Value> {
     let selected = selection(req)?;
     let name = field(req, "name")?.trim();

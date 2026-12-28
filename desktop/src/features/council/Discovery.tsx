@@ -63,6 +63,28 @@ export function Generating({ discovery, host }: { discovery: Discovery; host: st
   );
 }
 
+function ScanResult({ data }: { data: CouncilDiscovery }) {
+  const { t } = useTranslation("council");
+  const { groups, targetId, stale, count, minNewSessions, eligible, processed, total, excluded, partial, failed } = data;
+  const empty = !groups.length && !stale;
+  const counts = [
+    empty && t("scan.sessions", { processed, total }),
+    empty && eligible !== undefined && t("scan.usable", { n: eligible }),
+    empty && excluded > 0 && t("scan.excluded", { n: excluded }),
+    partial > 0 && t("scan.sampled", { n: partial }),
+  ].filter(Boolean).join(" · ");
+  return (
+    <>
+      {!!groups.length && <small>{t(targetId ? "scan.review" : "scan.explain")}</small>}
+      {empty && <small>{t(targetId ? "scan.none" : count ? "scan.noPage" : "scan.empty")}</small>}
+      {empty && !targetId && !count && minNewSessions !== undefined && minNewSessions > 1 && <small>{t("scan.threshold", { n: minNewSessions })}</small>}
+      {counts && <small>{counts}</small>}
+      {!!failed && <small className="cc-warn">{[t("scan.failed", { n: failed }), t(targetId ? "scan.retryProject" : "scan.incomplete")].join(" ")}</small>}
+      {!!stale && <p className="cc-warn" role="status">{t("scan.stale", { n: stale })}</p>}
+    </>
+  );
+}
+
 export function DiscoverySummary({ discovery }: { discovery: Discovery }) {
   const { t } = useTranslation("council");
   const { data, run, disabled, failed, loading } = discovery;
@@ -72,7 +94,7 @@ export function DiscoverySummary({ discovery }: { discovery: Discovery }) {
       <div className="cc-row">
         <h2>
           <FolderPlus size={18} />
-          {targetId ? t("scan.related", { name: discovery.target?.name ?? t("project") }) : t("scan.suggestions", { n: count })}
+          {targetId ? t("scan.related", { name: discovery.target?.name ?? t("project") }) : stale ? t("start.ideas") : t("scan.suggestions", { n: count })}
         </h2>
         {discovery.decider || targetId
           ? (
@@ -105,9 +127,7 @@ export function DiscoverySummary({ discovery }: { discovery: Discovery }) {
             ? <p role="status">{t("checking")}</p>
             : (
                 <>
-                  <small>{targetId ? t(data.groups.length ? "scan.review" : "scan.none") : t(count ? "scan.explain" : "scan.empty")}</small>
-                  {!!(data.failed || data.partial) && <small className="cc-warn">{t("scan.incomplete")}</small>}
-                  {!!stale && <p className="cc-warn" role="status">{t("scan.stale", { n: stale })}</p>}
+                  <ScanResult data={data} />
                   {pages > 1 && (
                     <div className="cc-row cc-pagination">
                       <button type="button" disabled={disabled || page === 0} onClick={() => run({ action: "poll", page: page - 1 })}>

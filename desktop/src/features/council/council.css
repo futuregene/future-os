@@ -62,8 +62,10 @@
 .cc nav [aria-current] { color: var(--cc-jade); }
 .cc nav [aria-current]::after { content: ""; position: absolute; inset: auto 0 -1px; height: 3px; border-radius: 3px; background: currentColor; }
 .cc-tools > button { width: 2rem; }
-.cc-host { border: 1px solid var(--cc-line); border-radius: 3rem; gap: .15rem; font-size: .81rem; padding-left: .65rem; max-width: 20vw; }
-.cc-host select { border: none; background: transparent; padding-block: .35rem; cursor: pointer; }
+.cc label.cc-host { position: relative; min-width: min(100%, 11rem); max-width: clamp(11rem, 20vw, 19rem); }
+.cc-host svg { position: absolute; pointer-events: none; color: var(--cc-mid); }
+.cc-host svg:first-child { left: .875rem; }
+.cc-host svg:last-child { right: .75rem; }
 .cc select option { color: var(--cc-ink); background: var(--cc-paper); }
 .cc-status:not(:empty) { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: .25rem 1rem; background: var(--color-surface-subtle); color: var(--cc-mid); padding: .45rem 1rem; font-size: .8125rem; }
 .cc-today { gap: .25rem 1.1rem; padding-block: .8rem; }
@@ -147,6 +149,8 @@
 .cc-previews pre, .cc-digest { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .cc-previews pre { line-height: 1.65; max-height: 38vh; overflow: auto; }
 .cc-previews img { object-fit: contain; width: 100%; max-height: 38vh; }
+.cc-report { display: block; width: 100%; height: 72vh; min-height: 20rem; border: 0; border-radius: 1rem; background: #fff; }
+.cc-previews .cc-report { height: 38vh; min-height: 16rem; border-radius: .75rem; }
 .cc-digest { font-family: monospace; }
 .cc-answer { border-top: 1px solid var(--cc-line); padding-block: 1rem; }
 .cc-answer b { display: block; max-height: 4.5rem; overflow: auto; }
@@ -192,7 +196,7 @@
   .cc-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .cc-detail { padding: 1.1rem; }
   .cc-tools { gap: .18rem; }
-  .cc-host { max-width: 32vw; }
+  .cc label.cc-host { max-width: max(11rem, 32vw); }
 }
 @media (max-width: 600px) {
   .cc-options, .cc-grid { grid-template-columns: minmax(0, 1fr); }
@@ -245,9 +249,13 @@
 .cc-advanced[open] { padding-bottom: 1rem; }
 .cc-advanced summary { color: var(--cc-ink); font-weight: 600; }
 .cc .cc-settings, .cc .cc-stack > *, .cc .cc-row > * { min-width: 0; max-width: 100%; }
-.cc-settings .cc-host { max-width: min(100%, 24rem); }
+.cc-settings .cc-row > .cc-host { max-width: min(100%, 24rem); }
 .cc .cc-row > label:has(input:not([type=checkbox])) { flex: 1 1 13rem; }
 .cc-stack input:not([type=checkbox]), .cc-stack select { min-width: min(100%, 8rem); }
+/* Keep the entire pill clickable, including the icons. Override the form
+   fields’ flex: 1 and .cc-stack minimum width in both host pickers. */
+.cc label.cc-host > select { appearance: none; flex: 1 1 auto; min-width: 0; min-height: 2.5rem; padding: .5rem 2.25rem .5rem 2.5rem; border-radius: 3rem; font-size: .875rem; text-overflow: ellipsis; cursor: pointer; }
+.cc label.cc-host > select:hover { border-color: var(--cc-jade); }
 .cc .cc-status { max-height: 22vh; overflow: auto; }
 .cc .cc-answer { max-height: 32vh; overflow: auto; }
 .cc .cc-top { flex-wrap: wrap; }
@@ -255,7 +263,7 @@
 .cc .cc-panel > details:not(.cc-context details) > summary { font-weight: 550; color: var(--cc-action); }
 .cc button.cc-option:only-child { grid-column: 1 / -1; }
 .cc .cc-option small { line-height: 1.65; }
-.cc .cc-tools { min-width: 0; }
+.cc .cc-tools { min-width: 0; max-width: 100%; }
 
 /* Guide tips live above the working pane. The cutout shows the actual control. */
 .cc-tour { position: absolute; inset: 0; z-index: 20; overflow: hidden; isolation: isolate; overscroll-behavior: contain; }

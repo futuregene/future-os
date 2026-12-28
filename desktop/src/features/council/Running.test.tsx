@@ -134,6 +134,27 @@ it("never claims zero on an unavailable feed and distinguishes normal paginated 
   expect(find(".cc-orbit").textContent).toContain(zh.orbit.empty);
 });
 
+it("counts only verified parent conversations and never falls back to stale child flags", async () => {
+  snapshot.sessions = [{ ...running, status: "completed" }, ...Array.from({ length: 9 }, (_, i) => ({ ...running, id: `part-${i}`, title: `Child ${i}` }))];
+  snapshot.runningSessionIds = [running.id];
+  await render();
+  await click(tab);
+  expect(find(".cc-orbit-core b").textContent).toBe("1");
+  expect(find(".cc-planet").textContent).toBe(running.title);
+  expect(find(".cc-orbit-more")).toBeNull();
+  await click(".cc-planet");
+  expect(find(".cc-detail h1").textContent).toBe(running.title);
+  await click(".cc-back-button");
+  snapshot.runningSessionIds = [];
+  await click(refresh);
+  expect(find(".cc-orbit-core b").textContent).toBe("0");
+  expect(find(".cc-planet")).toBeNull();
+  snapshot.runningIncomplete = true;
+  await click(refresh);
+  expect(find(".cc-orbit-core b")).toBeNull();
+  expect(find(".cc-orbit").textContent).toContain(en.activityUnknown);
+});
+
 it("bounds motion, retains every session, and pauses while covered, hidden, blurred or explicitly paused", async () => {
   const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
   snapshot.sessions.push(...Array.from({ length: 8 }, (_, index) => ({ ...running, id: String(index), title: index ? `Task ${index}` : "" })));

@@ -238,24 +238,26 @@ pub(super) fn read_display_page(
         // what stops an already-recorded withdrawal from drawing a "you stopped
         // this response" divider with a 0s footer, so the fix reaches the
         // conversations that already hold one and not only new messages.
-        let outcome = "json_patch(json_patch(json_object('status',CASE \
-          WHEN r.status='cancelled_before_start' THEN 'withdrawn' \
-          WHEN r.status='cancelled' AND COALESCE(r.duration_ms,0)=0 AND COALESCE(r.output_tokens,0)=0 \
-            AND r.error='Queued run cancelled before execution.' THEN 'withdrawn' \
-          WHEN r.status='error' THEN 'failed' \
-          WHEN r.status='incomplete' THEN 'interrupted' \
-          WHEN r.status='interrupted_by_restart' THEN 'interrupted' \
-          ELSE r.status END,'error',r.error,'durationMs',r.duration_ms),CASE WHEN r.error IS NULL OR r.error='' THEN '{\"error\":null}' ELSE '{}' END),CASE WHEN r.duration_ms IS NULL THEN '{\"durationMs\":null}' ELSE '{}' END)";
+        let outcome = display_run_overlay_sql("r");
+        let boundary_outcome = display_run_overlay_sql("br");
+        let boundary_key = display_boundary_key_sql();
+        let boundary_identity =
+            crate::session::identity::inspection_expression("boundary.entry_id");
         format!("SELECT d.ordinal,
         CASE WHEN r.run_id IS NOT NULL THEN
           CASE WHEN header.entry_type='assistant' AND header.position=(SELECT max(a.position) FROM entries a WHERE a.session_id=header.session_id AND a.run_id=header.run_id AND a.entry_type='assistant')
           THEN json_set(d.payload,'$.run',{outcome},'$.usage',json((SELECT json_group_object(key,value) FROM json_each(json_object('inputTokens',r.input_tokens,'outputTokens',r.output_tokens,'reasoningTokens',r.reasoning_tokens,'cacheReadTokens',r.cache_read_tokens,'cacheWriteTokens',r.cache_write_tokens)) WHERE type<>'null')))
           ELSE json_set(d.payload,'$.run',{outcome}) END
+        WHEN br.run_id IS NOT NULL THEN json_set(d.payload,'$.run',{boundary_outcome})
         ELSE d.payload END,NULL,header.position,header.entry_id
         FROM history_display d
         LEFT JOIN entries header ON header.session_id=d.session_id AND header.position=d.source_position
+        LEFT JOIN entries boundary ON d.source_position IS NULL AND header.position IS NULL
+          AND boundary.session_id=d.session_id AND {boundary_identity}={boundary_key}
         LEFT JOIN runs r ON r.session_id=header.session_id AND r.run_id=header.run_id
           AND EXISTS(SELECT 1 FROM entries terminal WHERE terminal.session_id=header.session_id AND terminal.run_id=header.run_id AND terminal.entry_type='run_terminal')
+        LEFT JOIN runs br ON br.session_id=d.session_id AND br.run_id=boundary.run_id
+          AND EXISTS(SELECT 1 FROM entries terminal WHERE terminal.session_id=d.session_id AND terminal.run_id=boundary.run_id AND terminal.entry_type='run_terminal')
         WHERE d.session_id=?1 AND d.ordinal>=?2 AND d.ordinal<?3 ORDER BY d.ordinal {direction}")
     } else {
         format!("SELECT d.ordinal,d.payload,e.payload,NULL,NULL
@@ -531,15 +533,27 @@ struct FoldedHistorySelection {
     snapshot: Option<reader::Snapshot>,
 }
 
-fn display_run_overlay_sql() -> &'static str {
-    "json_patch(json_patch(json_object('status',CASE \
-      WHEN r.status='cancelled_before_start' THEN 'withdrawn' \
-      WHEN r.status='cancelled' AND COALESCE(r.duration_ms,0)=0 AND COALESCE(r.output_tokens,0)=0 \
-        AND r.error='Queued run cancelled before execution.' THEN 'withdrawn' \
-      WHEN r.status='error' THEN 'failed' \
-      WHEN r.status='incomplete' THEN 'interrupted' \
-      WHEN r.status='interrupted_by_restart' THEN 'interrupted' \
-      ELSE r.status END,'error',r.error,'durationMs',r.duration_ms),CASE WHEN r.error IS NULL OR r.error='' THEN '{\"error\":null}' ELSE '{}' END),CASE WHEN r.duration_ms IS NULL THEN '{\"durationMs\":null}' ELSE '{}' END)"
+fn display_run_overlay_sql(runs: &str) -> String {
+    format!(
+        "json_patch(json_patch(json_object('status',CASE \
+      WHEN {runs}.status='cancelled_before_start' THEN 'withdrawn' \
+      WHEN {runs}.status='cancelled' AND COALESCE({runs}.duration_ms,0)=0 AND COALESCE({runs}.output_tokens,0)=0 \
+        AND {runs}.error='Queued run cancelled before execution.' THEN 'withdrawn' \
+      WHEN {runs}.status='error' THEN 'failed' \
+      WHEN {runs}.status='incomplete' THEN 'interrupted' \
+      WHEN {runs}.status='interrupted_by_restart' THEN 'interrupted' \
+      ELSE {runs}.status END,'error',{runs}.error,'durationMs',{runs}.duration_ms),CASE WHEN {runs}.error IS NULL OR {runs}.error='' THEN '{{\"error\":null}}' ELSE '{{}}' END),CASE WHEN {runs}.duration_ms IS NULL THEN '{{\"durationMs\":null}}' ELSE '{{}}' END)"
+    )
+}
+
+/// Synthetic display rows have no journal entry of their own. Their run is the
+/// run of the assistant entry that issued the unfinished tool call: the
+/// boundary id is recorded in metadata, and older placeholders only carry it
+/// inside their id (`missing-tool:{owner_entry_id}:{tool_call_id}`).
+fn display_boundary_key_sql() -> &'static str {
+    "COALESCE(json_extract(d.payload,'$.metadata._future_journal_boundary_entry_id'), \
+     CASE WHEN json_extract(d.payload,'$.id') LIKE 'missing-tool:%' \
+       THEN substr(json_extract(d.payload,'$.id'),14,instr(substr(json_extract(d.payload,'$.id'),14),':')-1) END)"
 }
 
 fn load_display_entry_row(
@@ -547,7 +561,7 @@ fn load_display_entry_row(
     stored_session: &crate::session::identity::StoredIdentity,
     ordinal: i64,
 ) -> Result<Option<DisplayPageRow>> {
-    let outcome = display_run_overlay_sql();
+    let outcome = display_run_overlay_sql("r");
     let sql = format!(
         "SELECT CASE WHEN r.run_id IS NOT NULL THEN \
          CASE WHEN e.entry_type='assistant' AND e.position=(SELECT max(a.position) FROM entries a WHERE a.session_id=e.session_id AND a.run_id=e.run_id AND a.entry_type='assistant') \
@@ -839,7 +853,7 @@ fn read_display_range_page(
     let start = start.clamp(0, total);
     let end = end.clamp(start, total);
     let limit = limit.clamp(1, 300);
-    let outcome = display_run_overlay_sql();
+    let outcome = display_run_overlay_sql("r");
     let sql = format!(
         "SELECT d.ordinal,
         CASE WHEN r.run_id IS NOT NULL THEN

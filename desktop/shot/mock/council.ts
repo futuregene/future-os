@@ -299,11 +299,26 @@ function controlExample(state: CouncilSnapshot, en: boolean) {
   ];
 }
 
+function automationExample(state: CouncilSnapshot, automate: boolean) {
+  const model = "future/gpt-6.3-astra";
+  state.autoIntent = true;
+  state.policy.learning = "observe";
+  state.autoOrganize = true;
+  state.organizeLocalOnly = !automate;
+  state.decider = { enabled: automate, revision: Number(automate) };
+  if (!state.models.includes(model))
+    state.models.push(model);
+  state.reviewPolicy = { revision: 1, mode: automate ? "execute" : "off", supportsGlobal: true, global: automate, model: automate ? model : "", projectId: "", dailyLimit: 5, today: 0, examples: 0, learn: false, semantic: false };
+  state.briefReviews = [];
+}
+
 export function councilShot(input: CouncilRequest, host = "local"): CouncilSnapshot {
   const params = new URLSearchParams(window.location.search);
   const controls = params.get("controls") === "1";
   const next = controls || params.get("next") === "1";
-  const key = JSON.stringify([host, next, controls]);
+  const automation = params.has("automation");
+  const empty = params.has("empty");
+  const key = JSON.stringify([host, next, controls, automation, empty]);
   const state = hosts.get(key) ?? exampleCouncil(host, params.get("lang") === "en");
   if (!hosts.has(key)) {
     state.enabled = params.has("council");
@@ -338,10 +353,28 @@ export function councilShot(input: CouncilRequest, host = "local"): CouncilSnaps
       controlExample(state, params.get("lang") === "en");
     if (next)
       nextExample(state, params.get("lang") === "en");
+    if (automation) {
+      if (state.enabled)
+        automationExample(state, true);
+      else
+        state.automationDefaults = true;
+    }
+    if (empty) {
+      state.discovery = { state: "ready", generation: "empty", total: 14, processed: 14, messages: 32, partial: 4, failed: 0, excluded: 3, eligible: 2, minNewSessions: 3, count: 0, stale: 0, page: 0, pages: 0, groups: [] };
+    }
   }
   hosts.set(key, state);
-  if (input.op === "enable")
+  if (input.op === "enable") {
     state.enabled = input.enabled;
+    if (state.automationDefaults && input.enabled) {
+      delete state.automationDefaults;
+      automationExample(state, input.automationDefaults === true);
+    }
+    if (automation && !input.enabled) {
+      automationExample(state, false);
+      state.autoOrganize = state.organizeLocalOnly = false;
+    }
+  }
   if (input.op === "controlWork") {
     const item = state.entries.find(e => e.id === input.id)!;
     const control = item.control!;
@@ -402,8 +435,13 @@ export function councilShot(input: CouncilRequest, host = "local"): CouncilSnaps
   }
   if (input.op === "setDecider")
     state.decider = { enabled: input.enabled, revision: input.revision + 1 };
-  if (input.op === "setAutoOrganize")
+  if (input.op === "setAutoOrganize") {
     state.autoOrganize = input.enabled;
+    if (state.organizeLocalOnly !== undefined)
+      state.organizeLocalOnly = false;
+  }
+  if (input.op === "resumeLocalFiling")
+    state.autoOrganize = state.organizeLocalOnly = true;
   if (input.op === "saveProject" && !input.id) {
     const { name, description, goal, brief, paused } = input;
     state.projects.unshift({ id: `project-${state.projects.length}`, name, goal, description, brief, paused, sessionIds: [], revision: 1, participation: "decisions", workstreamRevision: 0 });

@@ -6,6 +6,7 @@ mod catalog;
 mod choice;
 mod control;
 pub(super) mod history;
+pub(super) mod orbit;
 #[cfg(test)]
 use catalog::discover;
 pub(crate) use catalog::sessions_page;
@@ -184,18 +185,34 @@ async fn last_entry(agent: &mut AgentClient, id: &str) -> Result<Option<Entry>> 
     if total <= 0 {
         return Ok(None);
     }
-    let reply = execute(agent, command(total - 1)).await?;
-    let mut page = decode::decode_session_entries_page(&reply).ok_or(UNAVAILABLE)?;
-    if page.total != Some(total)
-        || page.next_offset != total
-        || page.has_more
-        || page.fragment.is_some()
-        || page.truncated
-        || page.entries.len() != 1
-    {
-        return Err(STALE.into());
+    let mut end = total;
+    let mut last = None;
+    for _ in 0..16 {
+        let offset = end - 1;
+        let reply = execute(agent, command(offset)).await?;
+        let mut page = decode::decode_session_entries_page(&reply).ok_or(UNAVAILABLE)?;
+        if page.total != Some(total)
+            || page.next_offset != end
+            || page.has_more != (end < total)
+            || page.fragment.is_some()
+            || page.truncated
+            || page.entries.len() != 1
+        {
+            return Err(STALE.into());
+        }
+        let entry = page.entries.pop().expect("one entry checked");
+        // A compaction bookmark (or a synthetic tool placeholder) carries no
+        // run of its own: the conversational row above it settles the state.
+        let settled = offset == 0
+            || entry.run.is_some()
+            || !matches!(entry.kind.as_str(), "compaction" | "tool");
+        last = Some(entry);
+        if settled {
+            break;
+        }
+        end = offset;
     }
-    Ok(page.entries.pop())
+    Ok(last)
 }
 
 fn question(source: &Source, state: &State, entry: &Entry, text: &str) -> Option<choice::Question> {
@@ -239,6 +256,15 @@ async fn project_with_template(
         .unwrap_or(&row.id);
     let mut value = json!({"id":row.id,"title":title.chars().take(120).collect::<String>(),"cwd":current.cwd,
         "updatedAtMs":row.updated_at_ms,"model":current.model,"status":"unknown"});
+    // Internal to this catalogue pass. The parent can be outside the visible
+    // scope; orbit::collect removes this field before building a client view.
+    if let Some(parent) = current
+        .parent_session_id
+        .as_ref()
+        .or(row.parent_session_id.as_ref())
+    {
+        value["_orbitParent"] = json!(parent);
+    }
     if let Some(stamp) = source
         .revision
         .and_then(|rev| revision(&source.database, &source.generation, rev, &current, None))
@@ -272,7 +298,10 @@ async fn project_with_template(
         value["status"] = json!(match entry.run.as_ref().and_then(|r| r.status.as_deref()) {
             Some("completed") => "completed",
             Some("failed" | "interrupted" | "cancelled") => "failed",
-            _ if entry.kind == "session_info" => "idle",
+            // A queued prompt withdrawn before it ran leaves nothing in flight:
+            // the session is idle, not in an unknown state.
+            Some("withdrawn") => "idle",
+            _ if matches!(entry.kind.as_str(), "session_info" | "compaction") => "idle",
             _ => "unknown",
         });
         if let Some(text) = reply_text(&entry) {

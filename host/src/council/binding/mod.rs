@@ -207,7 +207,8 @@ pub(super) fn submit_stamp(db: &Connection, req: &Value) -> Result<Option<String
     let stamp = req["sessionStamp"].as_str().ok_or(STALE)?;
     let (raw, _) = stamp.rsplit_once('.').ok_or(STALE)?;
     let scope = current(db, session)?;
-    if scope.project.as_deref() != req["projectId"].as_str()
+    if raw.starts_with("file_")
+        || scope.project.as_deref() != req["projectId"].as_str()
         || scope.encode(session, raw, &Memory::default()) != stamp
     {
         return Err(STALE.into());

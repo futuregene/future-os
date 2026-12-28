@@ -2,6 +2,7 @@ import type { CouncilArtifact, CouncilEntry, CouncilPreview, CouncilSnapshot } f
 
 const token = /^[a-f0-9]{64}$/;
 const maxText = 64 * 1024;
+const maxReport = 256 * 1024;
 const maxImage = 1024 * 1024;
 
 function validId(value: unknown): value is string {
@@ -75,11 +76,12 @@ async function matchesDigest({ content, mime, digest }: CouncilPreview) {
   if (typeof digest !== "string" || !token.test(digest) || typeof content !== "string" || !content.length)
     return false;
   let bytes: Uint8Array<ArrayBuffer>;
-  if (mime === "text/plain") {
-    if (content.length > maxText || !content.trim())
+  if (mime === "text/plain" || mime === "text/html") {
+    const limit = mime === "text/html" ? maxReport : maxText;
+    if (content.length > limit || !content.trim())
       return false;
     bytes = new TextEncoder().encode(content);
-    if (bytes.length > maxText)
+    if (bytes.length > limit)
       return false;
   }
   else {

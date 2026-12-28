@@ -2077,11 +2077,12 @@ export function ActivityRail({
                       can reorder and hide the standing entries below it, never
                       this one. */}
                   <NavButton icon={SquarePen} label={t("activityRail.newChat")} onClick={() => onNewChat()} primary />
-                  {councilEnabled && <NavButton icon={CouncilIcon} indicator={councilDot} label={t("council:brand")} active={active === "council"} onClick={() => onChange("council")} />}
                   {railNav.entries.map((entry) => {
                     if (!entry.visible)
                       return null;
                     switch (entry.id) {
+                      case "council":
+                        return councilEnabled && <NavButton key="council" icon={CouncilIcon} indicator={councilDot} label={t("council:brand")} active={active === "council"} onClick={() => onChange("council")} />;
                       case "models":
                         return <NavButton key="models" icon={Sparkles} label={t("activityRail.models")} onClick={onOpenModels} />;
                       case "skills":
@@ -2794,23 +2795,25 @@ export function ActivityRail({
                   active={false}
                   onClick={() => onNewChat()}
                 />
-                {councilEnabled && (
-                  <IconButton
-                    icon={(
-                      <span className="relative inline-flex">
-                        <CouncilIcon className="size-4" />
-                        {councilDot}
-                      </span>
-                    )}
-                    label={councilNewBriefs ? `${t("council:brand")} · ${t("council:newBriefs")}` : t("council:brand")}
-                    active={active === "council"}
-                    onClick={() => onChange("council")}
-                  />
-                )}
                 {railNav.entries.map((entry) => {
                   if (!entry.visible)
                     return null;
                   switch (entry.id) {
+                    case "council":
+                      return councilEnabled && (
+                        <IconButton
+                          key="council"
+                          icon={(
+                            <span className="relative inline-flex">
+                              <CouncilIcon className="size-4" />
+                              {councilDot}
+                            </span>
+                          )}
+                          label={councilNewBriefs ? `${t("council:brand")} · ${t("council:newBriefs")}` : t("council:brand")}
+                          active={active === "council"}
+                          onClick={() => onChange("council")}
+                        />
+                      );
                     case "models":
                       return (
                         <IconButton

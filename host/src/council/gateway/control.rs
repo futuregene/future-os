@@ -33,7 +33,11 @@ fn environment(source: &Source, current: &State, run: &str) -> String {
     identity("council-work-v1", &[&scope.to_string()])
 }
 
-async fn inspect(agent: &mut AgentClient, session: &str, run: &str) -> Result<(Source, State)> {
+pub(super) async fn inspect(
+    agent: &mut AgentClient,
+    session: &str,
+    run: &str,
+) -> Result<(Source, State)> {
     let source = catalog::presence(agent, &[session.to_owned()])
         .await?
         .remove(session)

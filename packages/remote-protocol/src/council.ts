@@ -80,8 +80,8 @@ export interface CouncilPreview extends CouncilArtifact {
   revision: number;
   runId: string;
   digest: string;
-  mime: 'text/plain' | 'image/png' | 'image/jpeg';
-  /** UTF-8 plain text or standard base64 for raster images; never HTML or a URL. */
+  mime: 'text/plain' | 'text/html' | 'image/png' | 'image/jpeg';
+  /** UTF-8 text or HTML report page, or standard base64 for raster images. */
   content: string;
 }
 /** A work-specific override can only narrow an existing delegation. */
@@ -228,6 +228,8 @@ export interface CouncilImprovement {
   state: 'suggested' | 'active' | 'withdrawn';
 }
 export interface CouncilDiscovery {
+  /** Unassigned conversations with usable user text and an assignable revision. */
+  eligible?: number;
   minNewSessions?: number;
   targetId?: string;
   generation: string;
@@ -282,6 +284,12 @@ export interface CouncilBriefReview {
   feedback?: 'good' | 'bad';
 }
 export interface CouncilSnapshot {
+  /** Openable roots of live runs, deduplicated by the serving host. Empty is authoritative. */
+  runningSessionIds?: string[];
+  /** Independent from the inbox: a failed live probe cannot certify an idle machine. */
+  runningIncomplete?: boolean;
+  /** First activation offer, not a grant. Omitted for existing ledgers and older hosts. */
+  automationDefaults?: true;
   /** Supported by this host, not permission to send text. */
   autoIntent?: true;
   /** Requested session projection is incomplete, independent of normal history pagination. */
@@ -348,7 +356,7 @@ export type CouncilMutation =
   | { op: 'setAutoOrganize'; enabled: boolean }
   | { op: 'createFromSessions'; name: string; projectId?: string; projectRevision?: number; generation?: string; sessions: { id: string; stamp: string }[] }
   | { op: 'improvement'; id: string; revision: number; action: 'adopt' | 'withdraw' }
-  | { op: 'enable'; enabled: boolean }
+  | { op: 'enable'; enabled: boolean; automationDefaults?: true }
   | { op: 'saveProject'; id?: string; revision?: number; name: string; description: string; goal: string; brief: string; paused: boolean }
   | { op: 'confirmFiling'; projectId: string; sessionId: string; stamp: string }
   | { op: 'assign'; sessionId: string; projectId: string | null; previousProjectId: string | null }

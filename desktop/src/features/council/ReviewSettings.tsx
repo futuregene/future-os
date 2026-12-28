@@ -27,7 +27,7 @@ function ReviewForm({ council, policy, quick, onClose }: { council: Council; pol
   const { projects, models, autoIntent } = council.snapshot!;
   const active = projects.filter(p => !p.paused);
   const available = [...new Set(models.filter(reviewModel))];
-  const [mode, setMode] = useState(quick ?? (autoIntent && policy.mode === "off" ? "execute" : policy.mode));
+  const [mode, setMode] = useState(quick ?? policy.mode);
   const [global, setGlobal] = useState(() => globalScope(policy));
   const [projectId, setProjectId] = useState(policy.projectId);
   const [model, setModel] = useState(() => {
@@ -74,13 +74,13 @@ function ReviewForm({ council, policy, quick, onClose }: { council: Council; pol
       )}
       {mode !== "off" && (
         <>
-          {policy.supportsGlobal && !quick && (
+          {!autoIntent && policy.supportsGlobal && !quick && (
             <label>
               <input type="checkbox" checked={global} onChange={event => setGlobal(event.target.checked)} />
               {t("briefReview.allProjects")}
             </label>
           )}
-          {(!autoIntent || !quick) && (
+          {!autoIntent && (
             <div className={quick && global ? "cc-model-grid cc-solo" : "cc-model-grid"}>
               {!global && (
                 <label>
@@ -91,30 +91,26 @@ function ReviewForm({ council, policy, quick, onClose }: { council: Council; pol
                   </select>
                 </label>
               )}
-              {!autoIntent && (
+              <label>
+                {t("briefReview.model")}
+                <select aria-label={t("briefReview.model")} value={available.includes(model) ? model : ""} onChange={event => setModel(event.target.value)}>
+                  <option value="">{t(available.length ? "briefReview.chooseModel" : "briefReview.noModel")}</option>
+                  {available.map(id => <option key={id} value={id}>{policy.supportsGlobal && id === astra ? t("briefReview.recommended", { model: id }) : id}</option>)}
+                </select>
+              </label>
+              {!quick && (
                 <label>
-                  {t("briefReview.model")}
-                  <select aria-label={t("briefReview.model")} value={available.includes(model) ? model : ""} onChange={event => setModel(event.target.value)}>
-                    <option value="">{t(available.length ? "briefReview.chooseModel" : "briefReview.noModel")}</option>
-                    {available.map(id => <option key={id} value={id}>{policy.supportsGlobal && id === astra ? t("briefReview.recommended", { model: id }) : id}</option>)}
-                  </select>
+                  {t("briefReview.limit")}
+                  <input type="number" min={1} max={30} step={1} value={limit} aria-invalid={!valid} onChange={event => setLimit(event.target.value)} />
                 </label>
               )}
-              {!quick && (
-                <>
-                  <label>
-                    {t("briefReview.limit")}
-                    <input type="number" min={1} max={30} step={1} value={limit} aria-invalid={!valid} onChange={event => setLimit(event.target.value)} />
-                  </label>
-                  {(!autoIntent || policy.learn) && (
-                    <label className="cc-review-learn">
-                      <input type="checkbox" checked={learn} onChange={event => setLearn(event.target.checked)} />
-                      {t("briefReview.learn")}
-                    </label>
-                  )}
-                </>
-              )}
             </div>
+          )}
+          {!quick && (!autoIntent || policy.learn) && (
+            <label className="cc-review-learn">
+              <input type="checkbox" checked={learn} onChange={event => setLearn(event.target.checked)} />
+              {t("briefReview.learn")}
+            </label>
           )}
           {!quick && semantic !== undefined && (!autoIntent || policy.semantic) && (
             <div className="cc-context">
@@ -192,6 +188,7 @@ export function ReviewSettings({ council }: { council: Council }) {
         <div className="cc-grow">
           <h3>{t("briefReview.modes.execute")}</h3>
           <small>{mode === "off" ? t("briefReview.quickHint") : [t(`briefReview.modes.${mode}`), scope, model, t("briefReview.cap", { n: dailyLimit })].join(" · ")}</small>
+          {autoIntent && !quick && !editing && mode === "off" && scope && <small>{[scope, t("briefReview.cap", { n: dailyLimit })].join(" · ")}</small>}
           {autoIntent && !quick && !editing && mode !== "off" && (
             <>
               <small>{t("briefReview.cost")}</small>
@@ -201,7 +198,7 @@ export function ReviewSettings({ council }: { council: Council }) {
           )}
           {missingScope && <small className="cc-warn">{t("briefReview.scopeUnavailable")}</small>}
           {unavailable && <small className="cc-warn">{t("briefReview.unavailable")}</small>}
-          {autoIntent && !quick && !unavailable && <button className="cc-link" type="button" aria-expanded={editing} onClick={() => setEditing(!editing)}>{t("briefReview.scopeLimit")}</button>}
+          {autoIntent && !quick && !unavailable && mode !== "off" && (learn || policy.semantic) && <button className="cc-link" type="button" aria-expanded={editing} onClick={() => setEditing(!editing)}>{t("briefReview.preferences")}</button>}
         </div>
         <Switch
           label={t("briefReview.modes.execute")}

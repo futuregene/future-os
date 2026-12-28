@@ -2,6 +2,7 @@ import type { CouncilEntry, CouncilPreview, CouncilSnapshot } from "@future-os/r
 import { useState } from "react";
 import { Image, Text, View, useWindowDimensions } from "react-native";
 import sha256 from "sha256-universal";
+import { WebView } from "react-native-webview";
 import { Action, Card, Disclosure, useStyles, useWords } from "./ui";
 import type { Controller } from "./useCouncil";
 
@@ -59,10 +60,11 @@ export function checkedPreview(reply: CouncilSnapshot | undefined, scope: string
     || (id === entry.artifactId && p.digest !== entry.artifactDigest) || typeof p.content !== "string" || !p.content.length) return;
   try {
     let bytes: Uint8Array;
-    if (p.mime === "text/plain") {
-      if (p.content.length > 65536 || !p.content.trim()) return;
+    if (p.mime === "text/plain" || p.mime === "text/html") {
+      const limit = p.mime === "text/html" ? 262144 : 65536;
+      if (p.content.length > limit || !p.content.trim()) return;
       bytes = new TextEncoder().encode(p.content);
-      if (bytes.length > 65536) return;
+      if (bytes.length > limit) return;
     } else {
       if (p.content.length > 1_398_104 || p.content.length % 4 || !/^[a-zA-Z0-9+/]+={0,2}$/.test(p.content)) return;
       const raw = globalThis.atob(p.content);
@@ -82,7 +84,7 @@ export function useProof(c: Controller, entry: CouncilEntry, changed: boolean) {
   const available = !changed && c.fresh && c.online && !c.loading;
   const proof = available && state?.data === c.data ? state : undefined;
   const views = proof?.views ?? [];
-  const ready = (p: CouncilPreview) => p.mime === "text/plain" || !!proof?.loaded?.includes(p.id);
+  const ready = (p: CouncilPreview) => p.mime === "text/plain" || p.mime === "text/html" || !!proof?.loaded?.includes(p.id);
   const selected = views.find(p => p.id === proof?.selected && ready(p));
   async function open(artifactId: string) {
     if (c.locked || !available || !entry.runId || !entry.sessionId || !entry.artifacts?.some(a => a.id === artifactId)) return;
@@ -122,8 +124,10 @@ export function Preview({ c, entry, proof }: { c: Controller; entry: CouncilEntr
     <View style={pair ? s.tiles : s.group}>{proof.views.map(p => <View style={[s.group, pair && s.tile]} key={p.id}>
       <Text style={s.title}>{p.title}</Text>
       <Disclosure label={w(`核对文件 · ${p.title}`, `File details · ${p.title}`)}><Text selectable style={s.hint}>SHA-256 · {p.digest}</Text></Disclosure>
-      {p.mime === "text/plain" ? <Text selectable style={s.text}>{p.content}</Text> : <Image accessibilityLabel={p.title} resizeMode="contain" style={{ width: "100%", height: 240 }}
-        source={{ uri: `data:${p.mime};base64,${p.content}` }} onLoad={() => proof.imageLoaded(p, true)} onError={() => proof.imageLoaded(p, false)} />}
+      {p.mime === "text/plain" ? <Text selectable style={s.text}>{p.content}</Text> : p.mime === "text/html"
+        ? <WebView originWhitelist={["*"]} source={{ html: p.content }} style={{ width: "100%", height: 420, backgroundColor: "transparent" }} scrollEnabled={false} />
+        : <Image accessibilityLabel={p.title} resizeMode="contain" style={{ width: "100%", height: 240 }}
+          source={{ uri: `data:${p.mime};base64,${p.content}` }} onLoad={() => proof.imageLoaded(p, true)} onError={() => proof.imageLoaded(p, false)} />}
       <Action selected={proof.selected?.id === p.id} disabled={!proof.ready(p) || c.locked} label={proof.selected?.id === p.id ? w("已选中", "Selected") : w("选择这份", "Select this version")} onPress={() => proof.select(p.id)} />
     </View>)}</View>
     {details}

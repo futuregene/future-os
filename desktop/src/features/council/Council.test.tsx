@@ -256,6 +256,57 @@ describe("device preferences and new briefs", () => {
 });
 
 describe("council host gate", () => {
+  it.each([true, false])("offers automation only before first activation on the selected device (accept: %s)", async (accept) => {
+    remote.enabled = false;
+    remote.automationDefaults = true;
+    await render();
+    await change(host, peerKey(device));
+    await tap(".cc-heading button");
+    expect(openSettings).toHaveBeenCalledOnce();
+    await render(device, true, true);
+    expect(latest.snapshot).toBeUndefined();
+    expect(container.querySelector(".cc-settings [role=switch]")).toBeNull();
+    const offer = find(".cc-activation");
+    for (const term of ["Studio", "Decider", "background", "Future", "workspace", "titles", "excerpts", "project", "options", "acceptance criteria", "credits", "cost extra", "current and future", "5 reviews", "tools"])
+      expect(offer.textContent).toContain(term);
+    expect(offer.querySelectorAll("button")).toHaveLength(2);
+    expect(offer.querySelectorAll(".cc-primary")).toHaveLength(1);
+    expect(requests.filter(r => r.target === "remote").every(r => r.input.op === "status")).toBe(true);
+    delete remote.automationDefaults;
+    await tap(accept ? ".cc-activation .cc-primary" : ".cc-activation .cc-sub");
+    expect(container.querySelector(".cc-activation")).toBeNull();
+    await click(en.enable);
+    await click(en.enable);
+    expect(mutations()).toEqual([true, false, true].map((enabled, index) => ({
+      target: "remote",
+      input: { op: "enable", enabled, ...(!index && accept && { automationDefaults: true }), scopeId: remote.scopeId, requestId: expect.any(String) },
+    })));
+  });
+
+  it("locks both choices if the activation receipt is uncertain", async () => {
+    local.enabled = false;
+    local.automationDefaults = true;
+    send = async () => {
+      throw new Error("lost");
+    };
+    await render(device, true, true);
+    await tap(".cc-activation .cc-primary");
+    expect(container.querySelectorAll(".cc-activation button:disabled")).toHaveLength(2);
+    await tap(".cc-activation .cc-sub");
+    expect(mutations()).toHaveLength(1);
+  });
+
+  it("removes the offer on host change and sends no grants to a host without the capability", async () => {
+    local.enabled = remote.enabled = false;
+    local.automationDefaults = true;
+    await render(device, true, true);
+    expect(find(".cc-activation").textContent).toContain(en.local);
+    await change(host, peerKey(device));
+    expect(container.querySelector(".cc-activation")).toBeNull();
+    await click(en.enable);
+    expect(mutations()).toEqual([{ target: "remote", input: { op: "enable", enabled: true, scopeId: remote.scopeId, requestId: expect.any(String) } }]);
+  });
+
   it("does not request work before authentication and opt-in; disabling clears the board", async () => {
     local.enabled = false;
     await render(device, false);
@@ -2924,6 +2975,24 @@ describe("desktop Council screenshot fixtures", () => {
     return { read, scopeId, mutate };
   }
 
+  it.each([true, false])("models first activation, local-only fallback and re-enabling without new grants (accept: %s)", (accept) => {
+    window.history.replaceState({}, "", "?automation=1&empty=1");
+    const { read, mutate } = fixture(`first-${accept}`);
+    expect(read({ op: "status" })).toMatchObject({ enabled: false, automationDefaults: true });
+    const view = mutate({ op: "enable", enabled: true, ...(accept && { automationDefaults: true }) });
+    expect(view).toMatchObject({
+      autoIntent: true,
+      decider: { enabled: accept },
+      autoOrganize: true,
+      organizeLocalOnly: !accept,
+      reviewPolicy: { mode: accept ? "execute" : "off", global: accept, dailyLimit: 5 },
+      discovery: { state: "ready", eligible: 2, minNewSessions: 3, failed: 0, groups: [] },
+    });
+    mutate({ op: "enable", enabled: false });
+    expect(read({ op: "status" }).automationDefaults).toBeUndefined();
+    expect(mutate({ op: "enable", enabled: true })).toMatchObject({ decider: { enabled: false }, autoOrganize: false, reviewPolicy: { mode: "off" } });
+  });
+
   it("separates example hosts, creates without scanning, and confirms an append to the newly opened project", () => {
     window.history.replaceState({}, "", "?council=1&decider=1&lang=en");
     const { read, scopeId, mutate } = fixture("desktop-example");
@@ -4063,6 +4132,32 @@ describe("history discovery", () => {
     expect(mutations()).toEqual([]);
   });
 
+  it("explains an empty scan using the host's usable count and initial threshold without warning about normal sampling", async () => {
+    local.discovery = scan("ready", { failed: 0, total: 7, eligible: 2, minNewSessions: 3 });
+    await openProjects();
+    const summary = find(".cc-discovery");
+    for (const term of ["7 / 7", "2 usable", "at least 3 related", "Sampled: 2", "Excluded: 3"])
+      expect(summary.textContent).toContain(term);
+    expect(summary.querySelector(".cc-warn, progress")).toBeNull();
+    expect(mutations()).toEqual([]);
+  });
+
+  it("distinguishes unreadable sessions from samples, without guessing eligibility or a minimum for older hosts", async () => {
+    local.discovery = scan("ready");
+    await openProjects();
+    expect(find(".cc-discovery .cc-warn").textContent).toMatch(/1.*[Rr]escan/);
+    expect(find(".cc-discovery").textContent).not.toMatch(/usable|at least 3/);
+  });
+
+  it.each([undefined, "issue"])("does not label a stale page as empty: %s", async (targetId) => {
+    local.discovery = scan("ready", { stale: 1, targetId, failed: 0, count: 1, minNewSessions: 3 });
+    await openProjects();
+    const summary = find(".cc-discovery").textContent;
+    expect(summary).toContain("Hidden on this page: 1");
+    for (const term of [en.scan.none, en.scan.empty, en.scan.explain, "at least 3"])
+      expect(summary).not.toContain(term);
+  });
+
   it("reviews just one suggestion at a time and counts only distinct eligible conversations toward initial creation", async () => {
     const first = group("Guide");
     const source = first.sessions[0]!;
@@ -4756,4 +4851,28 @@ describe("host-bound Council work controls", () => {
     await click(`Confirm: ${en.reflection.send}`);
     expect(find<HTMLTextAreaElement>(editor).value).toBe("Still here");
   });
+});
+
+it("shows a delivered report as one plain HTML page, with no bookkeeping around it", async () => {
+  const work = local.entries[0]!;
+  const page = "<!DOCTYPE html><html><body><h1>军机处奏折</h1><p>结果正文</p></body></html>";
+  work.status = "delivered";
+  work.buildId = "report-v1";
+  work.evidence = "report v1";
+  work.artifacts = [{ id: digest(page), title: "成果报告 / Report" }];
+  work.artifactId = digest(page);
+  work.artifactDigest = digest(page);
+  inspect = async view => ({ ...view, preview: { ...work.artifacts![0]!, workId: work.id, revision: work.revision, runId: work.runId!, mime: "text/html", content: page, digest: digest(page) } });
+  await render();
+  await tap(".cc-output");
+  await vi.waitFor(() => expect(container.querySelector(".cc-detail iframe.cc-report")).not.toBeNull());
+  expect(requests.filter(r => r.input.op === "preview")).toHaveLength(1);
+  const frame = find<HTMLIFrameElement>(".cc-detail iframe.cc-report");
+  expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
+  expect(frame.getAttribute("srcdoc")).toContain("<h1>军机处奏折</h1><p>结果正文</p>");
+  expect(frame.getAttribute("srcdoc")).toContain("futureos-report-height");
+  expect(find(".cc-detail").textContent).not.toContain(en.recordOutcome);
+  expect(find(".cc-detail").textContent).not.toContain(en.files);
+  expect(container.querySelector(".cc-detail h1")).toBeNull();
+  expect(container.querySelector(".cc-detail pre")).toBeNull();
 });

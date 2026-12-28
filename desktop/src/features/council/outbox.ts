@@ -52,6 +52,8 @@ export function lockKey(change: CouncilMutation) {
     case "reviewFeedback":
     case "stopReview":
     case "controlDuty": return JSON.stringify([change.op, change.id]);
+    // Both first-use choices share the original enable reservation.
+    case "enable": return operationKey({ op: "enable", enabled: change.enabled });
     case "resumeLocalFiling": return JSON.stringify(["setAutoOrganize"]);
     case "setReviewPolicy":
     case "setDecider":

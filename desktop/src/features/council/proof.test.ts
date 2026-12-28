@@ -11,7 +11,7 @@ function check(mime: CouncilPreview["mime"], content: string) {
   const view = exampleCouncil("host", true);
   const work = view.entries[0]!;
   const item = work.artifacts![1]!;
-  const bytes = Buffer.from(content, mime === "text/plain" ? "utf8" : "base64");
+  const bytes = Buffer.from(content, mime === "text/plain" || mime === "text/html" ? "utf8" : "base64");
   const digest = createHash("sha256").update(bytes).digest("hex");
   view.preview = { ...item, workId: work.id, revision: work.revision, runId: work.runId!, mime, content, digest };
   return checkedPreview(work, item, view);
@@ -21,6 +21,14 @@ describe("preview bytes", () => {
   it("verifies SHA-256 over exact UTF-8 or the decoded raster, not a base64 label", async () => {
     await expect(check("text/plain", "First\r\n第二行")).resolves.toMatchObject({ content: "First\r\n第二行" });
     await expect(check("image/png", pixel)).resolves.toMatchObject({ content: pixel });
+  });
+
+  it("accepts a UTF-8 HTML report page up to 256 KiB and rejects anything larger or blank", async () => {
+    const page = "<!DOCTYPE html><html><body><h1>奏折</h1><script>parent.postMessage({}, '*')\x3C/script></body></html>";
+    await expect(check("text/html", page)).resolves.toMatchObject({ mime: "text/html", content: page });
+    await expect(check("text/html", "字".repeat(87381))).resolves.toMatchObject({ mime: "text/html" });
+    await expect(check("text/html", "字".repeat(87382))).rejects.toThrow();
+    await expect(check("text/html", " \n ")).rejects.toThrow();
   });
 
   it("uses mobile bounds and rejects animated, incomplete or appended PNG payloads before decoding", async () => {

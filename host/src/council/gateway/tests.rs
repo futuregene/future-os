@@ -911,6 +911,16 @@ async fn empty_incomplete_and_nonterminal_tails_are_not_answerable() {
         assert_eq!(rows[0]["runId"], "r1");
         assert!(rows[0].get("question").is_none());
     }
+    // A queued prompt withdrawn before it ran is a settled session, not one
+    // whose state is unknown (which would mark the whole catalogue partial).
+    tail(
+        &mock,
+        json!({"id":"e","kind":"user","role":"user","runId":"r1","run":{"status":"withdrawn"},"createdAtMs":123,"blocks":[{"kind":"text","text":"queued"}]}),
+    );
+    let (rows, partial) = discover(&[], 0).await.unwrap();
+    assert_eq!(rows[0]["status"], "idle");
+    assert!(!partial);
+    assert!(rows[0].get("question").is_none());
     for field in ["id", "runId"] {
         let mut row = last(CARD);
         row[field] = json!("invalid\nkey");
@@ -919,6 +929,45 @@ async fn empty_incomplete_and_nonterminal_tails_are_not_answerable() {
         assert_eq!(rows[0]["status"], "completed");
         assert!(rows[0].get("question").is_none(), "{field}");
     }
+}
+
+#[tokio::test]
+async fn a_trailing_compaction_bookmark_does_not_hide_the_session_state() {
+    let _home = TestHome::new("council-compaction-tail");
+    let mock = mock_agent();
+    mock.default_data("list_sessions", json!({"sessions":[summary("s")]}));
+    mock.default_data("get_session_presence", present("s"));
+    mock.default_data("get_state", current("s"));
+    // Probe, then the compaction bookmark at the tail, then the failed turn
+    // above it. The bookmark itself has no run outcome.
+    mock.push_typed_data(
+        "get_session_entries",
+        json!({"entries":[],"total":10,"nextOffset":10,"hasMore":false}),
+    );
+    mock.push_typed_data(
+        "get_session_entries",
+        json!({"entries":[{"id":"cp","kind":"compaction","role":"system","createdAtMs":123,"blocks":[]}],"total":10,"nextOffset":10,"hasMore":false}),
+    );
+    mock.push_typed_data(
+        "get_session_entries",
+        json!({"entries":[{"id":"u","kind":"user","role":"user","runId":"r1","run":{"status":"failed"},"createdAtMs":122,"blocks":[{"kind":"text","text":"question"}]}],"total":10,"nextOffset":9,"hasMore":true}),
+    );
+    let (rows, partial) = discover(&[], 0).await.unwrap();
+    assert_eq!(rows[0]["status"], "failed");
+    assert_eq!(rows[0]["runId"], "r1");
+    assert!(!partial);
+    // A history made of a lone bookmark is still a readable, idle session.
+    mock.push_typed_data(
+        "get_session_entries",
+        json!({"entries":[],"total":1,"nextOffset":1,"hasMore":false}),
+    );
+    mock.push_typed_data(
+        "get_session_entries",
+        json!({"entries":[{"id":"cp","kind":"compaction","role":"system","createdAtMs":123,"blocks":[]}],"total":1,"nextOffset":1,"hasMore":false}),
+    );
+    let (rows, partial) = discover(&[], 0).await.unwrap();
+    assert_eq!(rows[0]["status"], "idle");
+    assert!(!partial);
 }
 
 #[test]
