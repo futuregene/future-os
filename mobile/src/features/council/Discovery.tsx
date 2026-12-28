@@ -86,7 +86,7 @@ export function useDiscovery({ desktopId, board, visible, projects, synced, requ
         if (Date.now() - synced >= 60_000) void refresh();
       } else {
         setPage({ board, value: first, loaded: false });
-        if (first.state === "skipped") { follow(false); setTab("today"); }
+        if (first.state === "skipped") { follow(false); setTab(board.chat ? "chat" : "today"); }
         else follow(true);
       }
     } catch (error) {

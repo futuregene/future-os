@@ -184,7 +184,7 @@ export function useCouncil(desktopId: string, scopeId: string, online: boolean, 
   // One-shot reads are never journaled or installed as the shared projection.
   // A newer snapshot, backgrounding, or authority change invalidates the reply.
   const live = () => !!data && data === currentData.current && connected.current && alive.current && !writing.current && !inspecting.current;
-  type Query = Omit<Extract<CouncilRequest, { op: "preview" }>, "scopeId"> | Omit<Extract<CouncilRequest, { op: "suggest" }>, "scopeId">;
+  type Query = Omit<Extract<CouncilRequest, { op: "chatHistory" }>, "scopeId"> | Omit<Extract<CouncilRequest, { op: "preview" }>, "scopeId"> | Omit<Extract<CouncilRequest, { op: "suggest" }>, "scopeId">;
   async function inspect(input: Query) {
     if (!live() || locked) return;
     const seq = generation.current;
@@ -230,7 +230,8 @@ export function useCouncil(desktopId: string, scopeId: string, online: boolean, 
       if (seq !== generation.current || !apply(reply)) return;
       const receipt = terminalReceipt(item, reply.receipt ? [reply.receipt, ...reply.receipts] : reply.receipts);
       if (!receipt) return;
-      setNotice(receipt.status === "rejected" && receipt.detail ? problem(w, receipt.detail, mutation)
+      setNotice(mutation.op === "chat" && receipt.status === "saved" ? ""
+        : receipt.status === "rejected" && receipt.detail ? problem(w, receipt.detail, mutation)
         : mutation.op === "controlWork" && receipt.status === "saved" ? w("电脑已记录请求。是否停止或转交，请看工作进展。", "Request recorded. Check progress for confirmation of a stop or handoff.")
         : labels(w)[receipt.status] + (receipt.status === "accepted" ? w(" · 不代表已完成", " · not completed yet") : ""));
       if (receipt.status !== "rejected") return receipt;

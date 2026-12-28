@@ -1,5 +1,5 @@
 import { councilLocalIntent, type CouncilEntry, type CouncilMutation } from "@future-os/remote-protocol";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Text, View } from "react-native";
 import { useRemoteControls } from "../../remote/RemoteContext";
 import { involvementOptions } from "./WorkControl";
@@ -178,7 +178,7 @@ export function Compose({ c, back, target: initial, onDelivered }: ScreenProps &
   </>;
 }
 
-export function EntryDetail({ c, push, entry, back }: ScreenProps & { entry: CouncilEntry }) {
+export function EntryDetail({ c, push, entry, back, artifactId }: ScreenProps & { entry: CouncilEntry; artifactId?: string }) {
   const w = useWords(); const s = useStyles(); const l = labels(w);
   const [outcome, setOutcome] = useState<"delivered" | "verified" | "rework" | "failed">(entry.status === "delivered" ? "verified" : "delivered");
   const [manual, setManual] = useState(false);
@@ -188,6 +188,13 @@ export function EntryDetail({ c, push, entry, back }: ScreenProps & { entry: Cou
   const changed = !sameEntry(entry, current);
   const question = !changed && workQuestion(c.data, entry);
   const proof = useProof(c, entry, changed);
+  const opened = useRef(false);
+  useEffect(() => {
+    if (artifactId && !opened.current && proof.available && !c.locked && c.live()) {
+      opened.current = true;
+      void proof.open(artifactId);
+    }
+  }, [artifactId, c, proof]);
   const revision = entry.revision;
   const feedback = slot("feedback", projectId, id, entry.buildId);
   const outcomeKey = slot("outcome", projectId, id, entry.buildId, entry.status, revision, entry.runId);

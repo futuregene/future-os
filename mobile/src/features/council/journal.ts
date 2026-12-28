@@ -1,5 +1,5 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import type { CouncilIntent, CouncilInvolvement, CouncilPhase, CouncilReceipt, CouncilReference } from "@future-os/remote-protocol";
+import type { CouncilChatQuote, CouncilIntent, CouncilInvolvement, CouncilPhase, CouncilReceipt, CouncilReference } from "@future-os/remote-protocol";
 import { createAsyncOperationQueue } from "../../remote/asyncOperationQueue";
 
 // No host documents, messages, preview data or credentials are cached on disk.
@@ -7,6 +7,9 @@ import { createAsyncOperationQueue } from "../../remote/asyncOperationQueue";
 export interface Draft {
   text: string;
   selected?: string[];
+  // Only the reference and a user-selected excerpt, never the surrounding chat.
+  chatQuotes?: CouncilChatQuote[];
+  chatProject?: string;
   references?: (CouncilReference & { projectId?: string })[];
   accept?: string;
   phase?: CouncilPhase;
@@ -47,8 +50,10 @@ const enqueue = createAsyncOperationQueue();
 function validDraft(key: string, draft: Draft) {
   const parts: unknown = JSON.parse(key);
   return Array.isArray(parts) && parts.every(x => x === null || typeof x === "string" || typeof x === "number")
-    && ["compose", "answer", "duty", "feedback", "outcome", "controlWork"].includes(parts[0])
+    && ["chat", "compose", "answer", "duty", "feedback", "outcome", "controlWork"].includes(parts[0])
     && typeof draft?.text === "string"
+    && (draft.chatProject === undefined || typeof draft.chatProject === "string")
+    && (draft.chatQuotes === undefined || (Array.isArray(draft.chatQuotes) && draft.chatQuotes.every(q => typeof q?.id === "string" && !!q.id && Number.isSafeInteger(q.revision) && (q.excerpt === undefined || typeof q.excerpt === "string"))))
     && (draft.involvement === undefined || ["delegate", "decisions", "lead"].includes(draft.involvement))
     && (draft.autoIntent === undefined || typeof draft.autoIntent === "boolean")
     && (draft.intent === undefined || ["delegate", "explore", "idea", "duty"].includes(draft.intent))
