@@ -319,9 +319,7 @@
   "orbit": {
     "tab": "Running",
     "details": "Activity and controls",
-    "empty": "Nothing is running right now.",
-    "pause": "Pause animation",
-    "play": "Resume animation"
+    "empty": "Nothing is running right now."
   },
   "activityUnknown": "Count unavailable",
   "exceptions": "Failed or unresolved work",
