@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppState } from "react-native";
-import type { CouncilMutation, CouncilReceipt, CouncilRequest, CouncilSnapshot } from "@future-os/remote-protocol";
-import { councilReadPage, councilResolvePage } from "@future-os/remote-protocol";
+import type { CouncilMutation, CouncilReceipt, CouncilRequest, CouncilResultHistory, CouncilSnapshot } from "@future-os/remote-protocol";
+import { councilReadPage, councilResolvePage, councilResultHistory, councilResultWindow } from "@future-os/remote-protocol";
 import type { RemoteControls } from "../../remote/RemoteContext";
 import { randomId } from "../../remote/codec";
 import { dutySlot, readJournal, receiptPage, reconcile, reserved, storageKey, terminalReceipt, writeJournal, type Draft, type Journal } from "./journal";
@@ -31,13 +31,17 @@ export type Controller = ReturnType<typeof useCouncil> & { data: CouncilSnapshot
 export function useCouncil(desktopId: string, scopeId: string, online: boolean, request: RemoteControls["councilRequest"], projectId: string | undefined, recheck: () => Promise<void>, initial?: CouncilSnapshot) {
   const w = useWords();
   const key = storageKey(desktopId, scopeId);
-  const [position, setPosition] = useState<{ projectId?: string; page: number }>();
+  const [position, setPosition] = useState<{ projectId?: string; page: number; results?: CouncilResultHistory }>();
   const page = position && position.projectId === projectId ? position.page : 0;
-  const setPage = (n: number) => setPosition({ projectId, page: n });
+  const prior = page ? position?.results : undefined;
   const [journal, setJournal] = useState<Journal>();
   const local = useRef<Journal | undefined>(undefined);
   const [storageError, setStorageError] = useState(false);
   const [data, setData] = useState<CouncilSnapshot>();
+  const display = useMemo(() => data && councilResultWindow(data, prior), [data, prior]);
+  const setPage = (n: number, appendResults = false) => setPosition({
+    projectId, page: n, results: appendResults && display ? councilResultHistory(display) : undefined,
+  });
   const [synced, setSynced] = useState(0);
   const [fresh, setFresh] = useState(false);
   const [aging, setAging] = useState(false);
@@ -251,6 +255,6 @@ export function useCouncil(desktopId: string, scopeId: string, online: boolean, 
       }
     }
   }
-  return { data, page, setPage, journal, send, inspect, live, edit, moveDraft, preference, refresh, fresh, aging, locked, blocked, busy, loading, synced, notice, memoryProject,
+  return { data: display, page, setPage, journal, send, inspect, live, edit, moveDraft, preference, refresh, fresh, aging, locked, blocked, busy, loading, synced, notice, memoryProject,
     dismiss: () => setNotice(""), storageError, restore, online };
 }

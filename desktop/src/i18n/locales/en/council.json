@@ -386,7 +386,7 @@
   "example": "Try “Compare these two options without changing the original.”",
   "outputs": "Latest results",
   "output": "Results",
-  "noOutputs": "No deliveries on this page.",
+  "noOutputs": "No deliveries yet.",
   "noDuties": "No active checks yet.",
   "decision": "Decision",
   "invite": "Invitation",

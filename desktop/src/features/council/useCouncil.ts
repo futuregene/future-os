@@ -1,6 +1,6 @@
-import type { CouncilMutation, CouncilReceipt, CouncilRequest, CouncilSnapshot } from "@future-os/remote-protocol";
+import type { CouncilMutation, CouncilReceipt, CouncilRequest, CouncilResultHistory, CouncilSnapshot } from "@future-os/remote-protocol";
 import type { RemotePeer } from "../remote-peer/remotePeerClient";
-import { councilNewBriefs, councilReadPage, councilResolvePage } from "@future-os/remote-protocol";
+import { councilNewBriefs, councilReadPage, councilResolvePage, councilResultHistory, councilResultWindow } from "@future-os/remote-protocol";
 import { useCallback, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAsyncResource } from "../../lib/useAsyncResource";
@@ -37,7 +37,7 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
   const [selection, setSelection] = useState<{ account: Map<string, Book>; target: string }>();
   const [settings, setSettings] = useState(false);
   const [project, setProject] = useState<string>();
-  const [position, setPosition] = useState<{ project?: string; page: number; book?: Book }>();
+  const [position, setPosition] = useState<{ project?: string; page: number; book?: Book; results?: CouncilResultHistory }>();
   const [projection, setProjection] = useState<Projection>();
   const [notice, setNotice] = useState<string>();
   const [failure, setFailure] = useState<string>();
@@ -71,7 +71,14 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
   const host = target ? t("remote", { name: peer ? peerBadgeText(peer, peer.desktopId) : t("revoked") }) : t("local");
   const current = signedIn && projection?.account === account && projection.target === target && issue !== "revoked" && issue !== "unsupported" ? projection : undefined;
   const page = position && position.project === project && position.book === current?.book ? position.page : 0;
-  const setPage = (n: number) => setPosition({ project, page: n, book: current?.book });
+  const prior = page ? position?.results : undefined;
+  const snapshot = useMemo(() => current?.snapshot && councilResultWindow(current.snapshot, prior), [current?.snapshot, prior]);
+  const setPage = (n: number, appendResults = false) => setPosition({
+    project,
+    page: n,
+    book: current?.book,
+    results: appendResults && snapshot ? councilResultHistory(snapshot) : undefined,
+  });
   const epochRef = useRef(0);
   const sendingRef = useRef(false);
   const readingRef = useRef(false);
@@ -181,7 +188,6 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
     deps: [account, target, peer?.bridgeInstanceId, project, page, active, reload],
   });
 
-  const snapshot = current?.snapshot;
   const problem = !signedIn ? "signIn" : issue ?? failure ?? (current?.book.storageError ? "loadError" : checking ? "checking" : undefined);
   const writable = !problem && !busy && !!current;
   useLayoutEffect(() => {
