@@ -33,6 +33,8 @@ interface SelectMenuProps {
   portal?: boolean;
   /** Minimum floating-panel width when portalled. */
   minPanelWidth?: number;
+  /** Fraction of viewport height available to a portalled panel. */
+  maxHeightRatio?: number;
 }
 
 /**
@@ -41,7 +43,7 @@ interface SelectMenuProps {
  * trigger and the panel so clicking the trigger never self-dismisses. Open state
  * is controlled by the caller so sibling menus can coordinate (close on open).
  */
-export function SelectMenu({ open, onDismiss, trigger, children, className, panelClassName, align = "right", portal = false, minPanelWidth = 224 }: SelectMenuProps) {
+export function SelectMenu({ open, onDismiss, trigger, children, className, panelClassName, align = "right", portal = false, minPanelWidth = 224, maxHeightRatio = 0.4 }: SelectMenuProps) {
   const panelRef = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState<CSSProperties>();
   const layerRef = useDismissableLayer<HTMLDivElement>({ enabled: open, onDismiss, additionalRef: panelRef });
@@ -58,12 +60,15 @@ export function SelectMenu({ open, onDismiss, trigger, children, className, pane
         return;
       const below = window.innerHeight - anchor.bottom - 12;
       const above = anchor.top - 12;
-      const desired = Math.min(panel.scrollHeight, window.innerHeight * 0.4);
+      const limit = window.innerHeight * maxHeightRatio;
+      const desired = Math.min(panel.scrollHeight, limit);
       const down = below >= desired || below >= above;
-      const maxHeight = Math.max(0, Math.min(desired, down ? below : above));
+      const maxHeight = Math.max(0, Math.min(limit, down ? below : above));
       const width = Math.min(window.innerWidth - 16, Math.max(anchor.width, minPanelWidth));
       const left = Math.max(8, Math.min(align === "left" ? anchor.left : anchor.right - width, window.innerWidth - width - 8));
-      setPosition({ position: "fixed", top: down ? anchor.bottom + 4 : anchor.top - maxHeight - 4, left, width, maxHeight, zIndex: 60 });
+      // Anchor the near edge even when the panel switches to a shorter list.
+      const edge = down ? { top: anchor.bottom + 4 } : { bottom: window.innerHeight - anchor.top + 4 };
+      setPosition({ position: "fixed", ...edge, left, width, maxHeight, zIndex: 60 });
     };
     const dismissOnScroll = (event: Event) => {
       if (event.target instanceof Node && panelRef.current?.contains(event.target))
@@ -77,7 +82,7 @@ export function SelectMenu({ open, onDismiss, trigger, children, className, pane
       window.removeEventListener("resize", update);
       document.removeEventListener("scroll", dismissOnScroll, true);
     };
-  }, [open, portal, align, minPanelWidth, layerRef, onDismiss]);
+  }, [open, portal, align, minPanelWidth, maxHeightRatio, layerRef, onDismiss]);
   const panel = open
     ? (
         <MenuPanel
