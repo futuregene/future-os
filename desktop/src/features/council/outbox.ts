@@ -47,6 +47,7 @@ function slot(key: string) {
 // host policy and private memory. Use just the affected object for those locks.
 export function lockKey(change: CouncilMutation) {
   switch (change.op) {
+    case "chat": return JSON.stringify([change.op, change.projectId, change.text.trim()]);
     case "saveMemory": return JSON.stringify([change.op, change.memory.projectId, change.memory.id]);
     case "saveDuty": return JSON.stringify([change.op, change.duty.projectId, change.duty.id]);
     case "reviewPreference":
@@ -60,6 +61,7 @@ export function lockKey(change: CouncilMutation) {
     // A lost bulk receipt must also fence single adds (and vice versa).
     // Never persist the reviewed project names, sessions or stamps.
     case "addSuggestedProjects": return JSON.stringify(["createFromSessions"]);
+    case "setChatModel":
     case "setReviewPolicy":
     case "setDecider":
     case "setAutoOrganize":
@@ -82,10 +84,12 @@ function validDraft(key: string, value: unknown) {
     return false;
   const draft = value as Record<string, unknown>;
   const strings = (...fields: string[]) => fields.every(field => typeof draft[field] === "string");
+  const files = draft.files === undefined || (Array.isArray(draft.files) && draft.files.every(f => typeof f?.path === "string" && !!f.path && typeof f.name === "string"
+    && ["image", "audio", "video", "file"].includes(f.kind) && (f.temporary === undefined || typeof f.temporary === "boolean")));
   switch (parts[0]) {
-    case "composer": return strings("text", "accept", "model", "phase", "intent") && (draft.involvement === undefined || ["delegate", "lead", "decisions"].includes(String(draft.involvement))) && Array.isArray(draft.refs)
-      && (draft.files === undefined || (Array.isArray(draft.files) && draft.files.every(f => typeof f?.path === "string" && !!f.path && typeof f.name === "string"
-        && ["image", "audio", "video", "file"].includes(f.kind) && (f.temporary === undefined || typeof f.temporary === "boolean"))))
+    case "chat": return strings("text", "projectId") && typeof draft.work === "boolean" && files && Array.isArray(draft.quotes)
+      && draft.quotes.every(q => typeof q?.id === "string" && !!q.id && Number.isSafeInteger(q.revision) && (q.excerpt === undefined || typeof q.excerpt === "string"));
+    case "composer": return strings("text", "accept", "model", "phase", "intent") && (draft.involvement === undefined || ["delegate", "lead", "decisions"].includes(String(draft.involvement))) && Array.isArray(draft.refs) && files
       && draft.refs.every(r => typeof r?.id === "string" && typeof r.title === "string");
     case "target": return strings("projectId", "sessionId", "cwd");
     case "answer": return strings("text") && Array.isArray(draft.selectedIds) && draft.selectedIds.every(id => typeof id === "string");
@@ -95,11 +99,17 @@ function validDraft(key: string, value: unknown) {
   }
 }
 
+export const chatKey = JSON.stringify(["chat"]);
+
 // A successful editor reset is not a new draft. In particular a previously
 // selected intent must not make the next launch start in the wrong mode.
 function durable([key, { value }]: [string, Draft]) {
   if (key === "all" || value === "")
     return false;
+  if (key === chatKey) {
+    const draft = value as { text: string; quotes: unknown[]; files?: unknown[] };
+    return !!(draft.text || draft.quotes.length || draft.files?.length);
+  }
   if (!key.startsWith("[\"composer\","))
     return true;
   const draft = value as { text: string; accept: string; model: string; refs: unknown[]; files?: unknown[] };
@@ -305,7 +315,7 @@ export class Book {
 
   retainsFile(path: string) {
     for (const [key, record] of this.records) {
-      if (key.startsWith("[\"composer\",") && (record.value as { files?: MessageAttachment[] }).files?.some(file => file.path === path))
+      if ((key === chatKey || key.startsWith("[\"composer\",")) && (record.value as { files?: MessageAttachment[] }).files?.some(file => file.path === path))
         return true;
     }
     return false;
@@ -323,7 +333,7 @@ export class Book {
       if (receipt.status === "rejected")
         continue;
       if (item.draftKey && this.unchanged(item)) {
-        if (item.op === "submit" && item.draftKey.startsWith("[\"composer\",")) {
+        if (item.op === "submit" && (item.draftKey === chatKey || item.draftKey.startsWith("[\"composer\","))) {
           const draft = this.records.get(item.draftKey)?.value as { files?: MessageAttachment[] } | undefined;
           for (const file of draft?.files ?? []) {
             if (file.temporary)

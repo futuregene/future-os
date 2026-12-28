@@ -98,12 +98,13 @@ export function useDiscovery(council: Council, visible: boolean, projects: boole
       setData(next);
       setLoaded(snapshot);
       if (next.state === "skipped") {
-        navigate("today");
+        navigate(snapshot?.chat ? "chat" : "today");
       }
       else if ((generating || paid) && next.state === "ready") {
         // Open the results on return from a scan, not on ordinary tab visits.
         setShowResults(true);
-        navigate("projects");
+        const initial = !targetId && !command?.projectId && request.action !== "restart";
+        navigate(snapshot?.chat && initial ? "chat" : "projects");
       }
     }
     catch (error) {
@@ -190,7 +191,7 @@ export function useDiscovery(council: Council, visible: boolean, projects: boole
       setCommand(undefined);
       setPendingTarget(undefined);
       setDismissed(true);
-      navigate("today");
+      navigate(snapshot?.chat ? "chat" : "today");
     },
   };
 }

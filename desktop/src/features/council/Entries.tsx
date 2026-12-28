@@ -23,32 +23,44 @@ function reportArtifact(entry: CouncilEntry, stale: boolean, blocked: boolean) {
   return available.length === 1 ? available[0] : undefined;
 }
 
-export function EntryDetail({ desk, entry }: { desk: Desk; entry: CouncilEntry }) {
+export function EntryDetail({ desk, entry, artifactId }: { desk: Desk; entry: CouncilEntry; artifactId?: string }) {
   const { board } = desk;
   const stale = !currentEntry(entry, board.snapshot);
-  const artifact = reportArtifact(entry, stale, !!board.problem);
+  const artifact = artifactId && !stale && !board.problem
+    ? entry.artifacts?.find(item => item.id === artifactId && canPreview(entry, item))
+    : reportArtifact(entry, stale, !!board.problem);
   const key = artifact
     ? JSON.stringify([entry.id, entry.revision, artifact.id, artifact.title, entry.artifactId, entry.artifactDigest, board.host, board.peer?.bridgeInstanceId, board.snapshot.scopeId])
     : "";
-  const inspect = useRef(board.inspect);
-  inspect.current = board.inspect;
+  const inspectRef = useRef(board.inspect);
+  inspectRef.current = board.inspect;
   const [report, setReport] = useState<CouncilPreview | null>(null);
+  const [invalid, setInvalid] = useState(false);
   useEffect(() => {
     setReport(null);
+    setInvalid(false);
     if (!artifact)
       return;
     let live = true;
-    inspect.current({ op: "preview", id: entry.id, revision: entry.revision, artifactId: artifact.id }, view => checkedPreview(entry, artifact, view))
+    inspectRef.current({ op: "preview", id: entry.id, revision: entry.revision, artifactId: artifact.id }, view => checkedPreview(entry, artifact, view))
       .then((proof) => {
-        if (live && proof.mime === "text/html")
+        if (live && (artifactId || proof.mime === "text/html"))
           setReport(proof);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (live && artifactId)
+          setInvalid(true);
+      });
     return () => {
       live = false;
     };
-  }, [key]);
-  if (report) {
+  }, [key, artifactId, artifact, entry]);
+  const { t } = useTranslation("council");
+  if (artifactId && (!artifact || invalid))
+    return <p role="alert">{t("invalidPreview")}</p>;
+  if (artifactId && !report)
+    return <p role="status">{t("checking")}</p>;
+  if (artifact && report?.mime === "text/html") {
     return (
       <>
         <ReportFrame title={entry.title} html={report.content} />
@@ -60,10 +72,10 @@ export function EntryDetail({ desk, entry }: { desk: Desk; entry: CouncilEntry }
       </>
     );
   }
-  return <EntryDetailBody desk={desk} entry={entry} />;
+  return <EntryDetailBody desk={desk} entry={entry} preview={report ?? undefined} />;
 }
 
-function EntryDetailBody({ desk, entry }: { desk: Desk; entry: CouncilEntry }) {
+function EntryDetailBody({ desk, entry, preview }: { desk: Desk; entry: CouncilEntry; preview?: CouncilPreview }) {
   const { t, i18n } = useTranslation("council");
   const { board } = desk;
   const { id, sessionId, runId, buildId, projectId } = entry;
@@ -93,7 +105,7 @@ function EntryDetailBody({ desk, entry }: { desk: Desk; entry: CouncilEntry }) {
       {!stale && original && <Row title={original.title} note={t("originalWork")} onClick={() => desk.go({ kind: "entry", entry: original })} />}
       <Fact label={t("accept")} text={entry.accept} />
       <Fact label={t("evidence")} text={entry.evidence} />
-      {!stale && !board.problem && entry.kind === "work" && <WorkEvidence key={board.peer?.bridgeInstanceId} entry={entry} desk={desk} />}
+      {!stale && !board.problem && entry.kind === "work" && <WorkEvidence key={board.peer?.bridgeInstanceId} preview={preview} entry={entry} desk={desk} />}
       <WorkControl desk={desk} entry={entry} />
       {entry.kind === "result" && !excerpt && <small>{t("noPreview")}</small>}
       {sessionId && !(board.snapshot.workControl && board.snapshot.entries.find(row => row.id === id)?.control && entry.kind === "work" && runId && !stale) && <SourceLink desk={desk} sessionId={sessionId} disabled={stale} />}

@@ -450,6 +450,24 @@ export function CouncilSettings({ council }: { council: Council }) {
           <Switch label={t("startup")} checked={council.home} disabled={!council.writable} onChange={council.setHome} />
         </div>
       )}
+      {enabled && snapshot?.chat && (
+        <label className="cc-coordinator">
+          <span className="cc-grow">
+            <strong>{t("chat.model")}</strong>
+            <small>{t("chat.modelHint", { host: council.host })}</small>
+          </span>
+          <select
+            aria-label={t("chat.model")}
+            value={snapshot.chat.model}
+            disabled={!council.writable || council.locked({ op: "setChatModel", model: "", revision: snapshot.chat.revision })}
+            onChange={event => void council.mutate({ op: "setChatModel", model: event.target.value, revision: snapshot.chat!.revision })}
+          >
+            <option value="">{t("defaultModel")}</option>
+            {snapshot.chat.model && !(snapshot.chat.models ?? snapshot.models).includes(snapshot.chat.model) && <option disabled value={snapshot.chat.model}>{snapshot.chat.model}</option>}
+            {(snapshot.chat.models ?? snapshot.models).map(model => <option key={model}>{model}</option>)}
+          </select>
+        </label>
+      )}
       <Status council={council} />
       {enabled && snapshot && (snapshot.autoIntent === true
         ? <Permissions key={key} council={council} />

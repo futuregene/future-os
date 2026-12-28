@@ -1,4 +1,4 @@
-import type { CouncilAttention, CouncilEntry, CouncilProject, CouncilQuestion, CouncilSession } from "@future-os/remote-protocol";
+import type { CouncilAttention, CouncilChatCard, CouncilChatMessage, CouncilEntry, CouncilProject, CouncilQuestion, CouncilSession } from "@future-os/remote-protocol";
 import type { Board } from "./useCouncil";
 import type { Discovery } from "./useDiscovery";
 import { councilBrief, councilIsDelivery, councilWaitingSession } from "@future-os/remote-protocol";
@@ -6,11 +6,12 @@ import { councilBrief, councilIsDelivery, councilWaitingSession } from "@future-
 export { councilIsDelivery as delivered } from "@future-os/remote-protocol";
 
 export type Question = CouncilSession & { question: CouncilQuestion; context: ReturnType<typeof councilBrief>; project?: CouncilProject; reminder?: CouncilAttention };
-export type Tab = "today" | "all" | "projects" | "results" | "running";
+export type Tab = "chat" | "today" | "all" | "projects" | "results" | "running";
 export type Detail
   = | { kind: "review"; questions: Question[] }
     | { kind: "session" | "project"; id: string }
-    | { kind: "entry"; entry: CouncilEntry }
+    | { kind: "entry"; entry: CouncilEntry; artifactId?: string }
+    | { kind: "memory"; card: CouncilChatCard }
     | { kind: "receipts" | "pile" | "decisions" | "activity" };
 
 export interface Desk {
@@ -19,6 +20,7 @@ export interface Desk {
   workspacePaths: string[];
   go: (detail: Detail) => void;
   back: () => void;
+  quote?: (message: Pick<CouncilChatMessage, "id" | "revision">) => void;
   conversation: (sessionId: string, opener: HTMLElement) => void;
 }
 

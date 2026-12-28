@@ -10,8 +10,8 @@ import { councilError, councilRequest, peerKey, targetIssue } from "./client";
 import { Book, lockKey, storageKey } from "./outbox";
 
 type Inspection = {
-  [Op in "preview" | "suggest" | "discoverProjects"]: Omit<Extract<CouncilRequest, { op: Op }>, "scopeId">;
-}["preview" | "suggest" | "discoverProjects"];
+  [Op in "preview" | "suggest" | "discoverProjects" | "chatHistory"]: Omit<Extract<CouncilRequest, { op: Op }>, "scopeId">;
+}["preview" | "suggest" | "discoverProjects" | "chatHistory"];
 
 interface Projection {
   account: Map<string, Book>;
@@ -120,6 +120,7 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
     }
   }, [active, project, page, reload]);
 
+  const awaitingReply = snapshot?.chat?.messages.some(m => m.state === "pending" && !m.id.startsWith("entry:"));
   usePolling(async () => {
     if (readingRef.current || sendingRef.current)
       return;
@@ -183,7 +184,7 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
         setChecking(false);
       }
     }
-  }, active ? 15_000 : 60_000, {
+  }, active ? (awaitingReply ? 2500 : 15_000) : 60_000, {
     enabled: signedIn && !issue && !!(preference || preferenceError),
     deps: [account, target, peer?.bridgeInstanceId, project, page, active, reload],
   });
@@ -235,7 +236,9 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
       return;
     if (change.op !== "enable" && (!current.enabled || !snapshot))
       return;
-    if ((change.op === "answer" || change.op === "submit") && !canSend)
+    if ((change.op === "chat" || change.op === "setChatModel") && !snapshot?.chat)
+      return;
+    if ((change.op === "answer" || change.op === "submit" || change.op === "chat") && !canSend)
       return;
     const { scopeId, book } = current;
     const requestId = crypto.randomUUID();
@@ -262,7 +265,7 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
       setProjection({ ...current, enabled: result.enabled, automationDefaults: result.automationDefaults, briefKeys: result.briefKeys, snapshot: result.enabled ? result : undefined, memoryProject: undefined, at: Date.now() });
       if (!receipt)
         throw new Error("COUNCIL_NO_RECEIPT");
-      setNotice(message(receiptNotice(receipt)));
+      setNotice(change.op === "chat" && receipt.status === "saved" ? undefined : message(receiptNotice(receipt)));
       // A successful caller may reset its editor or navigate away. A later
       // edit owns this slot now; the receipt still belongs on the board.
       return unchanged ? receipt : undefined;
@@ -274,8 +277,9 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
       // Scope/transport/projection failures are possible after admission.
       // Only explicit pre-admission refusals can release without a receipt.
       const reason = /\bCOUNCIL_[A-Z_]+\b/.exec(String(error))?.[0].slice("COUNCIL_".length);
-      // Enabling review probes the model catalog before the host reserves a receipt.
-      const catalogOffline = change.op === "setReviewPolicy" && change.mode !== "off" && reason === "AGENT_UNAVAILABLE";
+      // These model probes precede receipt reservation. A failure after
+      // admission is always reported as unknown, never as a catalog error.
+      const catalogOffline = reason === "AGENT_UNAVAILABLE" && ((change.op === "setReviewPolicy" && change.mode !== "off") || change.op === "chat" || change.op === "setChatModel");
       if (reason && (catalogOffline || /^(?:CONFLICT|INVALID|STALE|NOT_FOUND|AUTH_REQUIRED|FORBIDDEN|MODEL_UNAVAILABLE|PAUSED|TRIAL_BLOCKED|DUTY_BLOCKED|MEMORY_BLOCKED)$/.test(reason) || (change.op === "snooze" && reason === "LIMIT") || (change.op === "controlDuty" && reason === "EXPIRED")))
         book.reconcile([{ requestId, status: "rejected" }]);
       if (code === "access")
