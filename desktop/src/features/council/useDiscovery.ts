@@ -97,8 +97,9 @@ export function useDiscovery(council: Council, visible: boolean, projects: boole
       setPendingTarget(undefined);
       setData(next);
       setLoaded(snapshot);
-      if (next.state === "skipped")
+      if (next.state === "skipped") {
         navigate("today");
+      }
       else if ((generating || paid) && next.state === "ready") {
         // Open the results on return from a scan, not on ordinary tab visits.
         setShowResults(true);

@@ -72,10 +72,10 @@ export function Projects({ desk }: { desk: Desk }) {
   const projects = councilProjectList(desk.board.snapshot, order);
   const ideas = desk.discovery?.data.groups ?? councilProjectIdeas(desk.board.snapshot);
   const [expanded, setExpanded] = useState(!!projects.length && !!desk.discovery?.showResults);
-  const panel = useRef<HTMLDivElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (expanded)
-      panel.current?.scrollIntoView?.({ block: "nearest" });
+      panelRef.current?.scrollIntoView?.({ block: "nearest" });
   }, [expanded]);
   const unassigned = sessions.filter(item => !owner(desk.board, item.id));
   return (
@@ -114,7 +114,7 @@ export function Projects({ desk }: { desk: Desk }) {
         </div>
       )}
       {(!projects.length || expanded) && (
-        <div ref={panel}>
+        <div ref={panelRef}>
           <ProjectIdeas desk={desk} ideas={ideas} />
         </div>
       )}
