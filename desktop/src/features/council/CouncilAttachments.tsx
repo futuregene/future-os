@@ -20,6 +20,7 @@ interface Options {
   onChange: (files: MessageAttachment[]) => void;
   disabled: boolean;
   enabled: boolean;
+  retained?: (path: string) => boolean;
 }
 
 // Same clipboard copy budget as the chat composer. Local paths need no copy.
@@ -48,7 +49,7 @@ function discard(path: string) {
   void deleteTempAttachment(path).catch(() => {});
 }
 
-export function useCouncilAttachments({ files, onChange, disabled, enabled }: Options) {
+export function useCouncilAttachments({ files, onChange, disabled, enabled, retained }: Options) {
   const { t } = useTranslation("agent");
   const triggerRef = useRef<HTMLButtonElement>(null);
   const live = useCommittedRef(files);
@@ -225,7 +226,7 @@ export function useCouncilAttachments({ files, onChange, disabled, enabled }: Op
       return;
     const data = event.clipboardData;
     const paths = localPathsFromUriList(data.getData("text/uri-list"));
-    if (!paths.length && data.getData("text/plain"))
+    if (!paths.length && !data.files?.length && data.getData("text/plain"))
       return;
     event.preventDefault();
     const clipboard = data.files?.length ? Array.from(data.files) : Array.from(data.items ?? []).flatMap(item => item.kind === "file" ? item.getAsFile() ?? [] : []);
@@ -236,7 +237,7 @@ export function useCouncilAttachments({ files, onChange, disabled, enabled }: Op
     if (!active())
       return;
     publish(live.current.filter(item => item.path !== file.path));
-    if (file.temporary)
+    if (file.temporary && !retained?.(file.path))
       discard(file.path);
     setError(undefined);
   }

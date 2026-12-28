@@ -246,6 +246,25 @@ it("rotates beyond 32 unresolved IDs and releases only the matching terminal", a
   expect(writes()).toHaveLength(0);
 });
 
+it("restores file-only drafts and releases promoted clipboard files only after their last accepted use", () => {
+  const book = new Book(host.scopeId, "files", vi.fn());
+  const other = JSON.stringify(["composer", "other"]);
+  const files = [{ name: "pasted.png", kind: "image", path: "/temp/pasted.png", temporary: true }, { name: "keep.pdf", kind: "file", path: "/work/keep.pdf" }];
+  book.drafts.set(key, { ...initial, files });
+  const restored = new Book(host.scopeId, "files", vi.fn());
+  expect(restored.drafts.get(key)).toMatchObject({ files });
+  restored.drafts.set(other, { ...initial, files });
+  restored.reserve(change, "first", key);
+  restored.reconcile([{ requestId: "first", status: "unknown" }]);
+  restored.reconcile([{ requestId: "first", status: "accepted" }]);
+  restored.reserve(change, "second", other);
+  restored.reconcile([{ requestId: "second", status: "rejected" }]);
+  expect(ipc).not.toHaveBeenCalled();
+  restored.reserve(change, "third", other);
+  restored.reconcile([{ requestId: "third", status: "accepted" }]);
+  expect(ipc).toHaveBeenCalledExactlyOnceWith("delete_temp_attachment", { path: "/temp/pasted.png" });
+});
+
 it("restores an unsent answer only to its pairing and question, without persisting context", async () => {
   await render();
   const item = questionFor(council as Board, host.sessions[0]!)!;

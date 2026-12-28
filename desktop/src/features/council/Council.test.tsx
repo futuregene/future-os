@@ -3690,6 +3690,22 @@ describe("automatic composer", () => {
     expect(find<HTMLTextAreaElement>(text).value).toBe("");
   });
 
+  it("does not restore removed files when text input arrives in the same render batch", async () => {
+    local.submitAttachments = true;
+    pickFiles.mockResolvedValue(["/docs/guide.pdf"]);
+    await render();
+    await click("Attach files");
+    const editor = find<HTMLTextAreaElement>(text);
+    await act(async () => {
+      button("Remove guide.pdf").click();
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(editor, "Only this text");
+      editor.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(container.querySelector(".cc-file-chip")).toBeNull();
+    await click(en.submit.delegate);
+    expect(mutations()[0]!.input).not.toHaveProperty("attachments");
+  });
+
   it("honors explicit discussion and notes without charging on older hosts", async () => {
     local.decider = { enabled: true, revision: 1 };
     await render();

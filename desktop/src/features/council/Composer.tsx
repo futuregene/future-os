@@ -67,17 +67,19 @@ function Input({ desk, target, draftKey, expanded, open, select, entry, projectL
   const { text, accept, model, phase, refs, involvement = "delegate", files = noFiles } = draft;
   const automatic = !pinned && !refs.length && !model && !accept && phase === "implement" && involvement === "delegate";
   const { local: intent, cloud, check, checking, uncertain, send } = useComposerIntent(board, draftKey, draft, automatic, target.projectId || undefined);
+  // Picker results, removals and text input can land before the next render.
+  // Merge each change into the current slot, not a captured draft.
+  function patch(change: Partial<typeof draft>) {
+    const latest = board.book.drafts.get(draftKey) as typeof draft | undefined;
+    update({ ...(latest ?? draft), ...change });
+  }
   const supportsFiles = !board.target && board.snapshot.submitAttachments === true;
   const attachments = useCouncilAttachments({
     files,
     enabled: supportsFiles,
     disabled: board.busy || checking,
-    onChange: (next) => {
-      // A picker can resolve after another keystroke. Update the live slot,
-      // not the stale text from when the dialog was opened.
-      const latest = board.book.drafts.get(draftKey) as typeof draft | undefined;
-      update({ ...(latest ?? draft), files: next });
-    },
+    retained: path => board.book.retainsFile(path),
+    onChange: next => patch({ files: next }),
   });
   const projectId = target.projectId;
   const project = projects.find(item => item.id === projectId);
@@ -132,7 +134,7 @@ function Input({ desk, target, draftKey, expanded, open, select, entry, projectL
 
   function customize(change: Partial<typeof draft>) {
     setConsent(undefined);
-    update({ ...draft, ...change });
+    patch(change);
   }
 
   async function dispatch(decision: Decision) {
@@ -263,7 +265,7 @@ function Input({ desk, target, draftKey, expanded, open, select, entry, projectL
           aria-describedby={footnoteId}
           placeholder={t(board.problem ? "draftOnly" : `prompt.${intent}`)}
           disabled={board.busy}
-          onChange={e => update({ ...draft, text: e.target.value })}
+          onChange={e => patch({ text: e.target.value })}
           onKeyDown={(e) => {
             if (!e.nativeEvent.isComposing && e.keyCode !== 229 && e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
               e.preventDefault();
@@ -287,7 +289,7 @@ function Input({ desk, target, draftKey, expanded, open, select, entry, projectL
           ? <small>{[t("intentCost"), mayChooseModel && t("intentModelCost")].filter(Boolean).join(" ")}</small>
           : mayChooseModel && <small>{t("decider.dispatch")}</small>}
         {work && crossing && !advanced && <small className="cc-warn">{t(crossProject ? "sharing" : "checkSharing")}</small>}
-        {(!!board.target || !!text || pinned || !!project || invalid || blocked || board.problem || advanced) && [board.host, ...(invalid ? [t("conflict")] : destination), work && blocked && t("blocked"), work && stale && t("conflict"), work && referenceTitles.join(" / "), board.problem && t("draftOnly")].filter(Boolean).join(" · ")}
+        {(!!board.target || readOnly || pinned || !!project || invalid || blocked || board.problem || advanced) && [board.host, ...(invalid ? [t("conflict")] : destination), work && blocked && t("blocked"), work && stale && t("conflict"), work && referenceTitles.join(" / "), board.problem && t("draftOnly")].filter(Boolean).join(" · ")}
         {!projectLocked && projectId && <button type="button" className="cc-link" onClick={() => select({ projectId: "", sessionId: "", cwd: "" })}>{t("autoTarget")}</button>}
       </div>
     </>
