@@ -58,9 +58,12 @@ export function lockKey(change: CouncilMutation) {
     // Both first-use choices share the original enable reservation.
     case "enable": return operationKey({ op: "enable", enabled: change.enabled });
     case "resumeLocalFiling": return JSON.stringify(["setAutoOrganize"]);
-    // A lost bulk receipt must also fence single adds (and vice versa).
-    // Never persist the reviewed project names, sessions or stamps.
+    // Adding or dismissing may change the entire reviewed list. Share the
+    // reservation, without persisting any names, sessions or stamps.
+    case "dismissSuggestion":
     case "addSuggestedProjects": return JSON.stringify(["createFromSessions"]);
+    case "removeFiledProject":
+    case "removeProject": return JSON.stringify(["removeProject", change.projectId]);
     case "setChatModel":
     case "setReviewPolicy":
     case "setDecider":
@@ -252,17 +255,21 @@ export class Book {
   hasPending(change: CouncilMutation) {
     if (this.pending.has(lockKey(change)))
       return true;
-    // The old key serialized the entire control, including revision and
-    // action. Keep all original request IDs until each one is settled.
-    return change.op === "controlDuty" && [...this.pending.values()].some((item) => {
-      if (item.op !== "controlDuty" || item.key.startsWith("["))
+    // Older journals serialized the entire control, including revision and
+    // action. Keep original request IDs until each one is settled.
+    const removal = change.op === "removeProject" || change.op === "removeFiledProject";
+    if (!removal && change.op !== "controlDuty")
+      return false;
+    const id = removal ? change.projectId : change.id;
+    return [...this.pending.values()].some((item) => {
+      if (item.op !== (removal ? "removeProject" : "controlDuty") || item.key.startsWith("["))
         return false;
       try {
-        const { id } = JSON.parse(item.key);
-        return !id || id === change.id;
+        const legacy = JSON.parse(item.key);
+        return !legacy.id || legacy.id === id;
       }
       catch {
-        return true; // No way to tell which duty an opaque old lock belongs to.
+        return true; // No way to identify the object in an opaque old lock.
       }
     });
   }

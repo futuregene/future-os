@@ -92,6 +92,27 @@ function FindRelated({ c, project, find }: Pick<ScreenProps, "c"> & { project: C
   </View>;
 }
 
+function RemoveProject({ c, project, back, covered, empty }: Pick<ScreenProps, "c" | "back"> & {
+  project: CouncilProject; covered: boolean; empty: boolean;
+}) {
+  const w = useWords();
+  const filed = project.detachable === true;
+  const disabled = covered || (!filed && !empty) || c.aging || c.blocked("removeProject");
+  const ask = useCouncilConfirm(c, disabled, project);
+  const label = filed ? w("删除项目", "Delete project") : w("删除空项目", "Remove empty project");
+  function confirm() {
+    const detail = w("将删除项目分组、工作方向和项目记忆。原会话和文件都会保留。",
+      "The project grouping, workstreams and project memory will be deleted. Conversations and files will be kept.");
+    ask(w("删除项目及记忆？", "Delete project and memory?"), `${project.name}\n${detail}`, () => {
+      if (Date.now() - c.synced >= 60_000) return;
+      const { id: projectId, revision } = project;
+      void c.send(filed ? { op: "removeFiledProject", projectId, revision }
+        : { op: "removeProject", id: projectId, projectId, revision }, "removeProject").then(r => { if (r?.status === "saved") back(); });
+    }, label);
+  }
+  return <Action danger testID="council-remove-project" disabled={disabled} label={label} onPress={confirm} />;
+}
+
 export function Project({ c, projectId, push, back, covered, find }: ScreenProps & { projectId: string; covered: boolean; find?: Find }) {
   const s = useStyles(); const w = useWords(); const l = labels(w);
   const p = c.data.projects.find(x => x.id === projectId);
@@ -181,9 +202,7 @@ export function Project({ c, projectId, push, back, covered, find }: ScreenProps
           onPress={() => confirmAction(w, w("解除旧版会话绑定？", "Remove legacy conversation link?"), `${c.host} · ${p.name} · ${titles.get(item.sourceId) ?? item.sourceId} · ${item.title}`,
             () => void c.send({ op: "controlDuty", id: item.id, revision: item.revision, action: "end" }))} />)}
       </>}
-      <Action danger disabled={!!p.sessionIds.length || !!entries.length || !!bindings.length || c.blocked("removeProject")} label={w("删除空项目", "Remove empty project")} onPress={() => confirmAction(w, w("删除项目及记忆？", "Delete project and memory?"), `${c.host} · ${p.name}`, () => {
-        void c.send({ op: "removeProject", id: projectId, projectId, revision: p.revision }).then(r => { if (r) back(); });
-      })} />
+      <RemoveProject c={c} project={p} back={back} covered={covered} empty={!p.sessionIds.length && !entries.length && !bindings.length} />
     </Disclosure>
     <Card>
       <Text style={s.title}>{w("简报与范围", "Brief and scope")}</Text>

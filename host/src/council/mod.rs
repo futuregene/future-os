@@ -24,6 +24,7 @@ mod ledger;
 mod memory;
 mod policy;
 mod reader;
+mod removal;
 mod results;
 mod reviewer;
 mod routing;
@@ -201,6 +202,7 @@ fn open(path: &Path) -> Result<Connection> {
     reviewer::init(&db)?;
     control::init(&db)?;
     chat::init(&db)?;
+    removal::init(&db)?;
     db.set_transaction_behavior(TransactionBehavior::Deferred);
     Ok(db)
 }
@@ -309,6 +311,7 @@ fn history_view(
     control::project(&tx, &mut view)?;
     artifacts::project(&tx, &mut view)?;
     merge(&mut view, care::snapshot(&tx)?)?;
+    removal::project(&tx, &mut view)?;
     merge(&mut view, policy::snapshot(&tx)?)?;
     view["modelStats"] = Value::Array(policy::profiles(&tx)?);
     merge(&mut view, learning::snapshot(&tx)?)?;
@@ -432,20 +435,8 @@ fn apply(tx: &Transaction<'_>, req: &Value, local: bool, probed: &[Value]) -> Re
             }
             ledger::apply(tx, req)
         }
-        "removeProject" => {
-            let pid = field(req, "projectId")?;
-            if items(&care::snapshot(tx)?, "duties")?
-                .iter()
-                .any(|d| d["projectId"] == pid && d["state"] != "ended")
-            {
-                return Err("COUNCIL_DUTY_BLOCKED".into());
-            }
-            learning::apply(tx, req)?;
-            let receipt = ledger::apply(tx, req)?;
-            memory::apply(tx, req)?;
-            policy::apply(tx, req)?;
-            Ok(receipt)
-        }
+        "removeProject" | "removeFiledProject" => removal::remove(tx, req),
+        "dismissSuggestion" => removal::dismiss(tx, req),
         "participation" | "mark" | "feedback" => ledger::apply(tx, req),
         "forgetEntry" => {
             let receipt = ledger::apply(tx, req)?;

@@ -203,6 +203,7 @@ impl Claim {
 fn untouched(db: &Connection, id: &str) -> Result<bool> {
     db.prepare_cached(
         "SELECT NOT EXISTS(SELECT 1 FROM council_memberships WHERE session_id=?1)
+            AND NOT EXISTS(SELECT 1 FROM council_ignored_suggestions WHERE session=?1)
             AND NOT EXISTS(SELECT 1 FROM council_suggested_streams WHERE session=?1)
             AND (EXISTS(SELECT 1 FROM council_suggested_streams) OR NOT EXISTS(
                 SELECT 1 FROM council_suggestions g,json_each(g.members) member
@@ -544,7 +545,8 @@ async fn read(inputs: Vec<Input>, projects: &[Project]) -> Vec<Evidence> {
             };
             let directions = topic
                 .as_ref()
-                .map(|t| cluster::local_streams(&doc, &t.name))
+                .and_then(|t| projects.iter().find(|p| p.name == t.name))
+                .map(|p| super::directions::known(&doc, &p.name, &p.streams))
                 .unwrap_or_default();
             Some(Evidence {
                 id,
@@ -709,8 +711,7 @@ fn explicit_projects(novel: &[planner::Input], catalog: &[Project]) -> planner::
     for item in novel {
         let doc = matching::offline(item);
         if let Some(topic) = cluster::local_topic(&doc, &all).filter(|t| t.strong) {
-            plan.streams
-                .insert(item.id.clone(), cluster::local_streams(&doc, &topic.name));
+            // One new chat cannot establish a recurring direction.
             planner::merge(
                 &mut plan.groups,
                 vec![cluster::Group {
@@ -894,7 +895,8 @@ async fn refresh_members(
                     tags.remove(&doc.id)
                 } else {
                     let input = super::local_document(doc.id.clone(), &row, true);
-                    Some(cluster::local_streams(&input, &project.name))
+                    let matched = super::directions::known(&input, &project.name, &project.streams);
+                    (!matched.is_empty()).then_some(matched)
                 };
             result.push(Update {
                 session: doc.id,

@@ -18,6 +18,33 @@ fn setup() -> Connection {
 }
 
 #[test]
+fn a_dismissed_chat_is_not_reintroduced_by_background_or_global_scans() {
+    let db = setup();
+    db.execute(
+        "INSERT INTO council_ignored_suggestions VALUES('declined')",
+        [],
+    )
+    .unwrap();
+    assert!(!untouched(&db, "declined").unwrap());
+    assert!(untouched(&db, "new").unwrap());
+    assert!(super::super::assigned(&db).unwrap().contains("declined"));
+    db.execute_batch("UPDATE council_discovery SET generation='manual'; INSERT INTO council_find VALUES('manual','p',1);").unwrap();
+    assert!(!super::super::assigned(&db).unwrap().contains("declined"));
+    assert!(!untouched(&db, "declined").unwrap());
+    db.execute("INSERT INTO council_memberships VALUES('declined','p')", [])
+        .unwrap();
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM council_ignored_suggestions",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+}
+
+#[test]
 fn text_only_default_waits_for_ready_and_never_inherits_model_consent() {
     let mut db = setup();
     db.execute_batch("UPDATE council_decider SET enabled=1,revision=4")

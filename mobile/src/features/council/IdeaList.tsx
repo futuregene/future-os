@@ -85,6 +85,17 @@ export function IdeaList({ c, groups, generation, minNewSessions, stale, toolbar
       const size = row.versioned || edit.excluded.length ? selected.length : sessions.length;
       const count = w(`${size} 段会话`, size === 1 ? "1 chat" : `${size} chats`);
       const blocked = locked || invalid || unsupported;
+      const canDismiss = c.data.canDismissSuggestions === true && !!generation && generation === group.generation;
+      const remove = w("移除建议", "Remove suggestion");
+      function dismiss() {
+        if (!canDismiss || locked || stale) return;
+        ask(w("移除这条建议？", "Remove this suggestion?"), w(
+          `将移除「${group.name}」的整条建议（${sessions.length} 段会话），不会删除已有项目或原会话。`,
+          `Remove the entire suggestion for ${group.name} (${sessions.length} ${sessions.length === 1 ? "chat" : "chats"}). Existing projects and conversations will be kept.`), () => {
+          // Reserve the same slot as Add all, including after a lost reply.
+          if (Date.now() - c.synced < 60_000) void c.send({ op: "dismissSuggestion", generation, name: group.name }, "createFromSessions");
+        }, remove);
+      }
       function update(patch: Partial<Edit>) {
         setReview(prev => ({ ...prev, edits: { ...prev.edits, [key]: { ...edit, ...patch } } }));
       }
@@ -126,7 +137,10 @@ export function IdeaList({ c, groups, generation, minNewSessions, stale, toolbar
             })}
           </ScrollView>
           {c.aging && <Text style={s.warn}>{w("请先点「核对」更新会话。", "Tap Check to refresh conversations first.")}</Text>}
-          <Action primary label={adding ? w(`加入「${title}」`, `Add to ${title}`) : w("创建项目", "Create project")} disabled={blocked} onPress={create} />
+          <View style={s.wrap}>
+            <Action primary label={adding ? w(`加入「${title}」`, `Add to ${title}`) : w("创建项目", "Create project")} disabled={blocked} onPress={create} />
+            {canDismiss && <Action danger testID="council-dismiss-suggestion" label={remove} disabled={locked || !!stale} onPress={dismiss} />}
+          </View>
         </Card>}
       </View>;
     })}

@@ -176,9 +176,16 @@ export function councilShotRequest(zh: boolean, search = globalThis.window?.loca
       ];
     }
   }
-  if (flash === "1" || flash === "ready") {
+  if (flash === "1" || flash === "ready" || flash === "running") {
     scene.defaultDiscovery = true;
     scene.addSuggestedProjects = true;
+    scene.canDismissSuggestions = true;
+  }
+  if (flash === "ready") {
+    scene.projects.push({ id: "maps", name: zh ? "徒步地图" : "Trail maps", detachable: true, sessionIds: ["route", "signs"],
+      revision: 2, participation: "explore", paused: false, goal: "", description: "", brief: "" });
+    scene.sessions.push(...["route", "signs"].map((id, i) => ({ id, status: "idle" as const, cwd: "Maps", updatedAtMs: scene.sessions[0]!.updatedAtMs - 3600000,
+      title: i ? (zh ? "核对路标" : "Check signs") : (zh ? "标注徒步路线" : "Map the trail") })));
   }
   if (params.get("decider") === "1" || scene.defaultDiscovery) {
     scene.decider = { enabled: scene.defaultDiscovery || params.get("enabled") === "1", revision: 1 };
@@ -186,9 +193,10 @@ export function councilShotRequest(zh: boolean, search = globalThis.window?.loca
   }
   if (ready || scene.decider) {
     const first = flash === "1";
-    scene.discovery = { state: first ? "new" : ready ? "ready" : "skipped", generation: first ? "" : "sample",
+    scene.discovery = { state: first ? "new" : flash === "running" ? "running" : ready ? "ready" : "skipped", generation: first ? "" : "sample",
       total: first ? 0 : 1, processed: first ? 0 : 1, messages: first ? 0 : 2, ...(flash === "ready" && { method: "defaultModel" }),
       failed: 0, partial: 0, excluded: 0, count: ready ? 1 : 0, page: 0, pages: first ? 0 : 1, stale: 0, groups: [],
+      ...(flash === "running" && { total: 458, processed: 120, pages: 0 }),
       ...(flash === "ready" && { count: 7, pages: 2, total: 117, processed: 117, minNewSessions: 3 }) };
   }
   if (params.get("controls") === "1") {
@@ -256,7 +264,7 @@ export function councilShotRequest(zh: boolean, search = globalThis.window?.loca
     if (request.op === "snapshot") return scene;
     if (request.op === "discoverProjects" && scene.discovery && (request.action === "poll" || (scene.decider && request.action === "restart") || scene.defaultDiscovery)) {
       if (request.action === "skip") return { ...scene, discovery: { ...scene.discovery, state: "skipped", count: 0, method: undefined } };
-      if (request.action === "poll" && !scene.discovery.count && !scene.defaultDiscovery) return scene;
+      if (request.action === "poll" && (flash === "running" || (!scene.discovery.count && !scene.defaultDiscovery))) return scene;
       const project = scene.projects[0]!;
       const paid = scene.defaultDiscovery && !request.projectId && request.discoveryRevision === scene.decider?.revision;
       const discovery = request.action === "poll" ? scene.discovery : { ...scene.discovery, generation: "rescan", targetId: request.projectId,
@@ -264,9 +272,13 @@ export function councilShotRequest(zh: boolean, search = globalThis.window?.loca
       if (scene.defaultDiscovery && !request.projectId) {
         const generation = request.action === "poll" ? request.generation : discovery.generation;
         const batch = (name: string, length: number, offset = 0) => ({ name, generation,
+          workstreams: name === "FutureOS" ? (zh ? ["移动端体验", "远程连接"] : ["Mobile experience", "Remote connections"]) : undefined,
           sessions: Array.from({ length }, (_, i) => {
             const id = `${name}-${offset + i + 1}`;
-            return { id, cwd: name, status: "idle" as const, title: `${name} · ${zh ? "工作记录" : "Work notes"} ${offset + i + 1}`,
+            const examples = zh ? ["优化手机端会话列表", "修复断线重连", "调整输入框高度", "配对后同步会话"]
+              : ["Improve the mobile chat list", "Reconnect after a dropout", "Resize the composer", "Sync chats after pairing"];
+            const title = name === "FutureOS" && examples[offset + i] || `${name} · ${zh ? "工作记录" : "Work notes"} ${offset + i + 1}`;
+            return { id, cwd: name, status: "idle" as const, title,
               submitStamp: `sample-${id}`, updatedAtMs: scene.sessions[0]!.updatedAtMs };
           }) });
         const page = request.page ?? 0;

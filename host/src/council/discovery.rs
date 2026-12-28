@@ -3,8 +3,10 @@
 //! survive a run. Verify visibility again for every page, even after a restart.
 mod classify;
 mod cluster;
+mod directions;
 mod global;
 pub(super) mod matching;
+mod reuse;
 use super::decisions::{self, JOB};
 pub(super) mod organize;
 mod planner;
@@ -77,13 +79,17 @@ pub(super) fn init(db: &Connection) -> Result<()> {
         CREATE TABLE IF NOT EXISTS council_suggested_streams(
             session TEXT PRIMARY KEY, position INTEGER NOT NULL REFERENCES council_suggestions(position) ON DELETE CASCADE,
             names TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS council_ignored_suggestions(session TEXT PRIMARY KEY NOT NULL);
+        CREATE TRIGGER IF NOT EXISTS council_ignored_restore AFTER INSERT ON council_memberships
+          BEGIN DELETE FROM council_ignored_suggestions WHERE session=NEW.session_id; END;
         CREATE TRIGGER IF NOT EXISTS council_discovery_off AFTER UPDATE OF enabled ON council_settings
         WHEN NEW.enabled=0 BEGIN
           DELETE FROM council_suggestions;
           UPDATE council_discovery SET generation='', state='new', updated=0, counters='{}';
         END;")
         .map_err(storage)?;
-    matching::init(db)
+    matching::init(db)?;
+    reuse::init(db)
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -209,8 +215,18 @@ fn begin_scan(
         } else {
             "running"
         };
-        tx.execute("DELETE FROM council_suggestions", [])
-            .map_err(storage)?;
+        // A new generation immediately fences old confirmations. Keep only
+        // a validated global review for a possible exact-input replay.
+        if grant.is_none()
+            || current.state != "ready"
+            || !matches!(
+                current.counts.method.as_deref(),
+                Some("defaultModel" | "reused")
+            )
+        {
+            tx.execute("DELETE FROM council_suggestions", [])
+                .map_err(storage)?;
+        }
         // A retry must not lose the startup policy. Refreshing the general
         // review replaces old suggestions, including those from pre-upgrade
         // scans. An explicit search for one project is always an append.
@@ -269,7 +285,7 @@ async fn progress(who: &Account, generation: &str, counts: &Counts) -> Result<()
 
 fn assigned(db: &Connection) -> Result<HashSet<String>> {
     let mut q = db
-        .prepare("SELECT session_id FROM council_memberships")
+        .prepare("SELECT session_id FROM council_memberships UNION ALL SELECT session FROM council_ignored_suggestions WHERE NOT EXISTS(SELECT 1 FROM council_find)")
         .map_err(storage)?;
     let rows = q.query_map([], |r| r.get(0)).map_err(storage)?;
     rows.collect::<rusqlite::Result<_>>().map_err(storage)
@@ -283,15 +299,31 @@ struct Suggestion {
 
 type Streams = HashMap<String, Vec<String>>;
 
+#[cfg(test)]
 fn publish(
+    db: &mut Connection,
+    generation: &str,
+    counts: Counts,
+    plan: planner::Plan,
+    versions: HashMap<String, String>,
+) -> Result<()> {
+    publish_review(db, generation, counts, plan, versions, None)
+}
+
+fn publish_review(
     db: &mut Connection,
     generation: &str,
     mut counts: Counts,
     plan: planner::Plan,
     mut versions: HashMap<String, String>,
+    fingerprint: Option<Vec<u8>>,
 ) -> Result<()> {
     mutate(db, |tx| {
         matching::name(tx)?;
+        tx.execute("DELETE FROM council_suggestions", [])
+            .map_err(storage)?;
+        tx.execute("DELETE FROM council_discovery_key", [])
+            .map_err(storage)?;
         let min = minimum(tx, generation)?;
         let mut seen = assigned(tx)?;
         versions.retain(|id, _| !seen.contains(id));
@@ -355,6 +387,14 @@ fn publish(
             for (id, version) in versions {
                 organize::defer(tx, &id, &version)?;
             }
+        }
+        if let Some(key) = fingerprint.filter(|_| {
+            counts.count > 0
+                && counts.failed == 0
+                && matches!(counts.method.as_deref(), Some("defaultModel" | "reused"))
+        }) {
+            tx.execute("INSERT INTO council_discovery_key VALUES(1,?)", [key])
+                .map_err(storage)?;
         }
         checkpoint(tx, generation, &counts, "ready")
     })
@@ -438,17 +478,9 @@ fn local_plan(docs: Vec<cluster::Document>, known: &HashSet<String>) -> planner:
         })
         .collect();
     let groups = cluster::overview(features, known);
-    for group in &groups {
-        let key = cluster::product_key(&group.name);
-        for id in &group.ids {
-            if let Some(tags) = streams.get_mut(id) {
-                tags.retain(|tag| {
-                    cluster::review_label(tag) && !key.contains(&cluster::product_key(tag))
-                });
-            }
-        }
-    }
-    planner::Plan { groups, streams }
+    let mut plan = planner::Plan { groups, streams };
+    directions::compact(&mut plan);
+    plan
 }
 
 async fn scan(who: &Account, generation: &str, grant: Option<i64>) -> Result<()> {
@@ -682,7 +714,30 @@ async fn collect(
     if counts.failed > 0 && counts.failed + counts.excluded == counts.total {
         return Err(STORAGE.into());
     }
+    let mut fingerprint = None;
     let (plan, versions) = if let Some(revision) = grant {
+        inventory.docs.sort_by(|a, b| a.id.cmp(&b.id));
+        if let Some(model) = selected.as_deref().filter(|_| counts.failed == 0) {
+            let key = reuse::key(&who.scope, revision, model, &inventory, &review);
+            global::check(who, generation, revision).await?;
+            let cached = reuse::lookup(who, generation, key.clone()).await?;
+            fingerprint = Some(key);
+            if let Some(plan) = cached {
+                counts.method = Some("reused".into());
+                let generation = generation.to_owned();
+                return database(who, move |db| {
+                    publish_review(
+                        db,
+                        &generation,
+                        counts,
+                        plan,
+                        inventory.versions,
+                        fingerprint,
+                    )
+                })
+                .await;
+            }
+        }
         let (plan, method) = global::discover(
             who,
             generation,
@@ -701,7 +756,7 @@ async fn collect(
     };
     let generation = generation.to_owned();
     database(who, move |db| {
-        publish(db, &generation, counts, plan, versions)
+        publish_review(db, &generation, counts, plan, versions, fingerprint)
     })
     .await
 }

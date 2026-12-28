@@ -57,6 +57,8 @@ export interface CouncilWorkstream {
   sessionIds: string[];
 }
 export interface CouncilProject {
+  /** Host verified that a filed group can be removed without losing work. */
+  detachable?: true;
   lastActivityMs?: number;
   portrait?: { focus: string[]; recent: { id: string; title: string }[]; workCount: number; delivered: number };
   /** A view over memberships, never a second owner or permission boundary. */
@@ -232,7 +234,7 @@ export interface CouncilImprovement {
 }
 export interface CouncilDiscovery {
   /** A single explicitly requested global scan. No implicit retry or background grant. */
-  method?: 'flash' | 'defaultModel' | 'localFallback' | 'local';
+  method?: 'flash' | 'defaultModel' | 'reused' | 'localFallback' | 'local';
   /** Unassigned conversations with usable user text and an assignable revision. */
   eligible?: number;
   minNewSessions?: number;
@@ -328,6 +330,7 @@ export interface CouncilSnapshot {
   defaultDiscovery?: true;
   /** Can atomically confirm several reviewed suggestions or one large project. */
   addSuggestedProjects?: true;
+  canDismissSuggestions?: true;
   /** Openable roots of live runs, deduplicated by the serving host. Empty is authoritative. */
   runningSessionIds?: string[];
   /** Independent from the inbox: a failed live probe cannot certify an idle machine. */
@@ -385,6 +388,8 @@ export interface CouncilSnapshot {
   agentAvailable: boolean;
 }
 export type CouncilMutation =
+  | { op: 'dismissSuggestion'; generation: string; name: string }
+  | { op: 'removeFiledProject'; projectId: string; revision: number }
   | { op: 'chat'; text: string; quotes?: CouncilChatQuote[]; projectId?: string; revision: number }
   | { op: 'setChatModel'; model: string; revision: number }
   | ({ op: 'setReviewPolicy' } & Omit<CouncilReviewPolicy, 'today' | 'examples' | 'supportsGlobal' | 'shadow' | 'insights'>)

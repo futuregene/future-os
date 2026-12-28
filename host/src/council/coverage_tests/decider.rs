@@ -280,6 +280,20 @@ async fn discovery_uses_the_work_computers_default_once_after_confirmation() {
     assert_eq!(result["groups"][0]["sessions"][0]["id"], "s");
     send(&scope, request).await.unwrap();
     assert_eq!(wait(&scope).await["generation"], result["generation"]);
+    // An explicit rescan is a new generation, unlike replay of the same
+    // request. Do read history again, but don't buy a second classification.
+    let reads = mock.requests_of("get_session_entries").len();
+    send(&scope, json!({"op":"discoverProjects","action":"restart","generation":result["generation"],"discoveryRevision":2})).await.unwrap();
+    let repeated = wait(&scope).await;
+    assert_eq!(repeated["method"], "reused", "{repeated}");
+    assert_ne!(repeated["generation"], result["generation"]);
+    assert_eq!(repeated["groups"][0]["generation"], repeated["generation"]);
+    assert_eq!(
+        repeated["groups"][0]["sessions"],
+        result["groups"][0]["sessions"]
+    );
+    assert_eq!(repeated["groups"][0]["projectId"], p["id"]);
+    assert!(mock.requests_of("get_session_entries").len() > reads);
     assert!(calls(&server).is_empty());
     let posts: Vec<_> = server
         .requests()
