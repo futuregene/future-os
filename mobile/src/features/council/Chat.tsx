@@ -1,8 +1,8 @@
 import type { CouncilChat, CouncilChatMessage, CouncilChatQuote } from "@future-os/remote-protocol";
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ComponentRef, type Ref } from "react";
-import { AppState, Keyboard, Pressable, ScrollView, Text, TextInput, View } from "react-native";
-import { ArrowDown, ArrowUp, CornerUpLeft, Plus, Search, Send, X } from "lucide-react-native";
-import { SelectionSheet } from "../../components/SelectionSheet";
+import { AppState, Keyboard, Pressable, ScrollView, Text, View } from "react-native";
+import { ArrowDown, CornerUpLeft, Search, X } from "lucide-react-native";
+import { ChatComposer, ChatIntro, type ChatRequest } from "./ChatComposer";
 import { ChatRow, QuoteEditor } from "./ChatRow";
 import { destination } from "./ChatDestination";
 import type { ScreenProps } from "./routes";
@@ -41,7 +41,6 @@ export function Chat({ c, push, chat, draftKey, covered, navigation, today }: Sc
   const [results, found] = useState<Page>();
   const [error, warn] = useState("");
   const [editor, edit] = useState<CouncilChatMessage>();
-  const [options, showOptions] = useState(false);
   const [picking, pick] = useState(false);
   const [sources, keep] = useState<CouncilChatMessage[]>([]);
   const [away, setAway] = useState(false);
@@ -60,7 +59,7 @@ export function Chat({ c, push, chat, draftKey, covered, navigation, today }: Sc
   const pending = chat.messages.some(m => m.state === "pending");
   const approvals = c.data.sessions.filter(session => session.status === "approval").length;
   const refresh = c.refresh;
-  const paused = hidden || c.locked || options || picking;
+  const paused = hidden || c.locked || picking;
   useEffect(() => {
     if (paused) return;
     const timer = setTimeout(() => { if (AppState.currentState === "active") void refresh(); }, pending ? 4000 : 30000);
@@ -166,14 +165,11 @@ export function Chat({ c, push, chat, draftKey, covered, navigation, today }: Sc
     return source && (source.revision !== q.revision || (source.projectId && draft?.chatProject && source.projectId !== draft.chatProject));
   });
   const disabled = c.blocked(draftKey) || !c.data.agentAvailable || !draft?.text.trim() || invalid || !!project?.paused;
-  async function send() {
-    if (disabled || !draft) return;
-    const receipt = await c.send({ op: "chat", text: draft.text, revision: chat.revision, projectId: draft.chatProject, ...(quotes.length && { quotes }) }, draftKey);
+  async function send(request: ChatRequest) {
+    const receipt = await c.send(request, draftKey);
     if (receipt?.status === "saved") { keep([]); latest(); }
   }
   const projects = c.data.projects.map(p => ({ value: p.id, label: p.name }));
-  const selectProject = w("选择项目", "Choose project");
-  const delegate = w("直接交代工作", "Delegate directly");
   const searchLabel = w("搜索历史消息", "Search history");
   const backLabel = w("返回原处", "Return to previous position");
   const close = w("关闭", "Close");
@@ -201,10 +197,7 @@ export function Chat({ c, push, chat, draftKey, covered, navigation, today }: Sc
           setAway(!follow.current);
         }}>
         {(page ?? history ?? chat).more && <Action label={w("更早的消息", "Earlier messages")} onPress={() => void older()} disabled={c.locked} />}
-        {!rows.length && <View style={[s.group, { paddingVertical: 36 }]}>
-          <Text style={s.hero}>{w("想先聊点什么？", "What’s on your mind?")}</Text>
-          <Text style={s.text}>{w("这里可以一起想办法，不会修改文件。要直接开工，点输入框旁的加号。", "Talk through ideas here without changing files. Tap + to delegate work directly.")}</Text>
-        </View>}
+        {!rows.length && <ChatIntro chat={chat} />}
         {rows.map((m, i) => <View key={m.id} onLayout={e => {
           if (hidden) return;
           positions.current.set(m.id, e.nativeEvent.layout.y);
@@ -245,7 +238,6 @@ export function Chat({ c, push, chat, draftKey, covered, navigation, today }: Sc
     {!editor && !search && <View style={[s.foot, { borderTopWidth: 0, paddingVertical: 6 }]}>
       {project?.paused && <Text style={s.warn}>{w("项目已暂停", "Project paused")}</Text>}
       {invalid && <Text style={s.warn}>{w("项目或引用已变更，请重新选择。", "Project or quote changed. Choose again.")}</Text>}
-      {!!draft?.chatProject && <Pressable accessibilityRole="button" accessibilityLabel={selectProject} disabled={reserved} onPress={() => pick(true)} style={{ padding: 6 }}><Text style={s.accent} numberOfLines={1}>{project?.name ?? selectProject} ﹀</Text></Pressable>}
       {!!quotes.length && <ScrollView keyboardShouldPersistTaps="handled" style={{ maxHeight: 112 }}>
         {quotes.map(q => {
           const source = known.find(m => m.id === q.id && m.revision === q.revision);
@@ -259,25 +251,8 @@ export function Chat({ c, push, chat, draftKey, covered, navigation, today }: Sc
           </View>;
         })}
       </ScrollView>}
-      <View style={s.inputBar}>
-        <Pressable accessibilityRole="button" accessibilityLabel={w("对话选项", "Chat options")} style={s.touch} onPress={() => showOptions(true)}><Plus color={ink.accent} size={22} /></Pressable>
-        <TextInput testID="chat-input" editable={!reserved} style={[s.field, s.flat, { maxHeight: 128 }]} multiline accessibilityLabel={w("对话消息", "Chat message")} value={draft?.text ?? ""}
-          placeholder={w("和军机处聊聊…", "Message Council…")} placeholderTextColor={ink.muted} onChangeText={text => c.edit(draftKey, { text })} />
-        {!!draft?.text.trim() && <Pressable accessibilityRole="button" accessibilityLabel={delegate} style={s.touch} disabled={disabled}
-          onPress={() => { if (!disabled && c.live()) push({ page: "chatDelegate", draftKey }); }}><Send color={ink.accent} size={18} /></Pressable>}
-        <Pressable testID="chat-send" accessibilityRole="button" accessibilityLabel={w("发送消息", "Send message")} disabled={disabled} accessibilityState={{ disabled }}
-          style={[s.touch, { backgroundColor: disabled ? ink.wash : ink.accent, borderRadius: 14 }]} onPress={() => void send()}><ArrowUp size={21} color={disabled ? ink.accent : ink.page} /></Pressable>
-      </View>
+      <ChatComposer data={c.data} draft={draft} editable={!reserved} disabled={disabled} picking={picking} pick={pick}
+        edit={patch => c.edit(draftKey, patch)} warn={warn} send={send} />
     </View>}
-    {(options || picking) && <SelectionSheet key={picking ? "project" : "options"} visible title={picking ? selectProject : w("对话选项", "Chat options")} closeLabel={close} emptyLabel={w("暂无项目", "No projects")} selectedValue={picking ? draft?.chatProject ?? "" : null}
-      options={picking ? [{ value: "", label: w("不指定项目", "No project") }, ...projects] : [{ value: "delegate", label: delegate, description: w("核对后直接开始，不必先聊。", "Review and start without a chat round.") }, { value: "project", label: selectProject }]}
-      onClose={() => { if (picking) pick(false); else showOptions(false); }} onSelect={value => {
-        if (reserved) return;
-        if (picking && quotes.length && value !== (draft?.chatProject ?? "")) warn(w("切换项目前，请先移除已选引用。", "Remove the quotes before changing projects."));
-        else if (picking) c.edit(draftKey, { chatProject: value || undefined });
-        else if (value === "project") pick(true);
-        else if (!disabled && c.live()) push({ page: "chatDelegate", draftKey });
-        else warn(w("请先写下要交代的工作。", "Describe the work first."));
-      }} />}
   </View>;
 }

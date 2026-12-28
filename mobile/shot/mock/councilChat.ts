@@ -28,7 +28,7 @@ export function demoChat(scene: CouncilSnapshot, zh: boolean, summer = false) {
       cards: [{ kind: "brief", id: question.id, sessionId: cover.id, projectId, runId: cover.runId, title: question.title }] },
   ];
   scene.models = ["future/gpt-6.3-astra", "future/gpt-6.2"];
-  scene.chat = { messages: all.slice(2), more: true, before: 2, model: scene.models[0]!, revision: 1 };
+  scene.chat = { automatic: true, messages: all.slice(2), more: true, before: 2, model: scene.models[0]!, revision: 1 };
   return (board: CouncilSnapshot, req: CouncilRequest): CouncilSnapshot | undefined => {
     const chat = board.chat!;
     if (req.op === "chatHistory") {

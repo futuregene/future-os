@@ -17,7 +17,6 @@ import { Generating, useDiscovery } from "./Discovery";
 import { Board } from "./Board";
 import { Chat, type ChatNavigation } from "./Chat";
 import { ChatDestination } from "./ChatDestination";
-import { ChatDelegate } from "./ChatDelegate";
 import { slot } from "./journal";
 import { Focus } from "./Brief";
 import { WorkProcess, correctionRoute } from "./WorkControl";
@@ -308,8 +307,6 @@ function Detail({ route, covered, find, step, draftKey, resumeChat, ...props }: 
   const { c, push } = props;
   switch (route.page) {
     case "chatCard": return <ChatDestination {...props} visit={route} render={target => <Detail {...props} draftKey={draftKey} resumeChat={resumeChat} route={target} covered={covered} find={find} />} />;
-    case "chatDelegate": return route.draftKey === draftKey && c.data.chat ? <ChatDelegate c={c} draftKey={draftKey} back={props.back} />
-      : <Unavailable onBack={props.back} />;
     case "focus": return <Focus {...props} step={step} covered={covered} batch={route.batch} />;
     case "compose": return <Compose {...props} target={route.target} onDelivered={route.onDelivered} />;
     case "work": return <WorkProcess {...props} route={route} />;

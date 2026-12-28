@@ -8,13 +8,11 @@ import { Action, Card, Content, Pick as Picker, useStyles, useWords } from "./ui
  * infer consent from opening a card, or run a second intent/model check. */
 export function ChatDelegate({ c, draftKey, original, back }: {
   c: Controller;
-  draftKey: string; original?: CouncilChatMessage; back(): void;
+  draftKey: string; original: CouncilChatMessage; back(): void;
 }) {
   const w = useWords(); const s = useStyles();
-  const draft = original ? undefined : c.journal.drafts[draftKey];
-  const text = original?.text ?? draft?.text;
-  const quotes = original?.quotes ?? draft?.chatQuotes;
-  const [projectId, select] = useState(original?.projectId ?? draft?.chatProject);
+  const { text, quotes } = original;
+  const [projectId, select] = useState(original.projectId);
   const project = c.data.projects.find(p => p.id === projectId);
   const participation = c.data.phasePreferences?.find(p => p.projectId === projectId && p.phase === "implement")?.participation ?? project?.participation;
   const restricted = participation === "lead" || participation === "explore";
@@ -38,12 +36,12 @@ export function ChatDelegate({ c, draftKey, original, back }: {
     const m = messages.find(item => item.id === q.id);
     return m && (m.revision !== q.revision || m.projectId !== projectId || (q.excerpt && !m.text.includes(q.excerpt)));
   });
-  const invalid = !text?.trim() || !c.data.chat || (original && original.role !== "user") || (projectId && !project) || stale || missing;
+  const invalid = !text?.trim() || !c.data.chat || original.role !== "user" || (projectId && !project) || stale || missing;
   const disabled = !!invalid || !!need || c.blocked(draftKey) || !c.data.agentAvailable || project?.paused;
   async function submit() {
     if (disabled || !text || !c.live()) return;
     const receipt = await c.send({ op: "submit", text, intent: "delegate", phase: "implement", accept: "", projectId,
-      ...(original && { chatSource: original.id }), ...(c.data.workControl && { involvement: "delegate" }), ...(quotes?.length && { chatQuotes: quotes }) }, draftKey);
+      chatSource: original.id, ...(c.data.workControl && { involvement: "delegate" }), ...(quotes?.length && { chatQuotes: quotes }) }, draftKey);
     if (receipt?.status === "accepted") back();
   }
   return <Content>
@@ -57,7 +55,7 @@ export function ChatDelegate({ c, draftKey, original, back }: {
         <Text selectable style={s.text}>{q.excerpt ?? messages.find(m => m.id === q.id && m.revision === q.revision)?.text ?? (missing ? w("引用不可用", "Quote unavailable") : w("正在核对原文…", "Checking original…"))}</Text>
       </View>)}
     </Card>
-    <Picker title={w("交给哪个项目", "Destination project")} value={projectId ?? ""} disabled={!!original?.projectId || !!quotes?.length || c.blocked(draftKey)}
+    <Picker title={w("交给哪个项目", "Destination project")} value={projectId ?? ""} disabled={!!original.projectId || !!quotes?.length || c.blocked(draftKey)}
       options={[{ value: "", label: w("新建项目", "New project") }, ...c.data.projects.map(p => ({ value: p.id, label: p.name }))]}
       onSelect={value => select(value || undefined)} />
     <Text style={s.hint}>{restricted ? w("按项目设置，这一步只讨论，不用工具。", "Project settings limit this stage to discussion without tools.")
