@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { BackHandler, Pressable, StyleSheet, Text, View } from "react-native";
+import { BackHandler, Keyboard, Pressable, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { Activity, PackageOpen, ChevronDown, ChevronLeft, Ellipsis, Folder, Plus, ScrollText } from "lucide-react-native";
+import { Activity, MessagesSquare, PackageOpen, ChevronDown, ChevronLeft, Ellipsis, Folder, Plus, ScrollText } from "lucide-react-native";
 import { DesktopScope, useRemoteControls } from "../../remote/RemoteContext";
 import { computerLabel } from "../../remote/deviceName";
 import { SelectionSheet } from "../../components/SelectionSheet";
@@ -11,6 +11,8 @@ import { FleetFeed, deviceKey, type Device, type Reading } from "./FleetFeed";
 import { ReviewSummary } from "./ReviewSummary";
 import { Running } from "./Running";
 import { FleetBoard } from "./FleetBoard";
+import { FleetChat } from "./FleetChat";
+import { hasThread } from "./FleetChatHistory";
 import { answerKey, questions, type Route, type Tab } from "./routes";
 
 // Freeze identity and order, never a menu index, selected desktop or transcript.
@@ -31,7 +33,9 @@ export function Fleet({ onBack, settings, detail }: {
   const [readings, setReadings] = useState<Map<string, Reading>>(new Map());
   const [revision, bump] = useState(0);
   const [filter, choose] = useState("");
-  const [tab, selectTab] = useState<Tab>("today");
+  const [chosen, selectTab] = useState<Tab>();
+  const [sentTo, setSentTo] = useState<Record<string, number>>({});
+  const chatBack = useRef<(() => boolean) | undefined>(undefined);
   const [menu, setMenu] = useState<Menu>();
   const [visit, show] = useState<Visit>();
   const [notice, notify] = useState<{ owner: Origin; kind: "idea" | "work" }>();
@@ -51,6 +55,9 @@ export function Fleet({ onBack, settings, detail }: {
   const feeds = machines.flatMap(m => m.reading.state === "ready" ? [m.reading.feed] : []);
   const focused = machines.find(m => m.key === filter);
   const visible = focused ? feeds.filter(f => deviceKey(f) === filter) : feeds;
+  const chats = visible.filter(hasThread);
+  const hasChat = chats.length > 0;
+  const tab = !chosen || (chosen === "chat" && !hasChat) ? (hasChat ? "chat" : "today") : chosen;
   const active = useRef<Feed[]>([]);
   useLayoutEffect(() => { active.current = feeds; return () => { active.current = []; }; });
   const identity = (o: Origin) => feeds.find(f => ownerKey(f) === ownerKey(o));
@@ -67,6 +74,7 @@ export function Fleet({ onBack, settings, detail }: {
   const recipient = notice && visible.find(f => ownerKey(f) === ownerKey(notice.owner));
   const open = (feed: Feed, route?: Route) => {
     if (!active.current.includes(feed)) return;
+    Keyboard.dismiss();
     notify(undefined);
     const owner = origin(feed);
     show({ owner, route: route?.page === "compose" ? { ...route, onDelivered: kind => notify({ owner, kind }) } : route });
@@ -78,7 +86,10 @@ export function Fleet({ onBack, settings, detail }: {
   };
   const ready = current && identity(current.owner);
   const sent = batch?.results.filter(x => x === "sent").length ?? 0;
-  const leave = () => { if (tab === "activity") selectTab("today"); else onBack(); };
+  const leave = () => {
+    if (tab === "chat" && chatBack.current?.()) return;
+    if (tab === "activity") selectTab(undefined); else onBack();
+  };
   useEffect(() => {
     if (ready) return;
     const sub = BackHandler.addEventListener("hardwareBackPress", () => { if (covered) back(); else leave(); return true; });
@@ -94,6 +105,7 @@ export function Fleet({ onBack, settings, detail }: {
   const connection = focused ? status[focused.reading.state] : w(`已连接 ${synced} 台电脑`, `${synced} computers synced`);
   const indicator = compact && !focused ? w(`${synced} 已连接`, `${synced} synced`) : connection;
   const options = menu === "more" ? [
+    ...(hasChat ? [{ value: "activity", label: w("运行中", "Running") }] : []),
     { value: "refresh", label: w("刷新", "Refresh") }, { value: "computer", label: titles.computer },
     { value: "settings", label: w("每台电脑的设置", "Computer settings") },
   ] : [
@@ -103,6 +115,7 @@ export function Fleet({ onBack, settings, detail }: {
   const select = (value: string) => {
     if (menu === "more") {
       if (value === "refresh") bump(n => n + 1);
+      if (value === "activity") selectTab("activity");
       if (value === "computer" || value === "settings") setMenu(value);
       return;
     }
@@ -113,11 +126,15 @@ export function Fleet({ onBack, settings, detail }: {
   };
   const unavailable = focused ? focused.reading.state !== "ready" : feeds.length !== machines.length;
   const board = { feeds: visible, unavailable, open, review, browse: (feed: Feed) => open(feed) };
-  const tabs = [["today", w("奏折", "Today"), ScrollText], ["projects", w("项目", "Projects"), Folder], ["results", w("成果", "Results"), PackageOpen], ["activity", w("运行中", "Running"), Activity]] as const;
+  const tabs = [
+    ...(hasChat ? [["chat", w("对话", "Chat"), MessagesSquare] as const] : []),
+    ["today", w("奏折", "Today"), ScrollText], ["projects", w("项目", "Projects"), Folder], ["results", w("成果", "Results"), PackageOpen],
+    ...(!hasChat ? [["activity", w("运行中", "Running"), Activity] as const] : []),
+  ] as const;
   const padding = { paddingTop: safe.top, paddingBottom: safe.bottom, paddingLeft: safe.left, paddingRight: safe.right };
   return <View style={s.fleetScreen}>
     {machines.map(({ device, key }) => <DesktopScope key={key} desktopId={device.desktopId}>
-      <FleetFeed device={device} update={update} paused={covered} revision={revision} />
+      <FleetFeed device={device} update={update} paused={covered} revision={revision + (sentTo[key] ?? 0)} />
     </DesktopScope>)}
     <View style={[s.fleetScreen, padding, covered && { display: "none" }]} accessibilityElementsHidden={covered} importantForAccessibility={covered ? "no-hide-descendants" : "auto"}>
       {!covered && <View style={[s.head, outline]}>
@@ -148,7 +165,9 @@ export function Fleet({ onBack, settings, detail }: {
       {unavailable && <Pressable accessibilityLabel={w("查看连接状态", "Check connections")} style={[s.control, s.note, outline]} accessibilityRole="button" onPress={() => setMenu("filter")}>
         <Text style={s.hint} numberOfLines={2}>{(focused ? [focused] : machines).filter(m => m.reading.state !== "ready").map(m => `${m.device.name} · ${status[m.reading.state]}`).join("　")}</Text>
       </Pressable>}
-      {visible.length ? <>
+      {tab === "chat" ? <FleetChat key={filter} feeds={chats} single={!!focused || machines.length === 1} covered={covered} back={chatBack} open={open}
+        approvals={visible.reduce((total, f) => total + f.data.sessions.filter(x => x.status === "approval").length, 0)}
+        refresh={feed => { const key = deviceKey(feed); setSentTo(old => ({ ...old, [key]: (old[key] ?? 0) + 1 })); }} /> : visible.length ? <>
         {tab === "activity" && <FleetBoard key={filter} {...board} tab="activity" covered={covered || !!menu} />}
         <View style={[s.fill, tab === "activity" && { display: "none" }]}>
           <FleetBoard key={filter} {...board} tab={tab === "activity" ? "today" : tab} covered={covered || !!menu || tab === "activity"} />
@@ -157,7 +176,7 @@ export function Fleet({ onBack, settings, detail }: {
         {tab === "activity" && <Running sources={[]} partial covered={covered || !!menu} />}
         <Action label={w("刷新", "Refresh")} onPress={() => bump(n => n + 1)} />
       </Content>}
-      <View style={[s.row, s.foot, outline]}>{tabs.map(([id, label, Icon]) => <Pressable key={id} testID={id === "activity" ? "council-activity" : `council-tab-${id}`} accessibilityLabel={id === "activity" ? label : undefined} accessibilityRole="tab" accessibilityState={{ selected: id === tab }} style={[s.fill, s.touch]} onPress={() => selectTab(id)}>
+      <View style={[s.row, s.foot, outline]}>{tabs.map(([id, label, Icon]) => <Pressable key={id} testID={id === "activity" ? "council-activity" : `council-tab-${id}`} accessibilityLabel={id === "activity" ? label : undefined} accessibilityRole="tab" accessibilityState={{ selected: id === tab }} style={[s.fill, s.touch]} onPress={() => { Keyboard.dismiss(); selectTab(id); }}>
         <Icon size={17} color={tab === id ? ink.accent : ink.muted} /><Text style={tab === id ? s.actionText : s.hint}>{label}</Text>
       </Pressable>)}</View>
     </View>
