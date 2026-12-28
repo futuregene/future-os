@@ -179,15 +179,64 @@ async fn check(who: &Account, generation: &str, revision: i64) -> Result<()> {
     who.check()
 }
 
-async fn ask(who: &Account, generation: &str, revision: i64, rows: Vec<Value>) -> Result<String> {
-    let (origin, key) = who.platform_auth()?;
-    let body = json!({"model":"deepseek-flash", "stream":false, "thinking":{"type":"disabled"}, "reasoning_effort":"none", "max_tokens":16384,
-        "messages":[{"role":"system", "content":GOAL}, {"role":"user", "content":Value::Array(rows).to_string()}]});
+const UNAVAILABLE: &str = "COUNCIL_MODEL_UNAVAILABLE";
+
+pub(super) async fn selected_model() -> Option<String> {
+    timeout(
+        Duration::from_secs(5),
+        crate::council::gateway::default_model(),
+    )
+    .await
+    .ok()?
+    .ok()
+    .filter(|model| future_agent::rpc::council::tool_free_model(model))
+}
+
+// A model name from a client, the first catalog entry, a fallback model, or a
+// CLI that can run its own tools is not a substitute for the selected default.
+async fn ask(
+    who: &Account,
+    generation: &str,
+    revision: i64,
+    selected: &str,
+    rows: Vec<Value>,
+) -> Result<String> {
+    let input = Value::Array(rows).to_string();
+    let other = if selected.starts_with("future/") {
+        None
+    } else {
+        let reference = selected.to_owned();
+        let target = crate::runtime::run_blocking(move || {
+            let (model, key) =
+                future_agent::ModelRegistry::new().resolve_for_request(&reference)?;
+            if format!("{}/{}", model.provider, model.id) != reference
+                || !model.output.iter().any(|t| t == "text")
+            {
+                return None;
+            }
+            future_agent::llm::schema::ResolvedModelTarget::from_model(&model, key, None, None).ok()
+        })
+        .await
+        .map_err(|_| UNAVAILABLE)?
+        .ok_or(UNAVAILABLE)?;
+        Some(target)
+    };
+    if selected_model().await.as_deref() != Some(selected) {
+        return Err(UNAVAILABLE.into());
+    }
     JOB.scope(
         decisions::Job::Discovery(generation.into()),
         decisions::reserve_decision(who, revision, 1),
     )
     .await?;
+    if let Some(target) = other {
+        check(who, generation, revision).await?;
+        return complete(target, input).await;
+    }
+    let id = selected.strip_prefix("future/").ok_or(UNAVAILABLE)?;
+    let (origin, key) = who.platform_auth()?;
+    let body = json!({"model":id, "stream":false,
+        "messages":[{"role":"system", "content":GOAL}, {"role":"user", "content":input}]});
     let bytes = reviewer::post_chat(
         &origin,
         &key,
@@ -200,10 +249,57 @@ async fn ask(who: &Account, generation: &str, revision: i64, rows: Vec<Value>) -
     reviewer::chat_content(&bytes)
 }
 
+// Use the Agent's native protocol adapter and provider-specific credentials.
+// No Agent session, prompt history, tools or automatic fallback to another model.
+async fn complete(
+    target: future_agent::llm::schema::ResolvedModelTarget,
+    input: String,
+) -> Result<String> {
+    use future_agent::llm::schema::{FinishReason, ModelRequest, ModelStreamEvent as Event};
+    use future_agent::{AgentMessage, LLMClient, LLMProvider};
+    let request = ModelRequest {
+        model: target.model_id.clone(),
+        system_prompt: GOAL.into(),
+        messages: vec![AgentMessage::new_user(
+            "user",
+            json!([{"type":"text","text":input}]),
+        )],
+        tools: vec![],
+    };
+    let mut stream = LLMClient::from_target(target)
+        .stream_model_with_output_limit(request, 16384)
+        .await
+        .map_err(|_| UNAVAILABLE)?;
+    let mut text = String::new();
+    let mut stopped = false;
+    while let Some(event) = stream.next().await {
+        match event {
+            Event::TextDelta { text: chunk, .. }
+                if !stopped && chunk.len() <= MAX_REPLY - text.len() =>
+            {
+                text.push_str(&chunk)
+            }
+            Event::Finish {
+                reason: FinishReason::Stop,
+                ..
+            } if !stopped => stopped = true,
+            Event::ReasoningStart { .. }
+            | Event::ReasoningDelta { .. }
+            | Event::ReasoningEnd { .. }
+            | Event::TextStart { .. }
+            | Event::TextEnd { .. }
+            | Event::Usage(_) => (),
+            _ => return Err(UNAVAILABLE.into()),
+        }
+    }
+    stopped.then_some(text).ok_or_else(|| UNAVAILABLE.into())
+}
+
 pub(super) async fn discover(
     who: &Account,
     generation: &str,
     revision: i64,
+    selected_model: Option<&str>,
     docs: &[planner::Input],
     review: Review,
 ) -> Result<(planner::Plan, &'static str)> {
@@ -223,16 +319,26 @@ pub(super) async fn discover(
     }
     let enough = !rows.is_empty() && (rows.len() >= INITIAL_MINIMUM || !review.existing.is_empty());
     if size <= MAX_INPUT && enough {
-        let reply = ask(who, generation, revision, rows).await;
+        let reply = if let Some(model) = selected_model {
+            timeout(
+                Duration::from_secs(85),
+                ask(who, generation, revision, model, rows),
+            )
+            .await
+            .ok()
+            .and_then(Result::ok)
+        } else {
+            None
+        };
         // Don't turn cancellation, revocation or sign-out into a local success.
         check(who, generation, revision).await?;
-        if let Some(mut plan) = reply.ok().and_then(|text| decode(&text, &selected)) {
+        if let Some(mut plan) = reply.and_then(|text| decode(&text, &selected)) {
             reuse_names(&mut plan.groups, &review.existing);
             plan.groups.retain(|g| {
                 !review.reserved.contains(&cluster::product_key(&g.name))
                     || review.existing.iter().any(|p| p.name == g.name)
             });
-            return Ok((plan, "flash"));
+            return Ok((plan, "defaultModel"));
         }
     }
     // Never send just a prefix or silently bill for a second model. Keep only

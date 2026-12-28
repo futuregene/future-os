@@ -271,7 +271,8 @@ fn history_view(
     reader::portraits(&tx, &mut view)?;
     view["runHealth"] = true.into();
     view["autoIntent"] = true.into();
-    view["flashDiscovery"] = true.into();
+    view["defaultDiscovery"] = true.into();
+    view["addSuggestedProjects"] = true.into();
     view["organizeLocalOnly"] = discovery::organize::local_only(&tx)?.into();
     view["filingSuggestions"] =
         Value::Array(discovery::organize::visible_suggestions(&tx, &sessions)?);
@@ -404,7 +405,7 @@ fn apply(tx: &Transaction<'_>, req: &Value, local: bool, probed: &[Value]) -> Re
             Ok(receipt)
         }
         "workstream" => workstreams::apply(tx, req),
-        "createFromSessions" => create::apply(tx, req, probed),
+        "createFromSessions" | "addSuggestedProjects" => create::apply(tx, req, probed),
         "confirmFiling" => {
             check_duty(&care::snapshot(tx)?, field(req, "sessionId")?)?;
             discovery::organize::confirm(tx, req, probed)
@@ -659,7 +660,7 @@ async fn snapshot(
 fn decline_probe(db: &mut Connection, req: &Value) -> Result<Value> {
     if !matches!(
         req["op"].as_str(),
-        Some("snooze" | "assign" | "confirmFiling" | "createFromSessions")
+        Some("snooze" | "assign" | "confirmFiling" | "createFromSessions" | "addSuggestedProjects")
     ) {
         return Err(INVALID.into());
     }
@@ -865,21 +866,25 @@ async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
             let model = field(&req, "model")?;
             Box::pin(gateway::review_model(model)).await?;
         }
-        let ids = match op.as_str() {
-            "createFromSessions" => create::selection(&req)?
-                .into_iter()
-                .map(|(id, _)| id.to_owned())
-                .collect(),
-            "assign" if req["projectId"].is_null() => Vec::new(),
-            "snooze" | "assign" | "confirmFiling" => vec![field(&req, "sessionId")?.to_owned()],
-            _ => Vec::new(),
+        let selection = matches!(op.as_str(), "createFromSessions" | "addSuggestedProjects")
+            .then(|| create::selection(&req))
+            .transpose()?;
+        let ids = match &selection {
+            Some(selected) => selected.members().map(|(id, _)| id.to_owned()).collect(),
+            None if op == "assign" && req["projectId"].is_null() => Vec::new(),
+            None if matches!(op.as_str(), "snooze" | "assign" | "confirmFiling") => {
+                vec![field(&req, "sessionId")?.to_owned()]
+            }
+            None => Vec::new(),
         };
         let probed = if ids.is_empty() {
             Vec::new()
         } else {
-            let Ok(Ok(sessions)) =
-                tokio::time::timeout(Duration::from_secs(12), Box::pin(create::probe(&ids, &req)))
-                    .await
+            let Ok(Ok(sessions)) = tokio::time::timeout(
+                Duration::from_secs(12),
+                Box::pin(create::probe(&ids, selection.as_ref())),
+            )
+            .await
             else {
                 let refusal = database(&who, move |db| decline_probe(db, &req)).await?;
                 let scope = who.scope.clone();
@@ -891,7 +896,7 @@ async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
                 view["receipt"] = refusal;
                 return Ok(view);
             };
-            if matches!(op.as_str(), "createFromSessions" | "confirmFiling") {
+            if selection.is_some() || op == "confirmFiling" {
                 sessions
             } else {
                 let session = by_id(&sessions, &ids[0])?;

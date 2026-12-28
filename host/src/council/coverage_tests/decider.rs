@@ -247,19 +247,20 @@ async fn offline_search_survives_a_memory_record_and_wont_offer_an_ambiguous_des
 }
 
 #[tokio::test]
-async fn flash_discovery_requires_one_explicit_current_global_request() {
+async fn discovery_uses_the_work_computers_default_once_after_confirmation() {
     let _home = TestHome::new("flash-discovery");
     let (server, mock, scope, who, p) = setup().await;
     mock.default_data("get_session_entries", entries("Update the spring maps"));
     let request =
-        json!({"op":"discoverProjects","action":"start","generation":"","flashRevision":2});
+        json!({"op":"discoverProjects","action":"start","generation":"","discoveryRevision":2});
     assert_eq!(send(&scope, request.clone()).await.unwrap_err(), CONFLICT);
     allow(&scope).await;
     for bad in [
         json!({"action":"poll"}),
         json!({"action":"skip"}),
         json!({"page":1}),
-        json!({"flashRevision":null}),
+        json!({"discoveryRevision":null}),
+        json!({"flashRevision":2}),
         json!({"action":"restart","projectId":p["id"],"projectRevision":1}),
     ] {
         let mut invalid = request.clone();
@@ -274,7 +275,7 @@ async fn flash_discovery_requires_one_explicit_current_global_request() {
     server.push(endpoint,200,json!({"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":answer.to_string()}}]}));
     send(&scope, request.clone()).await.unwrap();
     let result = wait(&scope).await;
-    assert_eq!(result["method"], "flash", "{result}");
+    assert_eq!(result["method"], "defaultModel", "{result}");
     assert_eq!(result["groups"][0]["projectId"], p["id"]);
     assert_eq!(result["groups"][0]["sessions"][0]["id"], "s");
     send(&scope, request).await.unwrap();
@@ -286,6 +287,8 @@ async fn flash_discovery_requires_one_explicit_current_global_request() {
         .filter(|(_, path, _)| path == endpoint)
         .collect();
     assert_eq!(posts.len(), 1);
+    let body: Value = serde_json::from_str(&posts[0].2).unwrap();
+    assert_eq!(body["model"], "test", "Agent default is future/test");
     assert!(!posts[0].2.contains("private brief"));
     assert!(mock.requests_of("prompt").is_empty());
     assert_eq!(
