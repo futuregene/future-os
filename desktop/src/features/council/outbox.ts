@@ -82,6 +82,8 @@ function validDraft(key: string, value: unknown) {
   const strings = (...fields: string[]) => fields.every(field => typeof draft[field] === "string");
   switch (parts[0]) {
     case "composer": return strings("text", "accept", "model", "phase", "intent") && (draft.involvement === undefined || ["delegate", "lead", "decisions"].includes(String(draft.involvement))) && Array.isArray(draft.refs)
+      && (draft.files === undefined || (Array.isArray(draft.files) && draft.files.every(f => typeof f?.path === "string" && !!f.path && typeof f.name === "string"
+        && ["image", "audio", "video", "file"].includes(f.kind) && (f.temporary === undefined || typeof f.temporary === "boolean"))))
       && draft.refs.every(r => typeof r?.id === "string" && typeof r.title === "string");
     case "target": return strings("projectId", "sessionId", "cwd");
     case "answer": return strings("text") && Array.isArray(draft.selectedIds) && draft.selectedIds.every(id => typeof id === "string");
@@ -98,8 +100,8 @@ function durable([key, { value }]: [string, Draft]) {
     return false;
   if (!key.startsWith("[\"composer\","))
     return true;
-  const draft = value as { text: string; accept: string; model: string; refs: unknown[] };
-  return !!(draft.text || draft.accept || draft.model || draft.refs.length);
+  const draft = value as { text: string; accept: string; model: string; refs: unknown[]; files?: unknown[] };
+  return !!(draft.text || draft.accept || draft.model || draft.refs.length || draft.files?.length);
 }
 
 /**
