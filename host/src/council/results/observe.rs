@@ -126,6 +126,27 @@ fn excerpt(entry: &SessionEntryPayload) -> Option<String> {
     if future_agent::prompt::reply_offers_choice(&text) {
         return None;
     }
+    // A valid page may be preceded by a file link or no prose at all.
+    // Never duplicate that line or the HTML into chat storage.
+    if let Some(report) = crate::council::artifacts::html_report(&text) {
+        let summary = text.trim().lines().next().unwrap_or_default();
+        return plain_excerpt(summary).or_else(|| {
+            Some(
+                if report
+                    .chars()
+                    .any(|c| ('\u{3400}'..='\u{9fff}').contains(&c))
+                {
+                    "报告已生成。".into()
+                } else {
+                    "Report ready.".into()
+                },
+            )
+        });
+    }
+    plain_excerpt(&text)
+}
+
+fn plain_excerpt(text: &str) -> Option<String> {
     let line = text
         .trim()
         .lines()

@@ -2409,6 +2409,21 @@ impl MockPlatform {
             .push_back((status, body.to_string()));
     }
 
+    pub(crate) fn push_chat_stream(&self, chunks: &[Value]) {
+        let mut body = String::new();
+        for chunk in chunks {
+            body.push_str(&format!("data: {chunk}\n\n"));
+        }
+        body.push_str("data: [DONE]\n\n");
+        self.state
+            .lock()
+            .unwrap()
+            .scripts
+            .entry("/api/v1/chat/completions".into())
+            .or_default()
+            .push_back((200, body));
+    }
+
     /// Snapshot of (method, path, body) requests served so far.
     pub fn requests(&self) -> Vec<(String, String, String)> {
         self.state.lock().unwrap().requests.clone()
@@ -2525,8 +2540,13 @@ async fn serve_http(mut stream: tokio::net::TcpStream, state: Arc<Mutex<Platform
         500 => "Internal Server Error",
         _ => "Status",
     };
+    let mime = if response_body.starts_with("data: ") {
+        "text/event-stream"
+    } else {
+        "application/json"
+    };
     let response = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response_body}",
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response_body}",
         response_body.len()
     );
     let _ = write_half.write_all(response.as_bytes()).await;

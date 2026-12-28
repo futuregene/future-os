@@ -4,6 +4,68 @@ use tokio::sync::oneshot;
 
 #[tokio::test]
 async fn same_send_answers_or_starts_once_and_keeps_real_worker_and_quote_boundaries() {
+    exercise_handoff(false).await;
+}
+
+#[tokio::test]
+async fn multi_milestone_work_creates_and_reuses_one_project_on_replay() {
+    exercise_handoff(true).await;
+}
+
+#[tokio::test]
+async fn temporary_question_calls_clock_and_only_publishes_final_text() {
+    let _home = TestHome::new("chat-temporary");
+    let (server, mock, who) = start().await;
+    answer(
+        &server,
+        r#"{"start":{"instruction":"Check local time","mode":"quick","project":0}}"#,
+    );
+    server.push_chat_stream(&[
+        json!({"choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"clock","type":"function","function":{"name":"local_time","arguments":"{}"}}]},"finish_reason":null}]}),
+        json!({"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]})]);
+    server.push_chat_stream(&[
+        json!({"choices":[{"index":0,"delta":{"role":"assistant","content":"Clock checked."},"finish_reason":null}]}),
+        json!({"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]})]);
+    let view=call(&who,json!({"op":"chat","requestId":"time","revision":1,"text":"Check local time","automatic":true})).await.unwrap();
+    let messages = settled(&who, field(&view["receipt"], "entryId").unwrap()).await;
+    let requests = posts(&server);
+    assert_eq!(requests.len(), 3, "{messages:?}");
+    assert!(
+        requests[2]["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["role"] == "tool"
+                && m["tool_call_id"] == "clock"
+                && m["content"]
+                    .as_str()
+                    .is_some_and(|s| chrono::DateTime::parse_from_rfc3339(s).is_ok())),
+        "{}",
+        requests[2]["messages"]
+    );
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[1]["text"], "Clock checked.");
+    assert!(mock.requests_of("new_session").is_empty());
+    sign_out().await;
+}
+
+#[tokio::test]
+async fn clear_fences_a_pending_turn_and_next_question_starts_fresh() {
+    let _home = TestHome::new("chat-reset");
+    let (_server, _mock, who) = start().await;
+    let input = |key: &str| json!({"op":"chat","requestId":key,"revision":1,"text":key});
+    let (_, old) = send(&who, input("old")).await.unwrap();
+    let chat = call(&who, json!({"op":"chatHistory"})).await.unwrap();
+    let clear = json!({"op":"clearChat","requestId":"clear","through":chat["chat"]["through"]});
+    let cleared = call(&who, clear).await.unwrap();
+    assert_eq!(cleared["chat"]["messages"], json!([]));
+    assert!(old.unwrap().check(&open(&who.path).unwrap()).is_err());
+    let (_, fresh) = send(&who, input("fresh")).await.unwrap();
+    assert_eq!(fresh.unwrap().input["recent"], json!([]));
+    sign_out().await;
+}
+
+async fn exercise_handoff(ongoing: bool) {
     let _home = TestHome::new("chat-unified");
     let (server, mock, who) = start().await;
     let reply = call(
@@ -24,11 +86,22 @@ async fn same_send_answers_or_starts_once_and_keeps_real_worker_and_quote_bounda
     let rows = settled(&who, field(&first["receipt"], "entryId").unwrap()).await;
     assert_eq!(rows[1]["text"], "Keep the legend. A private alternative.");
     assert!(mock.requests_of("new_session").is_empty());
-    let mut task = input("work", "Prepare the cover as a PDF. Do not publish it.");
+    let mut task = input(
+        "work",
+        if ongoing {
+            "Build a news aggregator in phases: deduplicate feeds, add a dashboard and maintain it. Do not deploy."
+        } else {
+            "Compare 30 Hacker News stories with their sources, group by theme and prepare a single digest. Do not publish it."
+        },
+    );
     task["quotes"] = json!([{"id":rows[1]["id"],"revision":1,"excerpt":"Keep the legend."}]);
     answer(
         &server,
-        r#"{"start":{"instruction":"Prepare the cover","project":0}}"#,
+        if ongoing {
+            r#"{"start":{"instruction":"Build a news aggregator","project":0,"mode":"project"}}"#
+        } else {
+            r#"{"start":{"instruction":"Compare 30 Hacker News stories","project":0,"mode":"once"}}"#
+        },
     );
     mock.default_data(
         "set_sandbox_policy",
@@ -77,10 +150,19 @@ async fn same_send_answers_or_starts_once_and_keeps_real_worker_and_quote_bounda
     let messages = settled(&who, id).await;
     assert_eq!(messages.len(), 3, "{messages:?}");
     assert_eq!(messages[2]["state"], "sent");
-    assert_eq!(messages[2]["cards"][0]["kind"], "work");
+    assert!(messages[2].get("cards").is_none());
+    assert_eq!(prompt.message.contains("One-time delivery"), !ongoing);
+    assert_eq!(prompt.message.contains("Project background"), ongoing);
+    assert!(prompt.message.contains("```html"));
     assert_eq!(messages[2]["quotes"], task["quotes"]);
     let again = call(&who, task.clone()).await.unwrap();
     assert_eq!(again["receipt"], view["receipt"]);
+    let membership = ledger::membership(&open(&who.path).unwrap()).unwrap();
+    let projects = items(&membership, "projects").unwrap();
+    assert_eq!(projects.len(), usize::from(ongoing));
+    if ongoing {
+        assert!(in_project(&projects[0], "fresh").unwrap());
+    }
     assert_eq!(mock.requests_of("prompt").len(), 1);
     assert_eq!(mock.requests_of("new_session").len(), 1);
     assert_eq!(posts(&server).len(), 2);
@@ -158,7 +240,7 @@ async fn old_clients_stay_conversational_and_ambiguous_or_changed_targets_never_
     let (_, turn) = send(&who, input).await.unwrap();
     let mut turn = turn.unwrap();
     turn.input["cards"] = Value::Array(context::cards(Some(&board), None));
-    let origin = Handoff::new(std::sync::Arc::new(turn), 1);
+    let origin = Handoff::new(std::sync::Arc::new(turn), 1, bot::Mode::Once);
     let mut db = open(&who.path).unwrap();
     let mut req = origin.request().unwrap();
     mutate(&mut db, |tx| origin.resolve(tx, &mut req)).unwrap();

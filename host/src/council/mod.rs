@@ -407,6 +407,7 @@ fn apply(tx: &Transaction<'_>, req: &Value, local: bool, probed: &[Value]) -> Re
         }
         "setDecider" => decisions::configure(tx, req),
         "setChatModel" => chat::configure(tx, req),
+        "clearChat" | "deleteChatMessage" => chat::remove(tx, req),
         "resumeLocalFiling" => {
             discovery::organize::resume_local(tx)?;
             Ok(json!({"requestId":req["requestId"],"status":"saved"}))

@@ -90,6 +90,29 @@ fn work(db: &Connection) {
 }
 
 #[test]
+fn automatic_work_has_one_original_turn_and_only_its_result_or_failure() {
+    let db = setup();
+    work(&db);
+    db.execute_batch("DELETE FROM council_entries WHERE id='f';
+        INSERT INTO council_chat_messages(id,role,body,created_ms,revision,state) VALUES('chat:request','user','make a plan',1,1,'sent');
+        INSERT INTO council_chat_delegations VALUES('chat:request','req');").unwrap();
+    let view = json!({"entries":[{"id":"w","kind":"work","projectId":"a","sessionId":"s","runId":"r","revision":1,"buildId":"v1","artifacts":[{"id":"page","title":"Digest"}]}],"sessions":[{"id":"s","title":"Session"}]});
+    let chat = super::super::page(&db, &json!({}), &view).unwrap();
+    let messages = chat["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 2);
+    assert!(messages[0].get("cards").is_none());
+    assert_eq!(messages[1]["replyTo"], "chat:request");
+    assert_eq!(messages[1]["cards"].as_array().unwrap().len(), 1);
+    assert_eq!(messages[1]["cards"][0]["artifactId"], "page");
+    db.execute_batch("DELETE FROM council_entries WHERE id='result'; UPDATE council_entries SET status='failed' WHERE id='w';").unwrap();
+    let chat = super::super::page(&db, &json!({}), &view).unwrap();
+    let messages = chat["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["state"], "failed");
+    assert_eq!(messages[0]["cards"][0]["kind"], "work");
+}
+
+#[test]
 fn first_open_backfills_old_entries_once_without_copying_their_bodies() {
     let db = setup();
     db.execute_batch(

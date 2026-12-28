@@ -5284,6 +5284,37 @@ describe("council chat", () => {
     find(text).dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
   });
 
+  it("confirms individual deletion and clearing all pages, retaining the unquoted draft", async () => {
+    local.chat!.through = 87;
+    send = async (view, input) => {
+      const data = view.chat!;
+      if (input.op === "deleteChatMessage")
+        data.messages = data.messages.filter(m => m.id !== input.id);
+      if (input.op === "clearChat")
+        data.messages = [];
+      return { ...view, receipt: { requestId: input.requestId, status: "saved" } };
+    };
+    await render();
+    await tap(ai);
+    await change(text, "Keep my draft");
+    await click(chat.clear);
+    await click(en.cancel);
+    expect(mutations()).toHaveLength(0);
+    await tap("[data-role=assistant] .cc-chat-delete");
+    await click(chat.deleteConfirm);
+    expect(mutations()[0]?.input).toMatchObject({ op: "deleteChatMessage", id: reply.id, revision: 1 });
+    expect(find(".cc-chat-thread").textContent).toContain(user.text);
+    expect(container.querySelector(".cc-chat-quotes button")).toBeNull();
+    await tap(me);
+    await click(chat.clear);
+    await click(chat.clearConfirm);
+    expect(mutations()[1]?.input).toMatchObject({ op: "clearChat", through: 87 });
+    expect(find(".cc-chat-empty").textContent).toBe(chat.empty);
+    expect(find<HTMLTextAreaElement>(text).value).toBe("Keep my draft");
+    await change(host, peerKey(device));
+    expect(container.querySelector(".cc-chat-delete")).toBeNull();
+  });
+
   it("sends one automatic chat turn on either host, with optional project scope under +", async () => {
     local.chat!.automatic = true;
     remote.chat!.automatic = true;

@@ -51,7 +51,7 @@ fn workspace(req: &Value) -> Result<PathBuf> {
 
 #[cfg(test)]
 fn begin(tx: &Transaction<'_>, req: &Value, available: &[String]) -> Result<Admission> {
-    admit_request(tx, req, available, None)
+    admit_request(tx, req, available, None, false)
 }
 
 pub(super) fn check_confirmed(db: &Connection, session: &str, request: &str) -> Result<()> {
@@ -120,6 +120,7 @@ fn admit_request(
     req: &Value,
     available: &[String],
     default: Option<&str>,
+    standalone: bool,
 ) -> Result<Admission> {
     require_enabled(tx)?;
     if let Some(receipt) = ledger::reserve(tx, req)? {
@@ -192,7 +193,7 @@ fn admit_request(
         if req["op"] != "submit" || text.trim().is_empty() {
             return Err(INVALID.into());
         }
-        if project.is_none() && session.is_none() {
+        if !standalone && project.is_none() && session.is_none() {
             let name = text
                 .trim()
                 .lines()
@@ -357,6 +358,9 @@ fn prepare(tx: &Transaction<'_>, plan: &Plan, sid: &str, req: &Value) -> Result<
         }
         message.push_str(OUTCOME);
         if req["intent"] != "explore" {
+            if plan.project.is_none() && req.get("sessionId").is_none() {
+                message.push_str("\nOne-time delivery. Finish the requested outcome in this run, not a project or ongoing service. For research or a digest, include sources, relevant dates, coverage and limitations in the page. Check the result against the original request. Put a descriptive title in <title>. Start with one short plain sentence without links, paths, markup or identifiers; keep details inside the page. Do not produce a success report on failure.");
+            }
             message.push_str(REPORT);
         }
         if req["phase"] == "plan" || req["intent"] == "explore" {
@@ -445,11 +449,11 @@ async fn send(
         mutate(db, |tx| {
             let message = prepare(tx, &plan, &target, &input)?;
             if plan.session.is_none() {
-                // Admission always creates or selects a project for a new session.
-                // Rebind only after our own assignment increments its revision.
-                let pid = plan.project.as_deref().ok_or(SCOPE)?;
-                plan.project_rev =
-                    active_project(&ledger::membership(tx)?, pid)?["revision"].as_i64();
+                // Only assigning a project increments its revision.
+                if let Some(pid) = plan.project.as_deref() {
+                    plan.project_rev =
+                        active_project(&ledger::membership(tx)?, pid)?["revision"].as_i64();
+                }
                 plan.session = Some(target);
             }
             Ok((
@@ -578,7 +582,13 @@ async fn execute_inner(
                 origin.resolve(tx, &mut input)?;
             }
             binding::submit_stamp(tx, &input)?;
-            let admission = admit_request(tx, &input, &models, default.as_deref())?;
+            let admission = admit_request(
+                tx,
+                &input,
+                &models,
+                default.as_deref(),
+                handoff.as_ref().is_some_and(chat::Handoff::standalone),
+            )?;
             if let Some(origin) = handoff {
                 if !matches!(admission, Admission::New(_)) {
                     return Err(CONFLICT.into());

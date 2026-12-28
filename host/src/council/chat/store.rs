@@ -3,6 +3,8 @@
 //! ties, later replies, and deletion of the boundary row must all be harmless.
 mod cards;
 mod refs;
+mod remove;
+pub(in crate::council) use remove::remove;
 #[cfg(test)]
 mod tests;
 
@@ -136,7 +138,9 @@ impl Message {
             value["projectId"] = json!(id);
         }
         if let Some(id) = &self.reply {
-            value["replyTo"] = json!(id);
+            if lookup(db, id)?.is_some() {
+                value["replyTo"] = json!(id);
+            }
         }
         let quotes = refs::visible(db, self)?;
         if !quotes.is_empty() {
@@ -255,7 +259,7 @@ impl<'a> Filter<'a> {
             "SELECT * FROM council_chat_visible
             WHERE (at_ms,seq) {comparison} (?1,?2)
               AND (?3 IS NULL OR project_id=?3)
-              AND (original_message IS NULL OR ?3 IS NOT NULL OR ?7=id OR state='failed')
+              AND (original_message IS NULL OR ?3 IS NOT NULL OR ?7=id)
               AND (?4 IS NULL OR instr(lower(body),lower(?4))>0)
               AND (?5 IS NULL OR date(at_ms/1000.0,'unixepoch','localtime')=?5)
             ORDER BY at_ms {order},seq {order} LIMIT ?6"
@@ -322,7 +326,8 @@ pub(super) fn page(db: &Connection, req: &Value, view: &Value) -> Result<Value> 
     require_enabled(db)?;
     let (model, revision) = super::settings(db)?;
     let (rows, more) = Filter::parse(req)?.window(db)?;
-    let mut chat = json!({"model":model,"revision":revision,"more":more});
+    let mut chat =
+        json!({"model":model,"revision":revision,"more":more,"through":remove::head(db)?});
     if more {
         chat["before"] = rows.first().ok_or(STORAGE)?.key.1.into();
     }

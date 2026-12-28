@@ -2,11 +2,11 @@ import type { CouncilChat, CouncilChatCard, CouncilChatMessage, CouncilChatQuote
 import type { Desk } from "./navigation";
 import type { Filters } from "./useChatHistory";
 import type { Board } from "./useCouncil";
-import { ArrowDown, ArrowLeft, BookOpen, BriefcaseBusiness, ChevronRight, FileCheck, Folder, History, MessageCircle, Package, Quote, Reply, Search, X } from "lucide-react";
+import { ArrowDown, ArrowLeft, BookOpen, BriefcaseBusiness, ChevronRight, FileCheck, Folder, History, MessageCircle, Package, Quote, Reply, Search, Trash2, X } from "lucide-react";
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { formatDateTime, formatTime } from "../../lib/date";
-import { cardPage, chatSubmission, emptyChat, originalRequest, unique, withQuote } from "./chat";
+import { cardPage, chatDraft, chatSubmission, emptyChat, originalRequest, unique, withQuote } from "./chat";
 import { ChatComposer } from "./ChatComposer";
 import { chatKey } from "./outbox";
 import { useChatHistory } from "./useChatHistory";
@@ -116,7 +116,7 @@ function FiltersBar({ board, filters, search, disabled }: { board: Board; filter
   );
 }
 
-function Message({ desk, message, history, quote }: { desk: Desk; message: CouncilChatMessage; history: ChatHistory; quote: (q: CouncilChatQuote) => void }) {
+function Message({ desk, message, history, quote, remove }: { remove?: (m: CouncilChatMessage) => void; desk: Desk; message: CouncilChatMessage; history: ChatHistory; quote: (q: CouncilChatQuote) => void }) {
   const { t, i18n } = useTranslation("council");
   const bodyRef = useRef<HTMLParagraphElement>(null);
   const { id, revision, role, atMs, text, state, replyTo } = message;
@@ -137,6 +137,11 @@ function Message({ desk, message, history, quote }: { desk: Desk; message: Counc
           <Quote size={13} />
           {t("chat.quote")}
         </button>
+        {remove && (
+          <button type="button" className="cc-chat-delete" title={t("chat.delete")} aria-label={t("chat.delete")} disabled={!desk.board.writable || history.busy} onClick={() => remove(message)}>
+            <Trash2 size={13} />
+          </button>
+        )}
         {history.filters && <button type="button" className="cc-link" onClick={() => void history.jump({ id, revision })}>{t("chat.context")}</button>}
       </div>
       {replyTo && (
@@ -171,6 +176,7 @@ export function Chat({ desk, chat, hidden }: { desk: Desk; chat: CouncilChat; hi
   const [draft, edit] = useCouncilDraft(board, chatKey, emptyChat);
   const editorRef = useRef<HTMLTextAreaElement>(null);
   const [searching, setSearching] = useState(false);
+  const [removal, setRemoval] = useState<{ through: number; message?: CouncilChatMessage }>();
   const history = useChatHistory(board, chat, hidden);
   const { messages, browsing, filters, error, busy } = history;
   const date = new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium" });
@@ -178,6 +184,22 @@ export function Chat({ desk, chat, hidden }: { desk: Desk; chat: CouncilChat; hi
     setSearching(false);
     history.back(true);
   };
+  const target = removal?.message;
+  const change = target
+    ? { op: "deleteChatMessage" as const, id: target.id, revision: target.revision }
+    : { op: "clearChat" as const, through: removal?.through ?? 0 };
+  async function confirmRemoval() {
+    if (!removal || hidden)
+      return;
+    const receipt = await board.mutate(change);
+    setRemoval(undefined);
+    if (receipt?.status !== "saved")
+      return;
+    const current = chatDraft(board);
+    edit({ ...current, quotes: current.quotes.filter(q => target && q.id !== target.id) });
+    history.forget();
+    setSearching(false);
+  }
   function quote(q: CouncilChatQuote) {
     edit(withQuote(board, q));
     editorRef.current?.focus({ preventScroll: true });
@@ -216,7 +238,24 @@ export function Chat({ desk, chat, hidden }: { desk: Desk; chat: CouncilChat; hi
           {searching ? <X size={15} /> : <Search size={15} />}
           {t("chat.search")}
         </button>
+        {chat.through !== undefined && (
+          <button type="button" disabled={!board.writable || busy || !chat.messages.length} onClick={() => setRemoval({ through: chat.through! })}>
+            <Trash2 size={15} />
+            {t("chat.clear")}
+          </button>
+        )}
       </div>
+      {removal && (
+        <section className="cc-wrap cc-tight cc-chat-removal" role="alertdialog" aria-label={t(target ? "chat.deleteTitle" : "chat.clearTitle")}>
+          <strong>{t(target ? "chat.deleteTitle" : "chat.clearTitle")}</strong>
+          {target && <p dir="auto">{target.text.slice(0, 120)}</p>}
+          <p>{t(target ? "chat.deleteHint" : "chat.clearHint")}</p>
+          <div className="cc-row">
+            <button type="button" onClick={() => setRemoval(undefined)}>{t("cancel")}</button>
+            <button type="button" className="cc-warn" disabled={!board.writable || busy || board.locked(change)} onClick={() => void confirmRemoval()}>{t(target ? "chat.deleteConfirm" : "chat.clearConfirm")}</button>
+          </div>
+        </section>
+      )}
       {searching && <FiltersBar key={JSON.stringify(filters)} board={board} filters={filters} search={history.search} disabled={busy || !board.writable} />}
       <div ref={history.pane} className="cc-scroll cc-chat-scroll" onScroll={history.scroll}>
         <div className="cc-wrap cc-tight cc-chat-thread">
@@ -224,7 +263,7 @@ export function Chat({ desk, chat, hidden }: { desk: Desk; chat: CouncilChat; hi
           {messages.map((message, i) => (
             <div key={message.id}>
               {(!i || date.format(messages[i - 1]!.atMs) !== date.format(message.atMs)) && <small className="cc-chat-date">{date.format(message.atMs)}</small>}
-              <Message desk={desk} message={message} history={history} quote={quote} />
+              <Message desk={desk} message={message} history={history} quote={quote} remove={chat.through === undefined ? undefined : m => setRemoval({ through: chat.through!, message: m })} />
             </div>
           ))}
         </div>

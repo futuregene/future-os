@@ -4,6 +4,7 @@ mod integrity;
 mod raster;
 mod source;
 pub(super) use integrity::observe_inline;
+pub(super) use source::html_report;
 #[cfg(test)]
 mod tests;
 

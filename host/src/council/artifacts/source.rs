@@ -128,7 +128,7 @@ pub(super) struct Output<'a> {
 // The deliverable the user reads is one fenced ```html page in the final reply.
 // When present it is the only candidate: the report is the result, not one of
 // several files to compare.
-fn html_report(text: &str) -> Option<String> {
+pub(in crate::council) fn html_report(text: &str) -> Option<String> {
     let mut lines = text.lines();
     while let Some(line) = lines.next() {
         let Some(language) = line.trim_start().strip_prefix("```") else {
@@ -158,13 +158,20 @@ fn html_report(text: &str) -> Option<String> {
 impl Output<'_> {
     pub(super) fn candidates(self, work: &Work) -> Vec<Artifact> {
         if let Some(report) = self.report {
-            if let Some(page) = Artifact::html(
+            if let Some(mut page) = Artifact::html(
                 work,
                 "report",
                 &self.entry,
                 "成果报告 / Report".into(),
                 report,
             ) {
+                // Display metadata only: preserve the identity of already bound reports.
+                if let Some(title) = page.content.split_once("<title>")
+                    .and_then(|(_, tail)| tail.split_once("</title>"))
+                    .map(|(title, _)| title.trim())
+                    .filter(|t| !t.is_empty() && t.len() <= 256 && !t.chars().any(|c| c.is_control() || matches!(c, '<'|'>'|'\u{200b}'..='\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))) {
+                    page.title = title.into();
+                }
                 return vec![page];
             }
         }
