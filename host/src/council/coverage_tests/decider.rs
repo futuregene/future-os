@@ -395,7 +395,7 @@ async fn desktop_intake_distinguishes_a_new_project_from_abstention_and_never_up
     assert!(request(req.clone(), false).await.is_err());
     assert!(calls(&server).is_empty());
     for (existing, new, abstain) in [(1, 0, 0), (0, 1, 0), (0, 0, 1)] {
-        server.push(URL,200,json!({"answers":{"q0":{"probabilities":{"o0":0,"o1":1,"o2":0,"o3":0,"abstain":0}},"q1":{"probabilities":{"o0":existing,"o1":new,"abstain":abstain}}}}));
+        server.push(URL,200,json!({"answers":{"q0":{"probabilities":{"o0":0,"o1":1,"o2":0,"abstain":0}},"q1":{"probabilities":{"o0":existing,"o1":new,"abstain":abstain}}}}));
         let reply = request(req.clone(), true).await.unwrap();
         let choice = &reply["suggestion"];
         assert_eq!(
@@ -426,7 +426,7 @@ async fn automatic_intent_is_a_single_bounded_read_not_a_dispatch() {
     assert_eq!(send(&scope, req.clone()).await.unwrap_err(), SCOPE);
     assert!(calls(&server).is_empty());
     req["deciderRevision"] = 2.into();
-    server.push(URL,200,json!({"answers":{"q0":{"probabilities":{"o0":0,"o1":1,"o2":0,"o3":0,"abstain":0}},"q1":{"probabilities":{"o0":1,"abstain":0}}}}));
+    server.push(URL,200,json!({"answers":{"q0":{"probabilities":{"o0":0,"o1":1,"o2":0,"abstain":0}},"q1":{"probabilities":{"o0":1,"abstain":0}}}}));
     let reply = send(&scope, req.clone()).await.unwrap();
     assert_eq!(reply["autoIntent"], true);
     assert_eq!(reply["suggestion"]["intent"], "explore");
@@ -436,13 +436,8 @@ async fn automatic_intent_is_a_single_bounded_read_not_a_dispatch() {
     assert!(!first[0].to_string().contains("private brief"));
     assert_eq!(first[0]["questions"].as_object().unwrap().len(), 2);
     req["projectId"] = p["id"].clone();
-    for (vote, mode) in [
-        (Some(0), "delegate"),
-        (Some(2), "idea"),
-        (Some(3), "duty"),
-        (None, ""),
-    ] {
-        choose(&server, 4, vote);
+    for (vote, mode) in [(Some(0), "delegate"), (Some(2), "idea"), (None, "")] {
+        choose(&server, 3, vote);
         let next = send(&scope, req.clone()).await.unwrap();
         assert_eq!(
             next["suggestion"]["intent"].as_str().unwrap_or_default(),
@@ -456,7 +451,7 @@ async fn automatic_intent_is_a_single_bounded_read_not_a_dispatch() {
     assert!(send(&scope, req.clone()).await.unwrap()["suggestion"]["intent"].is_null());
     req["sessionId"] = "s".into();
     assert_eq!(send(&scope, req).await.unwrap_err(), INVALID);
-    assert_eq!(calls(&server).len(), 6);
+    assert_eq!(calls(&server).len(), 5);
     assert!(mock.requests_of("new_session").is_empty());
     assert!(mock.requests_of("prompt").is_empty());
     sign_out().await;

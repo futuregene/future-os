@@ -4,11 +4,10 @@ import { scanNotice, useCouncilConfirm } from "./Decider";
 import { Text, View } from "react-native";
 import { Action, Card, Content, Disclosure, Field, Pick, confirmAction, labels, time, useStyles, useWords } from "./ui";
 import { isResult, projectFor, questions, type ScreenProps } from "./routes";
-import { slot } from "./journal";
+import { dutySlot, slot } from "./journal";
 import { EntryRow } from "./Board";
 import { HistoryPages } from "./HistoryPages";
 import { FilingSuggestions, ProjectPortrait, filingNotice } from "./ProjectOverview";
-import { DutyRow } from "./Duties";
 import { ManageWorkstreams, SessionWorkstreams, WorkstreamFilters, workstreamView } from "./Workstreams";
 
 export function SessionDetail({ c, push, sessionId }: ScreenProps & { sessionId: string }) {
@@ -108,7 +107,8 @@ export function Project({ c, projectId, push, back, covered, find }: ScreenProps
   // vanished member (which the user may detach) from an unloaded session.
   const incomplete = c.data.partial || c.data.moreHistory || c.page > 0 || !c.data.agentAvailable;
   const conversations = members.filter(id => titles.has(id) || !incomplete);
-  const duties = c.data.duties.filter(x => x.projectId === projectId);
+  // Retired checks survive only as host-side locks, explained and removable here.
+  const bindings = c.data.duties.filter(x => x.projectId === projectId && x.state !== "ended");
   const batch = questions(c.data).filter(x => x.projectId === projectId && view.visible(x.session.id));
   const decisions = batch.filter(x => !x.invitation);
   const invitations = batch.filter(x => x.invitation);
@@ -157,8 +157,6 @@ export function Project({ c, projectId, push, back, covered, find }: ScreenProps
           () => void c.send({ op: "assign", sessionId, projectId, previousProjectId: projectFor(c.data, sessionId)?.id ?? null }));
       }} />
     {p.workstreamRevision !== undefined && <ManageWorkstreams c={c} project={p} revision={p.workstreamRevision} />}
-    {duties.map(duty => <DutyRow key={duty.id} duty={duty} push={push} />)}
-    <Action label={w("＋ 拟定长期职责", "+ Draft ongoing duty")} onPress={() => push({ page: "dutyForm", projectId })} />
     <Disclosure label={w("项目设置", "Project settings")} summary={<Text style={s.hint}>{roles.join(" · ")}</Text>}>
       <Text style={s.title}>{w("我想参与哪里", "How I participate")}</Text>
       <Text style={s.hint}>{w("选好默认方式后，也可以按阶段单独调整。不会改变工具权限。", "Choose a default, then adjust individual stages. Tool permissions stay unchanged.")}</Text>
@@ -176,7 +174,14 @@ export function Project({ c, projectId, push, back, covered, find }: ScreenProps
             if (participation && participation !== pref?.participation) void c.send({ op: "phaseParticipation", projectId, phase, participation, revision }, key);
           }} />;
       })}
-      <Action danger disabled={!!p.sessionIds.length || !!entries.length || duties.some(x => x.state !== "ended") || c.blocked("removeProject")} label={w("删除空项目", "Remove empty project")} onPress={() => confirmAction(w, w("删除项目及记忆？", "Delete project and memory?"), `${c.host} · ${p.name}`, () => {
+      {!!bindings.length && <>
+        <Text style={s.title}>{w("旧版会话绑定", "Legacy conversation links")}</Text>
+        <Text style={s.hint}>{w("解除后将停止对应的旧版检查，保留历史记录，不影响正在运行的工作。此操作无法撤销。", "Unlinking permanently stops the old check. History and current work are unaffected.")}</Text>
+        {bindings.map(item => <Action key={item.id} danger disabled={c.blocked(dutySlot(item.id))} label={`${w("解除旧版绑定", "Unlink legacy check")} · ${item.title}`}
+          onPress={() => confirmAction(w, w("解除旧版会话绑定？", "Remove legacy conversation link?"), `${c.host} · ${p.name} · ${titles.get(item.sourceId) ?? item.sourceId} · ${item.title}`,
+            () => void c.send({ op: "controlDuty", id: item.id, revision: item.revision, action: "end" }))} />)}
+      </>}
+      <Action danger disabled={!!p.sessionIds.length || !!entries.length || !!bindings.length || c.blocked("removeProject")} label={w("删除空项目", "Remove empty project")} onPress={() => confirmAction(w, w("删除项目及记忆？", "Delete project and memory?"), `${c.host} · ${p.name}`, () => {
         void c.send({ op: "removeProject", id: projectId, projectId, revision: p.revision }).then(r => { if (r) back(); });
       })} />
     </Disclosure>
@@ -195,7 +200,7 @@ export function Project({ c, projectId, push, back, covered, find }: ScreenProps
         {!!p.brief && <Text selectable style={s.text}>{p.brief}</Text>}
         <View style={s.wrap}><Action label={w("编辑", "Edit")} onPress={() => setEdit(p)} />
           <Action disabled={c.blocked("saveProject")} label={p.paused ? w("恢复项目", "Resume") : w("暂停项目", "Pause")} onPress={() => confirmAction(w,
-            p.paused ? w("恢复项目？照看需单独恢复。", "Resume project? Resume duties separately.") : w("暂停新派工和照看？不终止运行。", "Pause new work and duties? Runs won’t stop."), `${c.host} · ${p.name}`, () => save({ ...p, paused: !p.paused }))} />
+            p.paused ? w("恢复项目？", "Resume project?") : w("暂停新派工？已开始的工作会继续。", "Pause new assignments? Work in progress continues."), `${c.host} · ${p.name}`, () => save({ ...p, paused: !p.paused }))} />
         </View>
       </>}
     </Card>

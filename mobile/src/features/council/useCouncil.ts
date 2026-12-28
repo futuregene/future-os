@@ -12,11 +12,11 @@ export function problem(w: Words, code: string, mutation?: CouncilMutation) {
     return w("草稿已保留。请核对会话是否有新问题或已换项目，再决定是否发送。", "Your draft is saved. Check for a new question or a change of project before sending again.");
   if ((mutation?.op === "createFromSessions" || mutation?.op === "addSuggestedProjects") && /CONFLICT|STALE|NOT_FOUND/.test(code))
     return w("项目或会话已变更，请重新核对名称和所选会话。", "The project or conversations changed. Check the name and selection again.");
-  if (code === "COUNCIL_EXPIRED") return w("这项照看已到期。如需继续，请重新拟定并设置新的到期时间。", "This duty has expired. Revise the draft and set a new expiry to continue.");
+  if (code === "COUNCIL_EXPIRED") return w("请求已过期，请刷新后核对。", "Request expired. Refresh to check its status.");
   if (/CONFLICT|STALE|REVISION|CHANGED/.test(code)) return w("内容已变更或已处理，请刷新后核对。草稿已保留。", "Changed or already handled. Refresh to compare. Your draft is retained.");
   if (/SCOPE|AUTH|SIGN_IN|LOGIN|DISABLED|ACCESS/.test(code)) return w("账号或授权已变更，请重新核对。", "Account or access changed. Check access again.");
   if (/AGENT|BUSY|PAUSED/.test(code)) return w("助手暂时无法处理。请核对会话和项目状态。", "The assistant can’t act right now. Check the conversation and project.");
-  if (/DUTY_BLOCKED/.test(code)) return w("还有照看事项需要这段会话。请先到「长期照看」里处理。", "A duty still uses this conversation. Resolve it first.");
+  if (/DUTY_BLOCKED/.test(code)) return w("请到原项目的「项目设置」中先解除旧版绑定。", "Remove the legacy link in the original project settings first.");
   if (/LIMIT/.test(code)) return w("这台电脑上的记录已满，请先整理旧记录。", "Host limit reached. Clear older records first.");
   if (/MODEL/.test(code)) return w("当前模型暂不可用，请稍后重试，或检查电脑上的模型连接。", "This model isn’t available yet. Try again later or check the model connection on this computer.");
   if (/TRIAL/.test(code)) return w("尚未满足试验条件，请先查看依据和设置。", "Trial requirements not met. Check evidence and policy.");

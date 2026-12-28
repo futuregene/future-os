@@ -1,6 +1,6 @@
 /** The host owns the entire projection. Never combine two hosts' identities. */
 export type CouncilParticipation = 'delegate' | 'decisions' | 'explore' | 'lead';
-export type CouncilIntent = 'delegate' | 'explore' | 'idea' | 'duty';
+export type CouncilIntent = 'delegate' | 'explore' | 'idea';
 export type CouncilPhase = 'plan' | 'implement' | 'review';
 export interface CouncilEstimate {
   kind: 'estimate-v1';
@@ -201,7 +201,8 @@ export interface CouncilPhasePreference {
 export type CouncilIntake = 'local' | 'decider' | 'rules';
 export interface CouncilSuggestion {
   intake?: CouncilIntake;
-  intent?: CouncilIntent;
+  // An older host can still recommend the retired standing-duty mode.
+  intent?: CouncilIntent | 'duty';
   decider?: boolean;
   reason: 'explicit' | 'reference' | 'name' | 'ambiguous' | 'none';
   projectId?: string;

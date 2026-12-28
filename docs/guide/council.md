@@ -58,7 +58,7 @@ Try “Make a weekend camping checklist, grouped by purpose.” You don’t have
 
 - **Phone:** In the combined view, tap **+** at the top right. In a single computer’s Council, type at the bottom of Briefs or Projects and tap the arrow. Results and Running hide the input but keep your draft when you return. Write what you need and tap **Send** directly; you don’t have to choose a project or a mode first.
 - **Desktop:** Describe the task and click **Send task**. No project or mode selection is required. Requests from a project page stay in that project. Use **More options** for a workspace, acceptance criteria or references.
-- **Images and files:** For a task or discussion on this computer, click **+**, drop files or paste them. Review the attachments and describe what to do with them. Only the execution conversation receives attachments, not the routing model. Paired computers, notes and duty drafts do not accept local attachments.
+- **Images and files:** For a task or discussion on this computer, click **+**, drop files or paste them. Review the attachments and describe what to do with them. Only the execution conversation receives attachments, not the routing model. Paired computers and notes do not accept local attachments.
 - **Automatic routing:** A configured local model can look up project details, conversation excerpts and shareable memory. Otherwise, an authorized Decider can use the cleaned request, project names and conversation titles for account credits. With neither available, Council uses explicit wording and matches project names. Say “just save a note”, “just discuss” or “don’t change anything yet” to limit the action. If a decision is unclear, edit the saved draft and send again.
 - **Specific requirements?** Include them in your request or add completion criteria in the options. Check the recipients and titles before sharing references across projects.
 
@@ -111,11 +111,11 @@ Open recent decisions in **Activity** for the choice, reason and follow-up. **As
 
 You can separately opt into paid advice for other single choices. Only checked questions, context and options are sent. **This never expands automatic execution.** Comparisons identify repeat choices in the same project, phase and topic. With learning enabled, a failed or returned delivery linked to a recent automatic choice can hold the same choice for your review for up to 30 days.
 
-## Check results and run errors
+## Check results
 
 In **Activity**, check the receipt. If delivery is uncertain, **refresh instead of sending another copy**. Drafts stay on this device. Open the result, compare available text or static PNG/JPEG previews and check the version. If a preview is missing or stale, return to the source. An unanswered question isn’t a delivery. Feedback doesn’t start edits or publish anything.
 
-To monitor runs, open a project, draft an ongoing duty and choose **Watch for run errors**. Select a conversation, report lifetime and end date. **Save, then activate.** Only later Council work in that conversation is covered. A failure, cancellation or interruption can open an incident. Check the source before deciding whether to retry. Recovery takes two later completion reports and a waiting period. No current report means unknown. This does not test quality, repair or deploy. A custom version check needs actual evidence; typing a requirement doesn’t schedule tests.
+Older versions let you add ongoing checks from a project. They no longer have a separate view; to keep an old record from blocking a project move or removal, open the project settings and unlink it under **Legacy conversation links**.
 
 ## Choose models and try changes
 

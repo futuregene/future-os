@@ -20,7 +20,6 @@ import { WorkProcess, correctionRoute } from "./WorkControl";
 import { RecentReplies } from "./Review";
 import { Compose, EntryDetail, workModes } from "./Work";
 import { Memory, NewProject, Project, SessionDetail } from "./Projects";
-import { Duties, DutyForm } from "./Duties";
 import { Guide, useGuide } from "./Guide";
 import { useSource, type SourceProps } from "./Source";
 
@@ -177,7 +176,7 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
     devices: remote.desktops.map(x => ({ value: x.desktopId, label: computerLabel(remote.desktops, x.desktopId) })),
     more: [
       { value: "refresh", label: w("重新核对", "Refresh") }, { value: "drafts", label: w("本机草稿", "Local drafts") },
-      { value: "receipts", label: w("发送记录", "Receipts") }, { value: "duties", label: w("长期照看", "Ongoing duties") },
+      { value: "receipts", label: w("发送记录", "Receipts") },
       { value: "policy", label: w("军机处设置", "Council settings") }, { value: "guide", label: w("军机处使用指南", "Council guide") },
       { value: "exit", label: w("返回会话列表", "Back to conversations") },
     ],
@@ -189,14 +188,14 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
   function select(value: string) {
     if (menu === "devices") { if (value !== desktopId) onSwitch(value); return; }
     if (menu === "intent") {
-      if (value !== "idea" && value !== "explore" && value !== "delegate" && value !== "duty") return;
+      if (value !== "idea" && value !== "explore" && value !== "delegate") return;
       c?.edit(key, { intent: value, autoIntent: false });
       push({ page: "compose", target: {} });
     } else if (value === "exit") onBack();
     else if (value === "guide") guide.replay();
     else if (value === "refresh") refresh();
     else if (value === "policy") onSettings();
-    else if (value === "drafts" || value === "receipts" || value === "duties") push({ page: value });
+    else if (value === "drafts" || value === "receipts") push({ page: value });
   }
   const tabs = [["today", w("奏折", "Today"), ScrollText, brief], ["projects", w("项目", "Projects"), Folder, project], ["results", w("成果", "Results"), PackageOpen, watch], ["activity", w("运行中", "Running"), Activity, undefined]] as const;
   const pending = c?.journal.pending.length ?? 0;
@@ -283,9 +282,6 @@ function Detail({ route, covered, find, step, ...props }: ScreenProps & { step?:
     case "project": return <Project key={route.projectId} {...props} projectId={route.projectId} covered={covered} find={find} />;
     case "session": return <SessionDetail {...props} sessionId={route.sessionId} />;
     case "memory": return <Memory {...props} projectId={route.projectId} />;
-    case "duties": return <Duties {...props} />;
-    case "duty": return <Duties {...props} dutyId={route.dutyId} />;
-    case "dutyForm": return <DutyForm {...props} projectId={route.projectId} dutyId={route.dutyId} />;
     case "receipts": return <Content>
       <View style={s.row}>
         <Text style={[s.title, s.fill]}>{w("发送记录", "Receipts")}</Text>
@@ -328,7 +324,6 @@ function Detail({ route, covered, find, step, ...props }: ScreenProps & { step?:
             <Text selectable style={s.text}>{[draft.text, draft.evidence, draft.accept, draft.check, draft.target].filter(Boolean).join("\n")}</Text>
             {item && <Action label={w("回到原题", "Resume question")} onPress={() => push({ page: "focus", batch: [item] })} />}
             {kind === "compose" && <Action label={w("继续编辑", "Continue editing")} onPress={() => push({ page: "compose", target: { projectId: projectId || undefined, sessionId: id || undefined, cwd: version || undefined, workId: workId || undefined, buildId: buildId || undefined } })} />}
-            {kind === "duty" && projectId && <Action label={w("继续拟定", "Continue duty")} onPress={() => push({ page: "dutyForm", projectId, dutyId: id })} />}
             {entry && <Action label={w("查看原记录", "View record")} onPress={() => push({ page: "entry", entry })} />}
             <Action danger label={w("删除草稿", "Delete draft")} disabled={c.journal.pending.some(x => x.slot === key)} onPress={() => confirmAction(w, w("删除本机草稿？", "Delete local draft?"), c.host, () => c.edit(key, null))} />
           </Card>;

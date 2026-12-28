@@ -7,7 +7,7 @@ import { Running } from "./Running";
 import { WorkCard } from "./WorkControl";
 import { useTips } from "./Guide";
 import { briefStatus, entryStatus, StatusCard, type CardStatus } from "./StatusCard";
-import { councilBriefOrder, councilNeedsAttention, councilOutcomes, councilProjectActivity, type CouncilEntry, type CouncilSession, type CouncilSnapshot } from "@future-os/remote-protocol";
+import { councilBriefOrder, councilOutcomes, councilProjectActivity, type CouncilEntry, type CouncilSession, type CouncilSnapshot } from "@future-os/remote-protocol";
 import { projectKey, type Feed, type Ticket } from "./fleet";
 import { readableKey, useFleetReader } from "./FleetBoardReader";
 import { answerKey, isResult, projectFor, questions, useReminderClock, wakeAt, type Question, type Route, type Tab } from "./routes";
@@ -88,11 +88,9 @@ function Board({ feeds, tab, covered, unavailable, open, review, browse }: Props
   const failures = collect(feeds, d => d.sessions.filter(x => x.status === "failed")).sort(newest);
   const unknown = collect(feeds, d => d.sessions.filter(x => x.status === "unknown")).sort(newest);
   const waiting = collect(feeds, d => d.sessions.filter(x => x.status === "waiting" && !x.question?.id));
-  const duties = tab === "projects" ? [] : collect(feeds, d => d.duties.filter(duty => duty.state !== "ended" && (!today || councilNeedsAttention(duty))))
-    .sort((a, b) => Number(councilNeedsAttention(b.item)) - Number(councilNeedsAttention(a.item)));
 
   // Bound native views, not the review queue. Expanding one section shouldn't
-  // mount every loaded conversation, duty and result on every computer.
+  // mount every loaded conversation and result on every computer.
   function section<T>(id: string, title: string, rows: T[], render: (row: T) => ReactNode, size = pageSize) {
     if (!rows.length) return null;
     const limit = tab === "results" ? resultLimit : limits[id] ?? size;
@@ -154,7 +152,7 @@ function Board({ feeds, tab, covered, unavailable, open, review, browse }: Props
             <X color={ink.muted} size={18} />
           </Pressable>
         </View>}
-        {!partial && !tickets.length && !approvals.length && !failures.length && !unknown.length && !waiting.length && !duties.length &&
+        {!partial && !tickets.length && !approvals.length && !failures.length && !unknown.length && !waiting.length &&
           <Text style={s.hint}>{w("暂时没有需要你决定的事。", "Nothing needs your decision right now.")}</Text>}
       </View>
       <Fragment key={reading.layout}>
@@ -231,15 +229,6 @@ function Board({ feeds, tab, covered, unavailable, open, review, browse }: Props
       {section("results", w("成果", "Results"), results, outcome)}
       {section("previews", w("可查看的预览 · 尚未交付", "Available previews · Not delivered"), previews, outcome)}
       {section("excerpts", w("回复摘录 · 未核实", "Reply excerpts · unverified"), excerpts, outcome)}
-    </>}
-    {(today || tab === "activity") && <>
-      {section("duties", today ? w("请看看这些情况", "Duties to check") : w("长期照看", "Ongoing duties"), duties, ({ feed, item: d }) => {
-        const states = { active: w("已启用", "Active"), draft: w("草案", "Draft"), expired: w("已到期", "Expired"), paused: w("已暂停", "Paused"), ended: w("已结束", "Ended") };
-        const check = councilNeedsAttention(d);
-        return <OriginCard key={key(feed, d.id)} feed={feed} title={d.title} project={projectName(feed, d.projectId)} status={check ? "check" : undefined}
-          note={[states[d.state], d.lastCheckMs && time(d.lastCheckMs)].filter(Boolean).join(" · ")}
-          onPress={() => open(feed, { page: "duty", dutyId: d.id })} />;
-      }, 2)}
     </>}
     <View style={s.rule} />
     <View style={s.wrap}>{feeds.map(feed => <Action key={feed.reader} label={`${w("打开", "Open")} · ${feed.name}`} onPress={() => browse(feed)} />)}</View>

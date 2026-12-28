@@ -67,6 +67,13 @@ export function readJournal(key: string): Promise<Journal> {
           || (item.expected !== undefined && item.expected !== "accepted" && item.expected !== "saved"))
         || new Set(journal.pending.map(item => item.requestId)).size !== journal.pending.length)
       throw new Error("invalid_journal");
+    // Retired duty editors have no UI. A legacy composer draft stays a note,
+    // never starting unexpected work under a mode the user can no longer see.
+    for (const [key, draft] of Object.entries(journal.drafts)) {
+      const kind = JSON.parse(key)[0] as string;
+      if (kind === "duty") delete journal.drafts[key];
+      else if (kind === "compose" && (draft.intent as string) === "duty") draft.intent = "idea";
+    }
     return journal;
   });
 }

@@ -169,7 +169,7 @@ export function Receipts({ desk }: { desk: Desk }) {
               <b className="cc-grow">{t(`receipt.${receipt.status}`)}</b>
               <RecordDetails text={[receipt.requestId, receipt.runId, receipt.sessionId].filter(Boolean).join(" · ")} />
             </div>
-            {receipt.status === "rejected" && receipt.detail === "COUNCIL_EXPIRED" && <small>{t("dutyExpired")}</small>}
+            {receipt.status === "rejected" && receipt.detail === "COUNCIL_EXPIRED" && <small>{t("expiredRequest")}</small>}
             {entry && <Row title={entry.title} note={board.snapshot.projects.find(p => p.id === entry.projectId)?.name} onClick={() => desk.go({ kind: "entry", entry })} />}
             {receipt.sessionId && <SourceLink desk={desk} sessionId={receipt.sessionId} />}
           </div>

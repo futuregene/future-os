@@ -6,7 +6,6 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { formatDateTime } from "../../lib/date";
 import { ProjectIdeas } from "./Discovery";
-import { DutyList } from "./Duties";
 import { HistoryPager } from "./HistoryPager";
 import { Memory } from "./Memory";
 import { delivered, owner, projectStreams, questionFor } from "./navigation";
@@ -97,7 +96,6 @@ export function Projects({ desk }: { desk: Desk }) {
               {expanded ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
             </button>
           )}
-          <button type="button" className="cc-sub" onClick={() => desk.go({ kind: "duties" })}>{t("duties")}</button>
         </div>
         {decider && !creating && (
           <button type="button" className="cc-new-project cc-primary" disabled={!desk.board.writable} onClick={() => setCreating(true)}>
@@ -162,7 +160,8 @@ export function ProjectDetail({ desk, project }: { desk: Desk; project: CouncilP
   const { board } = desk;
   const { id, revision, name, goal, description, sessionIds, brief, participation, paused, workstreamRevision } = project;
   const { snapshot } = board;
-  const duties = snapshot.duties.filter(item => item.projectId === id);
+  // Retired checks survive only as host-side locks, explained and removable here.
+  const bindings = snapshot.duties.filter(item => item.projectId === id && item.state !== "ended");
   const entries = snapshot.entries.filter(item => item.projectId === id);
   const [selected, setSelected] = useState("");
   const view = projectStreams(project);
@@ -174,7 +173,7 @@ export function ProjectDetail({ desk, project }: { desk: Desk; project: CouncilP
   // Absence from a single page, an offline cache or a partial catalogue
   // cannot establish that the underlying conversation disappeared.
   const complete = board.memoryProject === id && !board.problem && snapshot.agentAvailable && !snapshot.partial && !snapshot.moreHistory && !snapshot.historyPage && !board.page;
-  const deletable = !sessionIds.length && !entries.length && !project.portrait?.workCount && duties.every(d => d.state === "ended");
+  const deletable = !sessionIds.length && !entries.length && !project.portrait?.workCount && !bindings.length;
   const supportsStreams = workstreamRevision !== undefined;
   const questions = [...sessions.values()].map((session) => {
     const item = questionFor(board, session);
@@ -229,11 +228,6 @@ export function ProjectDetail({ desk, project }: { desk: Desk; project: CouncilP
       )}
       {supportsStreams && history}
       {supportsStreams && <StreamManager board={board} project={project} revision={workstreamRevision} />}
-      <div className={supportsStreams ? "cc-row cc-divider" : "cc-row"}>
-        <h2>{t("duties")}</h2>
-        <button type="button" className="cc-sub" disabled={paused} onClick={() => desk.go({ kind: "draft", projectId: id, title: "" })}>{t("intent.duty")}</button>
-      </div>
-      {!!duties.length && <DutyList desk={desk} duties={duties} />}
       {!supportsStreams && questions}
       <details className="cc-participation cc-divider">
         <summary>{[t("participate"), t(`participation.${participation}`)].join(" · ")}</summary>
@@ -282,6 +276,25 @@ export function ProjectDetail({ desk, project }: { desk: Desk; project: CouncilP
       </details>
       <Memory desk={desk} projectId={id} />
       {!supportsStreams && history}
+      {!!bindings.length && (
+        <details className="cc-divider">
+          <summary>{t("legacyBindings")}</summary>
+          <small>{t("unlinkHint")}</small>
+          {bindings.map((item) => {
+            const change = { op: "controlDuty", id: item.id, revision: item.revision, action: "end" } as const;
+            const source = snapshot.sessions.find(s => s.id === item.sourceId)?.title ?? item.sourceId;
+            return (
+              <Confirm
+                key={`${item.id}:${item.revision}`}
+                label={t("unlink", { title: item.title })}
+                detail={`${board.host} · ${name} · ${source} · ${item.title} · ${t("unlinkHint")}`}
+                disabled={!board.writable || board.locked(change)}
+                onConfirm={() => void board.mutate(change)}
+              />
+            );
+          })}
+        </details>
+      )}
       <ProjectForm key={`form:${revision}`} project={project} desk={desk} />
       <Confirm
         key={revision}

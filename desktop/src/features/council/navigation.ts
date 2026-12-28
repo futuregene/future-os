@@ -1,18 +1,17 @@
-import type { CouncilAttention, CouncilDuty, CouncilEntry, CouncilProject, CouncilQuestion, CouncilSession } from "@future-os/remote-protocol";
+import type { CouncilAttention, CouncilEntry, CouncilProject, CouncilQuestion, CouncilSession } from "@future-os/remote-protocol";
 import type { Board } from "./useCouncil";
 import type { Discovery } from "./useDiscovery";
 import { councilBrief, councilIsDelivery, councilWaitingSession } from "@future-os/remote-protocol";
 
-export { councilNeedsAttention as attention, councilIsDelivery as delivered } from "@future-os/remote-protocol";
+export { councilIsDelivery as delivered } from "@future-os/remote-protocol";
 
 export type Question = CouncilSession & { question: CouncilQuestion; context: ReturnType<typeof councilBrief>; project?: CouncilProject; reminder?: CouncilAttention };
 export type Tab = "today" | "all" | "projects" | "results" | "running";
 export type Detail
   = | { kind: "review"; questions: Question[] }
-    | { kind: "session" | "project" | "duty"; id: string }
+    | { kind: "session" | "project"; id: string }
     | { kind: "entry"; entry: CouncilEntry }
-    | { kind: "draft"; projectId: string; title: string }
-    | { kind: "duties" | "receipts" | "pile" | "decisions" | "activity" };
+    | { kind: "receipts" | "pile" | "decisions" | "activity" };
 
 export interface Desk {
   board: Board;
@@ -79,12 +78,6 @@ export function sourceWork(item: CouncilEntry, entries: CouncilEntry[]) {
     return;
   return entries.find(source => source.kind === "work" && item.sourceId === source.id
     && source.projectId === item.projectId && source.sessionId === item.sessionId && (source.runId === item.runId || item.kind === "work"));
-}
-
-export function dutyState(duty: CouncilDuty) {
-  if (duty.state !== "active")
-    return duty.state;
-  return duty.coverage === "fresh" ? duty.health : duty.coverage;
 }
 
 // The draft pins its source version locally. Only the agreed id/title pair is sent.
