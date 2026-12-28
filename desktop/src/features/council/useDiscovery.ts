@@ -120,8 +120,8 @@ export function useDiscovery(council: Council, visible: boolean, projects: boole
           navigate("projects");
       }
       setCommand(undefined);
-      // Keep the retry visible if a rescan returns to the project list on failure.
-      if (request.action === "restart")
+      // Keep Retry visible when a scan returns to Projects without a complete list.
+      if (request.action === "restart" || (collecting && (generating || paid)))
         setShowResults(true);
       // Never retry a lost targeted restart as the old job's global command.
       // Retain the intended destination until a poll verifies it or we leave.
