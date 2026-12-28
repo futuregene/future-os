@@ -14,6 +14,8 @@ use sha2::{Digest, Sha256};
 use source::Sources;
 
 const MAX_BYTES: usize = 64 * 1024;
+const MAX_REPORT: usize = 256 * 1024;
+const MAX_ANSWER: usize = MAX_REPORT + MAX_BYTES;
 
 pub(super) fn init(db: &Connection) -> Result<()> {
     // bind() runs before ledger::apply. The deferred FK makes an orphaned
@@ -127,6 +129,38 @@ impl Artifact {
             content,
             digest,
             "text/plain",
+        ))
+    }
+
+    // A fenced report page is shown as-is inside a sandboxed frame. Unlike
+    // plain text it is markup, so '<' is allowed; the size bound is explicit.
+    fn html(
+        work: &Work,
+        kind: &'static str,
+        source: &str,
+        title: String,
+        content: String,
+    ) -> Option<Self> {
+        if source.is_empty()
+            || title.trim().is_empty()
+            || title.chars().any(|c| c.is_control())
+            || content.trim().is_empty()
+            || content.len() > MAX_REPORT
+            || content
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
+        {
+            return None;
+        }
+        let digest = format!("{:x}", Sha256::digest(content.as_bytes()));
+        Some(Self::from_parts(
+            work,
+            kind,
+            source,
+            title,
+            content,
+            digest,
+            "text/html",
         ))
     }
 

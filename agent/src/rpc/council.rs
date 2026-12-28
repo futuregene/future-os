@@ -131,16 +131,32 @@ fn last_entry(sess: &ServerSession) -> Result<Option<Entry>> {
         return Ok(None);
     }
     ensure!(total > 0);
-    let mut page: SessionEntriesPage = serde_json::from_value(read(total - 1)?)?;
-    ensure!(
-        page.total == Some(total)
-            && page.next_offset == total
-            && !page.has_more
-            && page.fragment.is_none()
-            && !page.truncated
-            && page.entries.len() == 1
-    );
-    Ok(page.entries.pop())
+    let mut end = total;
+    let mut last = None;
+    for _ in 0..16 {
+        let offset = end - 1;
+        let mut page: SessionEntriesPage = serde_json::from_value(read(offset)?)?;
+        ensure!(
+            page.total == Some(total)
+                && page.next_offset == end
+                && page.has_more == (end < total)
+                && page.fragment.is_none()
+                && !page.truncated
+                && page.entries.len() == 1
+        );
+        let entry = page.entries.pop().context("one entry checked")?;
+        // A compaction bookmark (or a synthetic tool placeholder) carries no
+        // run of its own: read the conversational row above it instead.
+        let settled = offset == 0
+            || entry.run.is_some()
+            || !matches!(entry.kind.as_str(), "compaction" | "tool");
+        last = Some(entry);
+        if settled {
+            break;
+        }
+        end = offset;
+    }
+    Ok(last)
 }
 
 /// Restrict only the immediate run. Its permission is copied at acceptance;

@@ -1,7 +1,7 @@
 import type { CouncilArtifact, CouncilEntry, CouncilMutation, CouncilPreview } from "@future-os/remote-protocol";
 import type { Desk } from "./navigation";
 import type { Board } from "./useCouncil";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { workQuestion } from "./navigation";
 import { canPreview, checkedPreview } from "./proof";
@@ -9,13 +9,48 @@ import { Confirm, RecordDetails } from "./Shared";
 
 type Resolution = Extract<CouncilMutation, { op: "resolveWork" }>;
 
-function Outcome({ entry, board, previews }: { entry: CouncilEntry; board: Board; previews: CouncilPreview[] }) {
+// The page reports its own height so the reader scrolls one column, not two.
+// It runs in an opaque origin: it can post a number to this window and nothing else.
+const fit = `<script>(()=>{const send=()=>{try{parent.postMessage({type:"futureos-report-height",height:Math.max(document.documentElement.scrollHeight,document.body?document.body.scrollHeight:0)},"*")}catch(e){}};addEventListener("load",send);addEventListener("resize",send);try{new ResizeObserver(send).observe(document.documentElement)}catch(e){}setTimeout(send,60);setTimeout(send,500)})()</script>`;
+
+function framed(html: string) {
+  const at = html.toLowerCase().lastIndexOf("</body>");
+  return at < 0 ? html + fit : `${html.slice(0, at)}${fit}${html.slice(at)}`;
+}
+
+export function ReportFrame({ title, html }: { title: string; html: string }) {
+  const ref = useRef<HTMLIFrameElement>(null);
+  const [height, setHeight] = useState(0);
+  useEffect(() => {
+    function resize(event: MessageEvent) {
+      if (event.source !== ref.current?.contentWindow || event.data?.type !== "futureos-report-height")
+        return;
+      const value = Number(event.data.height);
+      if (Number.isFinite(value) && value > 0)
+        setHeight(Math.min(60000, Math.max(320, Math.ceil(value))));
+    }
+    window.addEventListener("message", resize);
+    return () => window.removeEventListener("message", resize);
+  }, []);
+  return (
+    <iframe
+      ref={ref}
+      className="cc-report"
+      title={title}
+      sandbox="allow-scripts"
+      srcDoc={framed(html)}
+      style={height ? { height: `${height}px` } : undefined}
+    />
+  );
+}
+
+export function Outcome({ entry, board, previews, preselect }: { entry: CouncilEntry; board: Board; previews: CouncilPreview[]; preselect?: string }) {
   const { t } = useTranslation("council");
   const { id, revision } = entry;
   const [outcome, setOutcome] = useState<Resolution["outcome"]>(entry.status === "delivered" ? "verified" : "delivered");
   const [buildId, setBuildId] = useState(entry.buildId ?? "");
   const [evidence, setEvidence] = useState("");
-  const [selected, setSelected] = useState("");
+  const [selected, setSelected] = useState(preselect ?? "");
   const fixed = outcome === "verified" || (outcome === "rework" && !!entry.buildId);
   const build = fixed ? entry.buildId ?? "" : buildId.trim();
   const existing = build === entry.buildId && (entry.artifactId !== undefined || entry.artifactDigest !== undefined);
@@ -132,17 +167,19 @@ export function WorkEvidence({ desk, entry }: { desk: Desk; entry: CouncilEntry 
                 <figcaption><b>{item.title}</b></figcaption>
                 {item.mime === "text/plain"
                   ? <pre dir="auto">{item.content}</pre>
-                  : (
-                      <img
-                        src={`data:${item.mime};base64,${item.content}`}
-                        alt={item.title}
-                        onLoad={() => setLoaded(ids => [...ids, item.id])}
-                        onError={() => {
-                          close(item.id);
-                          setError(true);
-                        }}
-                      />
-                    )}
+                  : item.mime === "text/html"
+                    ? <ReportFrame title={item.title} html={item.content} />
+                    : (
+                        <img
+                          src={`data:${item.mime};base64,${item.content}`}
+                          alt={item.title}
+                          onLoad={() => setLoaded(ids => [...ids, item.id])}
+                          onError={() => {
+                            close(item.id);
+                            setError(true);
+                          }}
+                        />
+                      )}
                 <RecordDetails text={t("digest", { digest: item.digest })} />
               </figure>
             ))}
@@ -157,7 +194,7 @@ export function WorkEvidence({ desk, entry }: { desk: Desk; entry: CouncilEntry 
             </div>
           )
         : entry.runId && entry.sessionId && ["accepted", "delivered", "verified", "rework", "failed"].includes(entry.status) && (
-          <Outcome entry={entry} board={board} previews={previews.filter(p => p.mime === "text/plain" || loaded.includes(p.id))} />
+          <Outcome entry={entry} board={board} previews={previews.filter(p => p.mime === "text/plain" || p.mime === "text/html" || loaded.includes(p.id))} />
         )}
     </>
   );

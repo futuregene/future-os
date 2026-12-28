@@ -80,8 +80,8 @@ export interface CouncilPreview extends CouncilArtifact {
   revision: number;
   runId: string;
   digest: string;
-  mime: 'text/plain' | 'image/png' | 'image/jpeg';
-  /** UTF-8 plain text or standard base64 for raster images; never HTML or a URL. */
+  mime: 'text/plain' | 'text/html' | 'image/png' | 'image/jpeg';
+  /** UTF-8 text or HTML report page, or standard base64 for raster images. */
   content: string;
 }
 /** A work-specific override can only narrow an existing delegation. */

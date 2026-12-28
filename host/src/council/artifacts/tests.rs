@@ -981,3 +981,65 @@ fn symlinked_home_cannot_supply_the_agent_or_app_store() {
     assert_eq!(result.unwrap_err(), CONFLICT);
     assert_eq!(row(&db), original);
 }
+
+#[test]
+fn a_fenced_html_report_is_the_only_result_candidate_and_keeps_its_bytes() {
+    let page = format!(
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><style>body{{font:16px sans-serif}}</style></head><body><h1>军机处</h1><p>{}</p></body></html>",
+        "奏折内容 ".repeat(9000)
+    );
+    assert!(page.len() > MAX_BYTES && page.len() <= MAX_REPORT);
+    let reply = format!("报告已完成：\n```html\n{page}\n```\n以上。");
+    {
+        let _home = TestHome::new("proof-report");
+        let mut db = with_reply(&reply, false);
+        let work = row(&db);
+        let items = work["artifacts"].as_array().unwrap();
+        assert_eq!(items.len(), 1, "{items:?}");
+        let proof = preview(&db, &request(&work, 0)).unwrap();
+        assert_eq!(proof["mime"], "text/html");
+        assert_eq!(proof["content"], page);
+        assert_eq!(proof["title"], "成果报告 / Report");
+        assert_eq!(
+            proof["digest"],
+            format!("{:x}", Sha256::digest(page.as_bytes()))
+        );
+        assert_eq!(items[0]["id"], proof["id"]);
+        resolve(&mut db, "delivered", "报告-v1", Some(&proof)).unwrap();
+        assert_eq!(row(&db)["status"], "delivered");
+        assert_eq!(row(&db)["artifactId"], proof["id"]);
+    }
+    // Markup in the reply never turns it into a second candidate while a
+    // report page exists, and an upper-case fence language is still HTML.
+    {
+        let _home = TestHome::new("proof-report-markup");
+        let plain = format!("**结论**\n```HTML\n{}\n```", "<b>ok</b>");
+        let db = with_reply(&plain, false);
+        let work = row(&db);
+        assert_eq!(work["artifacts"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            preview(&db, &request(&work, 0)).unwrap()["content"],
+            "<b>ok</b>"
+        );
+    }
+    // Without a closed or nonempty block the reply stays an ordinary answer.
+    for reply in [
+        "no block",
+        "```html\n<p>cut",
+        "```html\n   \n```",
+        "```js\n1\n```",
+    ] {
+        let _home = TestHome::new("proof-report-plain");
+        let db = with_reply(reply, false);
+        let work = row(&db);
+        let items = work["artifacts"].as_array().unwrap();
+        assert!(!items.is_empty(), "{reply}");
+        for i in 0..items.len() {
+            assert_eq!(
+                preview(&db, &request(&work, i)).unwrap()["mime"],
+                "text/plain",
+                "{reply} #{i}"
+            );
+        }
+    }
+}
