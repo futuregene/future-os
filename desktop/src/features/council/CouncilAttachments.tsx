@@ -20,6 +20,7 @@ interface Options {
   onChange: (files: MessageAttachment[]) => void;
   disabled: boolean;
   enabled: boolean;
+  showSavedFiles?: boolean;
   retained?: (path: string) => boolean;
 }
 
@@ -49,7 +50,7 @@ function discard(path: string) {
   void deleteTempAttachment(path).catch(() => {});
 }
 
-export function useCouncilAttachments({ files, onChange, disabled, enabled, retained }: Options) {
+export function useCouncilAttachments({ files, onChange, disabled, enabled, showSavedFiles, retained }: Options) {
   const { t } = useTranslation("agent");
   const triggerRef = useRef<HTMLButtonElement>(null);
   const live = useCommittedRef(files);
@@ -233,8 +234,8 @@ export function useCouncilAttachments({ files, onChange, disabled, enabled, reta
     void attach(paths.length ? paths : { clipboard });
   }
 
-  function remove(file: MessageAttachment) {
-    if (!active())
+  function remove(file: MessageAttachment, button: HTMLButtonElement) {
+    if (disabled || !button.isConnected || button.closest("[hidden], [inert]"))
       return;
     publish(live.current.filter(item => item.path !== file.path));
     if (file.temporary && !retained?.(file.path))
@@ -242,14 +243,15 @@ export function useCouncilAttachments({ files, onChange, disabled, enabled, reta
     setError(undefined);
   }
 
+  const pick = () => void attach("picker");
   const button = enabled
     ? (
-        <button ref={triggerRef} className="cc-toggle" type="button" disabled={disabled || busy} aria-busy={busy} data-cc-drop={dragging || undefined} title={t("composer.attachFiles")} aria-label={t("composer.attachFiles")} onClick={() => void attach("picker")}>
+        <button ref={triggerRef} className="cc-toggle" type="button" disabled={disabled || busy} aria-busy={busy} data-cc-drop={dragging || undefined} title={t("composer.attachFiles")} aria-label={t("composer.attachFiles")} onClick={pick}>
           {busy ? <LoaderCircle size={18} className="animate-spin" /> : <Plus size={18} />}
         </button>
       )
     : null;
-  const tray = enabled && (files.length || error)
+  const tray = (enabled || showSavedFiles) && (files.length || error)
     ? (
         <div className="cc-attachments">
           {files.map(file => (
@@ -262,12 +264,13 @@ export function useCouncilAttachments({ files, onChange, disabled, enabled, reta
                       <span>{file.name}</span>
                     </>
                   )}
-              <button type="button" disabled={disabled} aria-label={t("composer.removeAttachment", { name: file.name })} onClick={() => remove(file)}><X size={14} /></button>
+              <button type="button" disabled={disabled} aria-label={t("composer.removeAttachment", { name: file.name })} onClick={e => remove(file, e.currentTarget)}><X size={14} /></button>
             </span>
           ))}
           {error && <small className="cc-warn" role="alert">{error}</small>}
         </div>
       )
     : null;
-  return { button, tray, onPaste, busy };
+  // A combined options button can anchor paste and drop while its picker is closed.
+  return { button, tray, onPaste, busy, triggerRef, dragging, pick };
 }

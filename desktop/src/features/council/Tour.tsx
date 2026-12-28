@@ -1,3 +1,4 @@
+import type { CouncilChat } from "@future-os/remote-protocol";
 import { councilTour } from "@future-os/remote-protocol";
 import { ArrowRight, Check } from "lucide-react";
 import { useId, useLayoutEffect, useRef, useState } from "react";
@@ -42,11 +43,12 @@ function position(layer: HTMLElement, target: HTMLElement, ring: HTMLElement, ca
 }
 
 /** Like the Apps guide, but don't allow a click through to a real submission. */
-export function Tour({ close }: { close: () => void }) {
+export function Tour({ close, chat }: { close: () => void; chat?: CouncilChat }) {
   const { t, i18n } = useTranslation("council");
   const [index, setIndex] = useState(0);
   const steps = councilTour(i18n.language.startsWith("zh"));
   const step = steps[index]!;
+  const composing = step.key === "compose" && chat;
   const last = index === steps.length - 1;
   const titleId = useId();
   const layerRef = useRef<HTMLDivElement>(null);
@@ -127,7 +129,7 @@ export function Tour({ close }: { close: () => void }) {
             <div className="cc-progress" aria-hidden="true">{steps.map((page, i) => <span key={page.key} className={i <= index ? "cc-filled" : ""} />)}</div>
             <button type="button" className="cc-end" onClick={close}>{t("tour.skip")}</button>
           </div>
-          <h3 ref={titleRef} id={titleId} tabIndex={-1}>{step.title}</h3>
+          <h3 ref={titleRef} id={titleId} tabIndex={-1}>{composing ? t("chat.tourTitle") : step.title}</h3>
           {step.key === "brief" && (
             <div className="cc-row cc-tour-key">
               <BriefState tone="decision" />
@@ -135,7 +137,7 @@ export function Tour({ close }: { close: () => void }) {
               <BriefState tone="verified" />
             </div>
           )}
-          <p id={`${titleId}-body`}>{step.body}</p>
+          <p id={`${titleId}-body`}>{composing ? t(chat.automatic === true ? "chat.tourBody" : "chat.legacyTour") : step.body}</p>
           <div className="cc-row">
             {index > 0 && <button type="button" onClick={back}>{t("tour.previous")}</button>}
             <button className="cc-primary cc-end" type="button" onClick={next}>

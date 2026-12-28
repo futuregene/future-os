@@ -383,7 +383,7 @@ function Surface({ council, parked = false, covered, workspacePaths = [], onExit
           </div>
         )}
       </div>
-      {guiding && <Tour close={closeTour} />}
+      {guiding && <Tour close={closeTour} chat={tab === "chat" ? snapshot.chat : undefined} />}
     </div>
   );
 }

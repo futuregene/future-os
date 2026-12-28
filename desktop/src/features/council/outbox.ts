@@ -90,7 +90,7 @@ function validDraft(key: string, value: unknown) {
   const files = draft.files === undefined || (Array.isArray(draft.files) && draft.files.every(f => typeof f?.path === "string" && !!f.path && typeof f.name === "string"
     && ["image", "audio", "video", "file"].includes(f.kind) && (f.temporary === undefined || typeof f.temporary === "boolean")));
   switch (parts[0]) {
-    case "chat": return strings("text", "projectId") && typeof draft.work === "boolean" && files && Array.isArray(draft.quotes)
+    case "chat": return strings("text", "projectId") && (draft.work === undefined || typeof draft.work === "boolean") && files && Array.isArray(draft.quotes)
       && draft.quotes.every(q => typeof q?.id === "string" && !!q.id && Number.isSafeInteger(q.revision) && (q.excerpt === undefined || typeof q.excerpt === "string"));
     case "composer": return strings("text", "accept", "model", "phase", "intent") && (draft.involvement === undefined || ["delegate", "lead", "decisions"].includes(String(draft.involvement))) && Array.isArray(draft.refs) && files
       && draft.refs.every(r => typeof r?.id === "string" && typeof r.title === "string");

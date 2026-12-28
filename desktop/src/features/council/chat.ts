@@ -10,11 +10,10 @@ export interface ChatDraft {
   text: string;
   projectId: string;
   quotes: CouncilChatQuote[];
-  work: boolean;
   files?: MessageAttachment[];
 }
 
-export const emptyChat: ChatDraft = { text: "", projectId: "", quotes: [], work: false };
+export const emptyChat: ChatDraft = { text: "", projectId: "", quotes: [] };
 
 export function chatDraft(board: Board) {
   return (board.book.drafts.get(chatKey) as ChatDraft | undefined) ?? emptyChat;
@@ -27,16 +26,26 @@ export function withQuote(board: Board, { id, revision, excerpt }: CouncilChatQu
 }
 
 export function chatMutation(board: Board, draft: ChatDraft): CouncilMutation {
-  const { text, work, files } = draft;
-  const projectId = draft.projectId || undefined;
-  const quotes = draft.quotes.length ? draft.quotes : undefined;
-  if (!work)
-    return { op: "chat", revision: board.snapshot.chat!.revision, text, projectId, quotes };
+  // Never interpret a restored draft's retired `work` flag as authorization.
+  if (draft.files?.length)
+    return chatSubmission(board, draft);
+  const chat = board.snapshot.chat!;
+  return {
+    op: "chat",
+    revision: chat.revision,
+    ...(chat.automatic === true && { automatic: true }),
+    text: draft.text,
+    projectId: draft.projectId || undefined,
+    quotes: draft.quotes.length ? draft.quotes : undefined,
+  };
+}
+
+export function chatSubmission(board: Board, { text, projectId, quotes, files }: ChatDraft): Extract<CouncilMutation, { op: "submit" }> {
   return {
     op: "submit",
-    projectId,
+    projectId: projectId || undefined,
     text,
-    chatQuotes: quotes,
+    chatQuotes: quotes.length ? quotes : undefined,
     intent: "delegate",
     phase: "implement",
     accept: "",
