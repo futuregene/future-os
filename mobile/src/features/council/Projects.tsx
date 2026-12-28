@@ -208,12 +208,12 @@ export function Project({ c, projectId, push, back, covered, find }: ScreenProps
 }
 
 type MemoryForm = Extract<import("@future-os/remote-protocol").CouncilMutation, { op: "saveMemory" }>["memory"];
-export function Memory({ c, projectId }: ScreenProps & { projectId: string }) {
+export function Memory({ c, projectId, memoryId }: ScreenProps & { projectId: string; memoryId?: string }) {
   const w = useWords(); const s = useStyles(); const l = labels(w);
   const [form, setForm] = useState<MemoryForm>();
   const p = c.data.projects.find(x => x.id === projectId);
   const names = { decision: w("决定", "Decision"), fact: w("事实", "Fact"), preference: w("偏好", "Preference"), experience: w("经验", "Experience"), active: w("有效", "Active"), stale: w("过期", "Stale"), disputed: w("有争议", "Disputed"), superseded: w("已替代", "Superseded"), candidate: w("候选", "Candidate") };
-  const items = c.data.memories.filter(x => x.projectId === projectId && x.access === "shareable");
+  const items = c.data.memories.filter(x => x.projectId === projectId && x.access === "shareable" && (!memoryId || x.id === memoryId));
   function edit(x: CouncilMemory) {
     const { id, revision, kind, source, text, required, topic, phases, workId, build, validFrom, validUntil } = x;
     setForm({ id, revision, projectId, kind, source, text, required, topic, phases, workId, build, validFrom, validUntil, access: "shareable" });

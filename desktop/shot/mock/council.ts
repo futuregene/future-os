@@ -312,6 +312,36 @@ function automationExample(state: CouncilSnapshot, automate: boolean) {
   state.briefReviews = [];
 }
 
+// Opt-in conversations leave all legacy Council scenarios unchanged.
+function chatExample(state: CouncilSnapshot, en: boolean) {
+  const { projects, entries, sessions } = state;
+  const cover = sessions.find(s => s.id === "cover")!;
+  const report = entries.find(e => e.id === "report")!;
+  const issue = projects.find(p => p.id === "issue")!;
+  const at = cover.updatedAtMs;
+  const model = "future/gpt-6.3-astra";
+  state.models = [...new Set([model, "future/gpt-6.3", ...state.models])];
+  state.chat = {
+    model,
+    revision: 1,
+    more: false,
+    messages: [
+      { id: "entry:report", role: "assistant", atMs: at - 540000, projectId: "store", revision: report.revision, text: en ? "Return visits rose from 32% to 38%. I checked all twelve monthly reports." : "这季度的回访率从 32% 升到了 38%。我核对了 12 份月报，数据一致。", cards: [
+        { kind: "result", id: report.id, title: report.title, revision: report.revision, projectId: report.projectId, sessionId: report.sessionId, runId: report.runId, buildId: report.buildId, artifactId: report.artifactId },
+      ] },
+      { id: "cover-request", role: "user", revision: 1, atMs: at - 360000, projectId: "issue", text: en ? "For the spring issue, how do the two covers compare at 100 and 600 copies?" : "《山行》春刊如果先印 100 本，和直接印 600 本，分别选哪版封面更合算？" },
+      { id: "cover-help", role: "assistant", revision: 1, replyTo: "cover-request", atMs: at - 300000, projectId: "issue", text: en ? "At 100 copies, Mountain mist saves ¥280. At 600, Dusk saves ¥720. If you’re still testing demand, I’d start with a proof of Mountain mist." : "印 100 本，青岚便宜 280 元；印 600 本，暮色便宜 720 元。要是还想看看读者的反应，我建议先用青岚打样。", cards: [
+        { kind: "brief", id: cover.question!.id, title: cover.question!.title, sessionId: cover.id, projectId: issue.id },
+        { kind: "project", id: issue.id, revision: issue.revision, title: issue.name },
+      ] },
+      { id: "proof-request", role: "user", revision: 1, atMs: at - 120000, projectId: "issue", text: en ? "Draft a note to the printer. Don’t place an order." : "帮我拟一封给印厂的打样询价信，先别下单。", quotes: [{ id: "cover-help", revision: 1, excerpt: en ? "start with a proof of Mountain mist" : "先用青岚打样" }] },
+      { id: "proof-help", role: "assistant", revision: 1, replyTo: "proof-request", atMs: at, projectId: "issue", text: en ? "I’d ask for the proof fee, delivery date and whether the fee counts toward a print run. Nothing has been sent." : "信里可以问清打样费、交样日期，以及正式印刷时能否抵扣打样费。目前还没有联系印厂。", cards: [
+        { kind: "delegate", id: "proof-request", title: en ? "Draft the inquiry" : "起草打样询价信" },
+      ] },
+    ],
+  };
+}
+
 export function councilShot(input: CouncilRequest, host = "local"): CouncilSnapshot {
   const params = new URLSearchParams(window.location.search);
   const controls = params.get("controls") === "1";
@@ -319,7 +349,7 @@ export function councilShot(input: CouncilRequest, host = "local"): CouncilSnaps
   const automation = params.has("automation");
   const empty = params.has("empty");
   const flashScan = params.get("flashScan");
-  const key = JSON.stringify([host, next, controls, automation, empty, flashScan]);
+  const key = JSON.stringify([host, next, controls, automation, empty, flashScan, params.get("chatDemo")]);
   const state = hosts.get(key) ?? exampleCouncil(host, params.get("lang") === "en");
   if (!hosts.has(key)) {
     state.enabled = params.has("council");
@@ -397,8 +427,17 @@ export function councilShot(input: CouncilRequest, host = "local"): CouncilSnaps
     if (empty) {
       state.discovery = { state: "ready", generation: "empty", total: 14, processed: 14, messages: 32, partial: 4, failed: 0, excluded: 3, eligible: 2, minNewSessions: 3, count: 0, stale: 0, page: 0, pages: 0, groups: [] };
     }
+    if (params.get("chatDemo") === "1")
+      chatExample(state, params.get("lang") === "en");
   }
   hosts.set(key, state);
+  if (state.chat && input.op === "setChatModel") {
+    state.chat.model = input.model;
+    state.chat.revision++;
+  }
+  if (state.chat && (input.op === "chat" || input.op === "submit")) {
+    state.chat.messages.push({ id: input.requestId, role: "user", text: input.text, revision: 1, atMs: Date.now(), state: input.op === "chat" ? "pending" : "sent", projectId: input.projectId, quotes: input.op === "chat" ? input.quotes : input.chatQuotes });
+  }
   if (input.op === "enable") {
     state.enabled = input.enabled;
     if (state.automationDefaults && input.enabled) {
@@ -548,6 +587,10 @@ export function councilShot(input: CouncilRequest, host = "local"): CouncilSnaps
       duty.state = input.action === "pause" ? "paused" : input.action === "end" ? "ended" : "active";
   }
   const result = structuredClone(state);
+  if (result.chat && input.op === "chatHistory") {
+    result.chat.messages = result.chat.messages.filter(m => (!input.query || m.text.toLowerCase().includes(input.query.toLowerCase()))
+      && (!input.projectId || input.projectId === m.projectId) && (!input.day || new Date(m.atMs - new Date(m.atMs).getTimezoneOffset() * 60000).toISOString().startsWith(input.day)));
+  }
   if (result.discovery?.state === "ready" && result.addSuggestedProjects) {
     const scan = result.discovery;
     scan.page = input.op === "discoverProjects" ? input.page ?? 0 : 0;
@@ -582,6 +625,7 @@ export function councilShot(input: CouncilRequest, host = "local"): CouncilSnaps
     result.suggestion = { projectId, reason: input.projectId ? "explicit" : projectId ? "name" : "none", alternatives: [], model: state.models[0], decider: state.decider?.enabled };
   }
   if (input.op === "status" || !state.enabled) {
+    delete result.chat;
     delete result.reviewPolicy;
     delete result.briefReviews;
     delete result.modelStats;

@@ -288,7 +288,42 @@ export interface CouncilBriefReview {
   updatedAtMs: number;
   feedback?: 'good' | 'bad';
 }
+/** A reference binds an exact version. An excerpt must be verbatim, never extra instructions. */
+export interface CouncilChatQuote { id: string; revision: number; excerpt?: string }
+export interface CouncilChatCard {
+  kind: 'brief' | 'result' | 'project' | 'session' | 'work' | 'memory' | 'delegate';
+  id: string;
+  title: string;
+  revision?: number;
+  projectId?: string;
+  sessionId?: string;
+  runId?: string;
+  buildId?: string;
+  artifactId?: string;
+}
+export interface CouncilChatMessage {
+  id: string;
+  revision: number;
+  role: 'user' | 'assistant';
+  text: string;
+  atMs: number;
+  replyTo?: string;
+  quotes?: CouncilChatQuote[];
+  cards?: CouncilChatCard[];
+  projectId?: string;
+  state?: 'pending' | 'failed' | 'unknown' | 'sent';
+}
+export interface CouncilChat {
+  /** Only models that can run without tools. Never changes the worker pool. */
+  models?: string[];
+  model: string;
+  revision: number;
+  messages: CouncilChatMessage[];
+  more: boolean;
+  before?: number;
+}
 export interface CouncilSnapshot {
+  chat?: CouncilChat;
   /** Supports a per-scan request to the work computer’s default model. This does not itself authorize a call. */
   defaultDiscovery?: true;
   /** Can atomically confirm several reviewed suggestions or one large project. */
@@ -350,6 +385,8 @@ export interface CouncilSnapshot {
   agentAvailable: boolean;
 }
 export type CouncilMutation =
+  | { op: 'chat'; text: string; quotes?: CouncilChatQuote[]; projectId?: string; revision: number }
+  | { op: 'setChatModel'; model: string; revision: number }
   | ({ op: 'setReviewPolicy' } & Omit<CouncilReviewPolicy, 'today' | 'examples' | 'supportsGlobal' | 'shadow' | 'insights'>)
   | { op: 'reviewFeedback'; id: string; feedback: 'good' | 'bad' }
   | { op: 'stopReview'; id: string }
@@ -382,13 +419,14 @@ export type CouncilMutation =
   | { op: 'answer'; sessionId: string; questionId: string; selectedIds: string[]; text: string }
   | ({ op: 'snooze' } & CouncilAttention)
   | ({ op: 'phaseParticipation' } & CouncilPhasePreference)
-  | { op: 'submit'; attachments?: { path: string; name: string; kind: 'image' | 'audio' | 'video' | 'file'; temporary?: boolean }[]; involvement?: CouncilInvolvement; projectId?: string; sessionId?: string; sessionStamp?: string; cwd?: string; text: string; intent: 'explore' | 'delegate'; accept: string; phase: CouncilPhase; model?: string; references?: CouncilReference[]; crossProject?: boolean }
+  | { op: 'submit'; chatSource?: string; chatQuotes?: CouncilChatQuote[]; attachments?: { path: string; name: string; kind: 'image' | 'audio' | 'video' | 'file'; temporary?: boolean }[]; involvement?: CouncilInvolvement; projectId?: string; sessionId?: string; sessionStamp?: string; cwd?: string; text: string; intent: 'explore' | 'delegate'; accept: string; phase: CouncilPhase; model?: string; references?: CouncilReference[]; crossProject?: boolean }
   | { op: 'saveMemory'; memory: Omit<CouncilMemory, 'id' | 'revision' | 'state'> & { id?: string; revision?: number } }
   | { op: 'saveDuty'; duty: Pick<CouncilDuty, 'projectId' | 'title' | 'sourceId' | 'target' | 'check' | 'freshnessMs' | 'expiresAtMs'> & { id?: string; revision?: number } }
   | { op: 'controlDuty'; id: string; revision: number; action: 'activate' | 'pause' | 'resume' | 'end' }
   | { op: 'savePolicy'; policy: CouncilPolicy }
   | { op: 'trialControl'; id: string; revision: number; action: 'shadow' | 'start' | 'promote' | 'reject' | 'revoke' };
 export type CouncilRequest = { op: 'status' } | { op: 'snapshot'; scopeId: string; projectId?: string; receiptIds?: string[]; historyPage?: number; ifSnapshot?: string }
+  | { op: 'chatHistory'; scopeId: string; before?: number; query?: string; projectId?: string; day?: string; around?: string }
   | { op: 'discoverProjects'; scopeId: string; discoveryRevision?: number; projectId?: string; projectRevision?: number; action: 'start' | 'poll' | 'restart' | 'skip'; generation: string; page?: number }
   | { op: 'preview'; scopeId: string; id: string; revision: number; artifactId: string }
   | { op: 'suggest'; intake?: CouncilIntake; automatic?: true; deciderRevision?: number; scopeId: string; text: string; phase: CouncilPhase; intent: 'explore' | 'delegate'; projectId?: string; references?: CouncilReference[] }

@@ -2,7 +2,7 @@ import type { CouncilSnapshot } from "@future-os/remote-protocol";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PropsWithChildren, type ComponentRef } from "react";
 import { ActivityIndicator, BackHandler, Keyboard, KeyboardAvoidingView, Platform, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { Activity, PackageOpen, ArrowUp, ChevronDown, ChevronLeft, Ellipsis, Folder, Plus, RefreshCw, ScrollText, X } from "lucide-react-native";
+import { Activity, MessagesSquare, PackageOpen, ArrowUp, ChevronDown, ChevronLeft, Ellipsis, Folder, Plus, RefreshCw, ScrollText, X } from "lucide-react-native";
 import { DesktopScope, useRemoteControls } from "../../remote/RemoteContext";
 import { computerLabel } from "../../remote/deviceName";
 import { useKeyboardHeight } from "../../lib/useKeyboardHeight";
@@ -15,6 +15,10 @@ import { Action, Brand, Card, Content, Disclosure, confirmAction, labels, time, 
 import { answerKey, composeKey, questions, type Route, type ScreenProps, type Tab } from "./routes";
 import { Generating, useDiscovery } from "./Discovery";
 import { Board } from "./Board";
+import { Chat, type ChatNavigation } from "./Chat";
+import { ChatDestination } from "./ChatDestination";
+import { ChatDelegate } from "./ChatDelegate";
+import { slot } from "./journal";
 import { Focus } from "./Brief";
 import { WorkProcess, correctionRoute } from "./WorkControl";
 import { RecentReplies } from "./Review";
@@ -123,7 +127,10 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
   const s = useStyles(); const w = useWords(); const ink = useInk();
   const host = label ?? gate.target;
   const [stack, setStack] = useState<Route[]>(initial ? [initial] : []);
-  const [tab, setTab] = useState<Tab>("today");
+  const [selected, setTab] = useState<Tab>();
+  const chatNav = useRef<ChatNavigation>(null);
+  const priorTab = useRef<Tab>("today");
+  const draftKey = slot("chat", gate.pairId);
   const [examplesHidden, hideExamples] = useState(false);
   const [menu, setMenu] = useState<"devices" | "more" | "intent">();
   const [keyboard, setKeyboard] = useState(false);
@@ -134,11 +141,15 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
   // Older hosts only support project-scoped reads for the memory editor.
   const [paged, setPaged] = useState(false);
   const [scanFocus, setScanFocus] = useState<string>();
-  const focus = [...stack].reverse().find(item => item.page === "memory" || (paged && item.page === "project"));
-  const projectId = focus && "projectId" in focus ? focus.projectId : scanFocus;
+  const focus = [...stack].reverse().find(item => item.page === "memory" || (paged && item.page === "project")
+    || (item.page === "chatCard" && (item.card.kind === "memory" || (paged && item.card.kind === "project"))));
+  const projectId = focus?.page === "chatCard" ? (focus.card.kind === "project" ? focus.card.id : focus.card.projectId)
+    : focus && "projectId" in focus ? focus.projectId : scanFocus;
   const state = useCouncil(desktopId, scopeId, gate.desktopOnline && gate.readable && !gate.failed, remote.councilRequest, projectId, gate.refresh, base);
+  const chat = state.data?.chat;
+  const tab = selected === "chat" && !chat ? "today" : selected ?? (chat ? "chat" : "today");
   if (!paged && state.data?.moreHistory !== undefined) setPaged(true);
-  const source = useSource({ desktopId, remote, fleetPairId: label ? gate.pairId : undefined, onOpenSession, renderChat, refresh: state.refresh, brief: route?.page === "focus" });
+  const source = useSource({ desktopId, remote, fleetPairId: label ? gate.pairId : undefined, onOpenSession, renderChat, refresh: state.refresh, brief: route?.page === "focus" || (route?.page === "chatCard" && route.card.kind === "brief") });
   const scan = useDiscovery({ desktopId, board: initial ? undefined : state.data, synced: state.synced, request: remote.councilRequest, refresh: state.refresh, live: state.live, setTab,
     visible: !route && !source.active && state.online && state.fresh && !state.loading && !state.busy, projects: tab === "projects" });
   // A focused scan must start on the exact board the user confirmed. A
@@ -152,7 +163,15 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
   const reader = scan.enabled && !scan.generating && guide.visible === false && !menu && tab === "today"
     && gate.verified && !gate.checking && !state.locked && !state.memoryProject ? gate.reader : undefined;
   const push = (r: Route) => { Keyboard.dismiss(); setStack(old => [...old, r]); };
-  const back = () => { Keyboard.dismiss(); if (route && (!initial || stack.length > 1)) setStack(old => old.slice(0, -1)); else if (tab === "activity") setTab("today"); else onBack(); };
+  const back = () => {
+    Keyboard.dismiss();
+    if (route && (!initial || stack.length > 1)) {
+      if (route.page === "chatCard" && state.page) state.setPage(0);
+      setStack(old => old.slice(0, -1));
+    } else if (tab === "activity") setTab(priorTab.current);
+    else if (!route && tab === "chat" && chatNav.current?.back()) return;
+    else onBack();
+  };
   useEffect(() => {
     const show = Keyboard.addListener("keyboardDidShow", () => setKeyboard(true));
     const hide = Keyboard.addListener("keyboardDidHide", () => setKeyboard(false));
@@ -172,9 +191,11 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
     openSession: id => { if (canOpen(id) && state.live()) void source.open(id); },
   } : undefined;
   const common = c && { c, push, back };
+  const resumeChat = () => { setStack([]); setTab("chat"); };
   const menuItems = {
     devices: remote.desktops.map(x => ({ value: x.desktopId, label: computerLabel(remote.desktops, x.desktopId) })),
     more: [
+      ...(chat ? [{ value: "activity", label: w("运行中", "Running") }] : []),
       { value: "refresh", label: w("重新核对", "Refresh") }, { value: "drafts", label: w("本机草稿", "Local drafts") },
       { value: "receipts", label: w("发送记录", "Receipts") },
       { value: "policy", label: w("军机处设置", "Council settings") }, { value: "guide", label: w("军机处使用指南", "Council guide") },
@@ -192,12 +213,19 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
       c?.edit(key, { intent: value, autoIntent: false });
       push({ page: "compose", target: {} });
     } else if (value === "exit") onBack();
+    else if (value === "activity" && chat) {
+      if (tab !== "activity") priorTab.current = tab;
+      if (c?.page) c.setPage(0);
+      setStack([]); setTab("activity");
+    }
     else if (value === "guide") guide.replay();
     else if (value === "refresh") refresh();
     else if (value === "policy") onSettings();
     else if (value === "drafts" || value === "receipts") push({ page: value });
   }
-  const tabs = [["today", w("奏折", "Today"), ScrollText, brief], ["projects", w("项目", "Projects"), Folder, project], ["results", w("成果", "Results"), PackageOpen, watch], ["activity", w("运行中", "Running"), Activity, undefined]] as const;
+  const boardTabs = [["today", w("奏折", "Today"), ScrollText, brief], ["projects", w("项目", "Projects"), Folder, project], ["results", w("成果", "Results"), PackageOpen, watch]] as const;
+  const tabs = chat ? [["chat", w("对话", "Chat"), MessagesSquare, undefined], ...boardTabs] as const
+    : [...boardTabs, ["activity", w("运行中", "Running"), Activity, undefined]] as const;
   const pending = c?.journal.pending.length ?? 0;
   // Older hosts used partial for both pagination and failed reads.
   const legacyPartial = data?.partial && data.readIncomplete === undefined;
@@ -236,12 +264,15 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
       {!!state.notice && <View style={[s.note, s.row]}><Text accessibilityLiveRegion="polite" style={[s.text, s.fill]}>{state.notice}</Text><Pressable style={s.touch} accessibilityRole="button" accessibilityLabel={w("关闭", "Close")} onPress={state.dismiss}><X color={ink.accent} size={18} /></Pressable></View>}
       {scan.generating ? <Generating scan={scan} /> : common && c && <View style={s.fill}>
         {!initial && <View style={[s.fill, route && !guide.visible && { display: "none" }]}>
+          {chat && <View style={[s.fill, (tab !== "chat" || guide.visible) && { display: "none" }]}>
+            <Chat {...common} navigation={chatNav} chat={chat} draftKey={draftKey} covered={boardCovered || tab !== "chat" || !!menu} today={() => setTab("today")} />
+          </View>}
           {tab === "activity" && <Board {...common} scan={scan} tab="activity" covered={boardCovered || !!menu}
             setTab={setTab} examplesHidden={examplesHidden} hideExamples={hideExamples} />}
-          <View style={[s.fill, tab === "activity" && { display: "none" }]}>
-            <Board {...common} scan={scan} tab={tab === "activity" ? "today" : tab} key={tab === "activity" ? "today" : tab}
+          {(tab !== "chat" || guide.visible) && <View style={[s.fill, tab === "activity" && { display: "none" }]}>
+            <Board {...common} scan={scan} tab={tab === "activity" || tab === "chat" ? "today" : tab} key={tab === "activity" ? "today" : tab}
               reader={reader} covered={boardCovered || tab === "activity"} setTab={setTab} examplesHidden={examplesHidden} hideExamples={hideExamples} />
-          </View>
+          </View>}
           <View style={s.foot} onLayout={measure}>
             {(guide.visible || tab === "today" || tab === "projects") && <View ref={compose} onLayout={measure} style={s.inputBar}>
               <Pressable accessibilityRole="button" accessibilityLabel={w("选择帮忙方式", "Choose intent")} style={s.touch} onPress={() => setMenu("intent")}><Plus color={ink.accent} size={22} /></Pressable>
@@ -249,19 +280,19 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
                 value={draft?.text ?? ""} onChangeText={text => c.edit(key, { text, ...(!draft && { autoIntent: true }) })} />
               <Pressable accessibilityRole="button" accessibilityLabel={w("核对目标与内容", "Review target and content")} style={[s.touch, s.primary, { borderRadius: 14 }]} onPress={() => push({ page: "compose", target: {} })}><ArrowUp size={21} color={ink.page} /></Pressable>
             </View>}
-            {(!keyboard || guide.visible) && <View style={s.row}>{tabs.map(([name, label, Icon, anchor]) => <Pressable key={name} testID={name === "activity" ? "council-activity" : `council-tab-${name}`} accessibilityLabel={name === "activity" ? label : undefined} ref={anchor} onLayout={measure} accessibilityRole="tab" accessibilityState={{ selected: tab === name }} onPress={() => { if (c.page && ((name !== tab && (name === "results" || tab === "results")) || name === "activity" || (name === "today" && !c.journal.all))) c.setPage(0); setTab(name); }} style={[s.fill, s.touch]}>
+            {(!keyboard || guide.visible) && <View style={s.row}>{tabs.map(([name, label, Icon, anchor]) => <Pressable key={name} testID={name === "activity" ? "council-activity" : `council-tab-${name}`} accessibilityLabel={name === "activity" ? label : undefined} ref={anchor} onLayout={measure} accessibilityRole="tab" accessibilityState={{ selected: tab === name }} onPress={() => { if (c.page && ((name !== tab && (name === "results" || tab === "results")) || name === "activity" || name === "chat" || (name === "today" && !c.journal.all))) c.setPage(0); setTab(name); }} style={[s.fill, s.touch]}>
               <Icon size={17} color={tab === name ? ink.accent : ink.muted} /><Text style={tab === name ? s.actionText : s.hint}>{label}</Text>
             </Pressable>)}</View>}
           </View>
         </View>}
         {/* Each project visit owns its filter, draft and reading position. Keep it mounted
             behind a conversation or brief, but drop it when popped or changing hosts. */}
-        {stack.map((item, index) => (item === route || item.page === "project") &&
+        {stack.map((item, index) => (item === route || item.page === "project" || (item.page === "chatCard" && item.card.kind === "project")) &&
           <View key={`${index}:${item.page}`} style={[StyleSheet.absoluteFill, item !== route && { display: "none" }, guide.visible && { opacity: 0 }]}>
             {item.page === "newProject" ? <NewProject {...common} created={id => {
               Keyboard.dismiss();
               setStack(old => old[old.length - 1] !== item ? old : id ? [{ page: "project", projectId: id }] : []);
-            }} /> : <Detail step={step} covered={item !== route || !!source.active || !!guide.visible} route={item} {...common}
+            }} /> : <Detail draftKey={draftKey} resumeChat={resumeChat} step={step} covered={item !== route || !!source.active || !!guide.visible} route={item} {...common}
               find={scan.canFind ? project => { setScanFocus(projectId); setStack([]); setTab("projects"); scan.find(project); } : undefined} />}
           </View>)}
       </View>}
@@ -270,18 +301,23 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
     {source.overlay}
   </View>;
 }
-function Detail({ route, covered, find, step, ...props }: ScreenProps & { step?: Step; route: Route; covered: boolean; find?: ReturnType<typeof useDiscovery>["find"] }) {
+function Detail({ route, covered, find, step, draftKey, resumeChat, ...props }: ScreenProps & {
+  step?: Step; route: Route; covered: boolean; find?: ReturnType<typeof useDiscovery>["find"]; draftKey: string; resumeChat(): void;
+}) {
   const s = useStyles(); const w = useWords(); const l = labels(w);
   const { c, push } = props;
   switch (route.page) {
+    case "chatCard": return <ChatDestination {...props} visit={route} render={target => <Detail {...props} draftKey={draftKey} resumeChat={resumeChat} route={target} covered={covered} find={find} />} />;
+    case "chatDelegate": return route.draftKey === draftKey && c.data.chat ? <ChatDelegate c={c} draftKey={draftKey} back={props.back} />
+      : <Unavailable onBack={props.back} />;
     case "focus": return <Focus {...props} step={step} covered={covered} batch={route.batch} />;
     case "compose": return <Compose {...props} target={route.target} onDelivered={route.onDelivered} />;
     case "work": return <WorkProcess {...props} route={route} />;
     case "replies": return <RecentReplies {...props} reviewId={route.reviewId} />;
-    case "entry": return <EntryDetail {...props} entry={route.entry} />;
+    case "entry": return <EntryDetail {...props} entry={route.entry} artifactId={route.artifactId} />;
     case "project": return <Project key={route.projectId} {...props} projectId={route.projectId} covered={covered} find={find} />;
     case "session": return <SessionDetail {...props} sessionId={route.sessionId} />;
-    case "memory": return <Memory {...props} projectId={route.projectId} />;
+    case "memory": return <Memory {...props} projectId={route.projectId} memoryId={route.memoryId} />;
     case "receipts": return <Content>
       <View style={s.row}>
         <Text style={[s.title, s.fill]}>{w("发送记录", "Receipts")}</Text>
@@ -299,11 +335,18 @@ function Detail({ route, covered, find, step, ...props }: ScreenProps & { step?:
     </Content>;
     case "drafts": {
       const live = new Map(questions(c.data).map(item => [answerKey(item), item]));
+      const drafts = Object.entries(c.journal.drafts).filter(([key]) => !key.startsWith('["chat",') || (c.data.chat && key === draftKey));
       return <Content>
         <Text style={s.title}>{w("本机草稿", "Local drafts")}</Text>
         <Text style={s.hint}>{w("失效的原题只能查看原稿，不可重发。", "Expired questions retain notes only. They cannot be resent.")}</Text>
-        {!Object.keys(c.journal.drafts).length && <Text style={s.hint}>{w("暂无草稿", "No drafts")}</Text>}
-        {Object.entries(c.journal.drafts).map(([key, draft]) => {
+        {!drafts.length && <Text style={s.hint}>{w("暂无草稿", "No drafts")}</Text>}
+        {drafts.map(([key, draft]) => {
+          if (key === draftKey) return <Card key={key}>
+            <Text style={s.title}>{w("对话", "Chat")} · {c.host}</Text>
+            <Text selectable style={s.text}>{draft.text}</Text>
+            <Action label={w("继续编辑", "Continue editing")} onPress={resumeChat} />
+            <Action danger label={w("删除草稿", "Delete draft")} disabled={c.journal.pending.some(x => x.slot === key)} onPress={() => confirmAction(w, w("删除本机草稿？", "Delete local draft?"), c.host, () => c.edit(key, null))} />
+          </Card>;
           const item = live.get(key);
           const [kind, projectId, id, version, workId, buildId] = JSON.parse(key) as (string | undefined)[];
           if (kind === "controlWork") {

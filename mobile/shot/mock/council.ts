@@ -1,4 +1,5 @@
 import sha256 from "sha256-universal";
+import { demoChat } from "./councilChat";
 import type { CouncilRequest, CouncilSnapshot } from "@future-os/remote-protocol";
 
 /** Opt-in screenshot data only. The production bundle never imports shot/. */
@@ -78,11 +79,14 @@ export function councilFleetHost(zh: boolean, desktopId: string, edition: "sprin
   cover.briefKey = "cover-brief";
   scene.briefKeys = [cover.briefKey];
   scene.receipts = [{ requestId: "proof-request", status: "accepted", sessionId: press.id, entryId: proof.id, runId: proof.runId }];
+  const chat = new URLSearchParams(globalThis.window?.location?.search).get("chatDemo") === "1" ? demoChat(scene, zh, edition === "summer") : undefined;
   const request = async (target: string, input: CouncilRequest): Promise<CouncilSnapshot> => {
     if (target !== desktopId) throw new Error("COUNCIL_SCOPE");
-    if (input.op === "status") return { ...scene, projects: [], sessions: [], entries: [], duties: [], receipts: [] };
+    if (input.op === "status") return { ...scene, chat: undefined, projects: [], sessions: [], entries: [], duties: [], receipts: [] };
     if (input.scopeId !== scene.scopeId) throw new Error("COUNCIL_SCOPE");
     if (input.op === "snapshot") return scene;
+    const result = chat?.(scene, input);
+    if (result) return result;
     if (input.op !== "answer") throw new Error("COUNCIL_READ_ONLY");
     const session = scene.sessions.find(item => item.id === input.sessionId);
     if (!session?.question || session.question.id !== input.questionId) throw new Error("COUNCIL_STALE");
@@ -235,11 +239,14 @@ export function councilShotRequest(zh: boolean, search = globalThis.window?.loca
   });
   proof.artifacts = versions.map(({ id, title }) => ({ id, title }));
   proof.artifactId = versions[0]!.id; proof.artifactDigest = versions[0]!.digest;
+  const chat = params.get("chatDemo") === "1" ? demoChat(scene, zh) : undefined;
   return async (_desktopId: string, request: CouncilRequest): Promise<CouncilSnapshot> => {
-    if (request.op === "status") return { ...scene, projects: [], sessions: [], entries: [], duties: [], reviewPolicy: undefined, briefReviews: undefined,
+    if (request.op === "status") return { ...scene, chat: undefined, projects: [], sessions: [], entries: [], duties: [], reviewPolicy: undefined, briefReviews: undefined,
       ...(automation === "first" && { enabled: false, automationDefaults: true }),
       ...(next && { modelStats: undefined, historyPage: undefined, moreHistory: undefined, models: [], improvements: [] }) };
     if (request.scopeId !== scene.scopeId) throw new Error("COUNCIL_SCOPE");
+    const result = chat?.(scene, request);
+    if (result) return result;
     if (request.op === "snapshot" && next && request.historyPage) {
       return { ...scene, historyPage: request.historyPage, moreHistory: false, entries: [{
         id: "stock", projectId: "atlas", revision: 1, kind: "idea", status: "saved", updatedAtMs: proof.updatedAtMs - 86400000,

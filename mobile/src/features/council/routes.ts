@@ -1,20 +1,22 @@
 import { useEffect, useState } from "react";
 import { councilBrief, councilBriefOrder, councilIsDelivery, councilWaitingSession } from "@future-os/remote-protocol";
-import type { CouncilAttention, CouncilEntry, CouncilProject, CouncilSession, CouncilSnapshot } from "@future-os/remote-protocol";
+import type { CouncilChatCard, CouncilChatMessage, CouncilAttention, CouncilEntry, CouncilProject, CouncilSession, CouncilSnapshot } from "@future-os/remote-protocol";
 import { slot } from "./journal";
 import type { Controller } from "./useCouncil";
 
-export type Tab = "today" | "projects" | "results" | "activity";
+export type Tab = "chat" | "today" | "projects" | "results" | "activity";
 export type Question = { session: CouncilSession; projectId?: string; invitation: boolean; reminder?: CouncilAttention };
 export type Target = { projectId?: string; sessionId?: string; cwd?: string; workId?: string; buildId?: string };
 export type WorkView = "progress" | "source" | "supplement" | "redirect" | "manage";
 export type Route =
+  | { page: "chatCard"; card: CouncilChatCard; message: CouncilChatMessage }
+  | { page: "chatDelegate"; draftKey: string }
   | { page: "work"; entry: CouncilEntry; view: WorkView }
   | { page: "replies"; reviewId?: string }
   | { page: "compose"; target: Target; onDelivered?(kind: "idea" | "work"): void }
   | { page: "focus"; batch: Question[] }
-  | { page: "entry"; entry: CouncilEntry }
-  | { page: "project" | "memory"; projectId: string }
+  | { page: "entry"; entry: CouncilEntry; artifactId?: string }
+  | { page: "project" | "memory"; projectId: string; memoryId?: string }
   | { page: "session"; sessionId: string }
   | { page: "receipts" | "drafts" | "newProject" };
 export interface ScreenProps { c: Controller; push(route: Route): void; back(): void }

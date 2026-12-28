@@ -142,6 +142,12 @@ fn admit_request(
         .get("projectId")
         .map(|_| field(req, "projectId").map(String::from))
         .transpose()?;
+    if let Some(source) = chat::quote_project(tx, req)? {
+        if project.as_deref().is_some_and(|pid| pid != source) {
+            return Err(SCOPE.into());
+        }
+        project = Some(source);
+    }
     let state = ledger::membership(tx)?;
     let mut receipt = json!({"requestId":req["requestId"],"status":"pending"});
     if let Some(sid) = session.as_deref() {
@@ -203,6 +209,7 @@ fn admit_request(
             project_rev = Some(1);
         }
         routing::references(tx, req, project.as_deref())?;
+        chat::references(tx, req, project.as_deref())?;
         let mut resolved = req.clone();
         if let Some(pid) = &project {
             resolved["projectId"] = json!(pid);
@@ -228,6 +235,7 @@ fn admit_request(
         let saved = ledger::apply(tx, &resolved)?;
         let entry = field(&saved, "entryId")?;
         receipt["entryId"] = entry.into();
+        chat::remember(tx, req, entry)?;
         watch::handoff(tx, entry, field(req, "phase")?, now())?;
         control::register(tx, entry, req)?;
         if let Some(pid) = project.as_deref() {
@@ -340,6 +348,7 @@ fn prepare(tx: &Transaction<'_>, plan: &Plan, sid: &str, req: &Value) -> Result<
     }
     if req["op"] == "submit" {
         message.push_str(&routing::references(tx, req, plan.project.as_deref())?);
+        message.push_str(&chat::references(tx, req, plan.project.as_deref())?);
         if !plan.read_only {
             message.push_str(AUTONOMY);
             if let Some(pid) = plan.project.as_deref() {

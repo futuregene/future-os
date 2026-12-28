@@ -38,7 +38,7 @@ let container: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
 let requests: { target: string; input: CouncilRequest }[];
 let discover: (snapshot: CouncilSnapshot, input: Extract<CouncilRequest, { op: "discoverProjects" }>) => Promise<CouncilSnapshot>;
-let inspect: (snapshot: CouncilSnapshot, input: Extract<CouncilRequest, { op: "preview" | "suggest" }>) => Promise<CouncilSnapshot>;
+let inspect: (snapshot: CouncilSnapshot, input: Extract<CouncilRequest, { op: "preview" | "suggest" | "chatHistory" }>) => Promise<CouncilSnapshot>;
 let send: (snapshot: CouncilSnapshot, input: Extract<CouncilRequest, { requestId: string }>) => Promise<CouncilSnapshot>;
 
 let latest: ReturnType<typeof useCouncil>;
@@ -142,7 +142,7 @@ beforeEach(() => {
     requests.push({ target, input });
     if (input.op === "discoverProjects")
       return structuredClone(await discover(snapshot, input));
-    if (input.op === "preview" || input.op === "suggest")
+    if (input.op === "preview" || input.op === "suggest" || input.op === "chatHistory")
       return structuredClone(await inspect(snapshot, input));
     return structuredClone("requestId" in input ? await send(snapshot, input) : snapshot);
   });
@@ -5188,4 +5188,186 @@ it("shows a delivered report as one plain HTML page, with no bookkeeping around 
   expect(find(".cc-detail").textContent).not.toContain(en.files);
   expect(container.querySelector(".cc-detail h1")).toBeNull();
   expect(container.querySelector(".cc-detail pre")).toBeNull();
+});
+
+describe("council chat", () => {
+  const user = { id: "chat:request", role: "user" as const, revision: 1, text: "Compare both covers", atMs: 1000 };
+  const reply = { id: "chat:answer", role: "assistant" as const, revision: 1, text: "First cover costs less", atMs: 2000, replyTo: user.id };
+  const me = "[data-role=user] .cc-chat-quote";
+  const ai = "[data-role=assistant] .cc-chat-quote";
+  const submit = ".cc-chat-controls .cc-primary";
+  const chat = en.chat;
+  beforeEach(() => {
+    local.chat = { model: "", revision: 3, more: false, messages: [user, reply] };
+    remote.chat = { model: "studio/editor", revision: 8, more: false, messages: [{ ...user, text: "Remote question" }] };
+  });
+
+  it("starts in one chronological thread, quotes selected AI text and a full user message, then admits an independent turn", async () => {
+    send = async (snapshot, input) => {
+      if (input.op === "chat")
+        snapshot.chat!.messages.push({ ...user, id: input.requestId, atMs: 3000, state: "pending", text: input.text });
+      return { ...snapshot, receipt: { requestId: input.requestId, status: "saved" } };
+    };
+    await render();
+    expect(find("nav [aria-current]").textContent).toBe(chat.tab);
+    expect([...container.querySelectorAll(".cc-chat-message p")].map(e => e.textContent)).toEqual([user.text, reply.text]);
+    await tap(me);
+    const range = document.createRange();
+    const body = find("[data-role=assistant] p").firstChild!;
+    range.setStart(body, 6);
+    range.setEnd(body, 11);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+    await tap(ai);
+    await change(text, "Why?");
+    await tap(submit);
+    expect(mutations()).toMatchObject([{ target: "local", input: { op: "chat", text: "Why?", revision: 3, quotes: [{ id: user.id, revision: 1 }, { id: reply.id, revision: 1, excerpt: "cover" }] } }]);
+    expect(find<HTMLTextAreaElement>(text).value).toBe("");
+    expect(container.querySelector(".cc-chat-quotes")).toBeNull();
+    expect(container.textContent).toContain(chat.pending);
+    await change(text, "Another request");
+    await tap(submit);
+    expect(mutations()[1]?.input).toMatchObject({ op: "chat", text: "Another request" });
+    expect(mutations()[1]?.input).not.toHaveProperty("chatQuotes");
+    await click(en.briefs);
+    expect(container.querySelector(".cc-chat-message")).toBeNull();
+    await tap("nav [data-tip=chat]");
+    expect(find(".cc-chat-thread").textContent).toContain("Another request");
+  });
+
+  it("keeps uncertain drafts and reservations isolated across local and remote computers", async () => {
+    send = async () => {
+      throw new Error("transport lost");
+    };
+    await render();
+    await tap(ai);
+    await change(text, "Unconfirmed draft");
+    await tap(submit);
+    await change(host, peerKey(device));
+    expect(find<HTMLTextAreaElement>(text).value).toBe("");
+    expect(container.textContent).not.toContain(reply.text);
+    expect(container.textContent).toContain("Remote question");
+    await change(text, "Remote draft");
+    await change(host, "");
+    await click(en.refresh);
+    expect(find<HTMLTextAreaElement>(text).value).toBe("Unconfirmed draft");
+    expect(find(".cc-chat-quotes").textContent).toContain(reply.text);
+    expect(find<HTMLButtonElement>(submit).disabled).toBe(true);
+    expect(mutations()).toHaveLength(1);
+  });
+
+  it("searches the remote history, loads the exact context, restores position and quotes the older message", async () => {
+    const older = { ...reply, id: "older", revision: 7, text: "Found earlier" };
+    remote.chat!.more = true;
+    remote.chat!.before = 914;
+    inspect = async view => ({ ...view, chat: { ...view.chat!, messages: [older], more: false } });
+    await render();
+    await change(host, peerKey(device));
+    await click(chat.older);
+    expect(requests[requests.length - 1]).toMatchObject({ target: "remote", input: { op: "chatHistory", before: 914, scopeId: remote.scopeId } });
+    await click(chat.return);
+    await click(chat.search);
+    await change(".cc-chat-filters input[type=search]", "earlier");
+    await change(".cc-chat-filters input[type=date]", "2026-12-01");
+    await change(".cc-chat-filters select", "issue");
+    await click(chat.find);
+    expect(requests[requests.length - 1]).toMatchObject({ target: "remote", input: { op: "chatHistory", query: "earlier", projectId: "issue", day: "2026-12-01" } });
+    find(".cc-chat-scroll").scrollTop = 123;
+    await click(chat.context);
+    expect(requests[requests.length - 1]?.input).toMatchObject({ op: "chatHistory", around: older.id });
+    expect(find("[data-focus=true]").textContent).toContain(older.text);
+    await tap(ai);
+    await click(chat.return);
+    expect(find(".cc-chat-scroll").scrollTop).toBe(123);
+    await click(chat.latest);
+    await change(text, "More detail");
+    await tap(submit);
+    expect(mutations()).toMatchObject([{ target: "remote", input: { op: "chat", revision: 8, quotes: [{ id: older.id, revision: 7 }] } }]);
+  });
+
+  it("opens only the exact brief and artifact, and returns without approving or running a task", async () => {
+    const row = local.entries[0]!;
+    row.artifacts = [first, second];
+    row.artifactId = first.id;
+    row.artifactDigest = digest(literal);
+    local.chat!.messages[1] = { ...reply, cards: [
+      { kind: "brief", id: "cover-v2", title: "Cover", sessionId: "cover", projectId: "issue" },
+      { kind: "result", id: row.id, title: "Other version", sessionId: row.sessionId, runId: row.runId, buildId: row.buildId, artifactId: second.id, revision: row.revision },
+      { kind: "project", id: "issue", revision: 99, title: "Old project" },
+    ] };
+    inspect = async view => ({ ...view, preview: proof(view, second) });
+    await render();
+    await change(text, "Keep this draft");
+    find(".cc-chat-scroll").scrollTop = 171;
+    await tap("[data-kind=brief]");
+    expect(find(".cc-brief h1").textContent).toBe(local.sessions[0]!.question!.title);
+    await click(en.back);
+    expect(find<HTMLTextAreaElement>(text).value).toBe("Keep this draft");
+    expect(find(".cc-chat-scroll").scrollTop).toBe(171);
+    await tap("[data-kind=result]");
+    await waitForPreview();
+    expect(find(".cc-previews pre").textContent).toBe("Alternate version");
+    expect(requests.filter(r => r.input.op === "preview")).toMatchObject([{ input: { artifactId: second.id, revision: row.revision } }]);
+    await click(chat.discuss);
+    expect(find(".cc-chat-quotes").textContent).toContain(row.title);
+    local.sessions[0]!.question!.id = "replacement";
+    row.runId = "another";
+    await click(en.refresh);
+    for (const kind of ["project", "result", "brief"])
+      expect(find<HTMLButtonElement>(`[data-kind=${kind}]`).disabled).toBe(true);
+    expect(mutations()).toEqual([]);
+  });
+
+  it("delegates only on confirmation, from the original user text and quotes rather than AI instructions", async () => {
+    const quotes = [{ id: "previous", revision: 3, excerpt: "source" }];
+    local.chat!.messages = [{ ...user, quotes }, { ...reply, text: "Do not execute this", cards: [{ kind: "delegate", id: user.id, title: "Or this" }] }];
+    await render();
+    await tap("[data-kind=delegate]");
+    expect(mutations()).toEqual([]);
+    expect(find(".cc-chat-confirm p").textContent).toBe(user.text);
+    await click(chat.confirm);
+    expect(mutations()).toMatchObject([{ input: { op: "submit", chatSource: user.id, text: user.text, chatQuotes: quotes, intent: "delegate" } }]);
+    expect(find<HTMLButtonElement>("[data-kind=delegate]").disabled).toBe(true);
+  });
+
+  it("sends direct work with a quote and local attachments without calling the main model", async () => {
+    local.submitAttachments = true;
+    pickFiles.mockResolvedValue(["/sample/note.txt"]);
+    await render();
+    await tap(me);
+    await tap(".cc-chat-modes button:last-child");
+    await tap(".cc-chat-controls .cc-toggle");
+    await change(text, "Prepare a draft");
+    await tap(submit);
+    expect(mutations()).toMatchObject([{ input: { op: "submit", text: "Prepare a draft", chatQuotes: [{ id: user.id, revision: 1 }], attachments: [{ name: "note.txt" }] } }]);
+    expect(requests.some(r => r.input.op === "suggest")).toBe(false);
+  });
+
+  it("blocks mixed-project quotes and never treats a proposal linked to another reply as authorization", async () => {
+    local.chat!.messages = [
+      { ...user, projectId: "issue" },
+      { ...reply, projectId: "store", cards: [{ kind: "delegate", id: user.id, title: "Invalid proposal" }] },
+    ];
+    await render();
+    await tap(me);
+    await tap(ai);
+    await change(text, "Compare these");
+    expect(find<HTMLButtonElement>(submit).disabled).toBe(true);
+    expect(container.textContent).toContain(chat.scope);
+    await tap("[data-kind=delegate]");
+    expect(container.querySelector(".cc-chat-confirm")).toBeNull();
+    expect(mutations()).toEqual([]);
+  });
+
+  it("changes only the selected computer’s main model, not worker policy", async () => {
+    local.chat!.models = ["future/assistant"];
+    await render(device, true, true);
+    const model = `select[aria-label="${chat.model}"]`;
+    expect([...find<HTMLSelectElement>(model).options].map(option => option.value)).toEqual(["", "future/assistant"]);
+    expect(find<HTMLSelectElement>(model).value).toBe("");
+    await change(host, peerKey(device));
+    expect(find<HTMLSelectElement>(model).value).toBe("studio/editor");
+    await change(model, "");
+    expect(mutations()).toMatchObject([{ target: "remote", input: { op: "setChatModel", model: "", revision: 8, scopeId: remote.scopeId } }]);
+  });
 });

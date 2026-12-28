@@ -12,7 +12,7 @@ import { hasNewBriefs, readerKey, readStartup, saveStartup } from "./reader";
 import { Policy } from "./Policy";
 import { deciderHistory, DeciderSwitch } from "./Decider";
 import { useCouncil } from "./useCouncil";
-import { Action, Brand, useInk, useStyles, useWords } from "./ui";
+import { Action, Brand, Pick, useInk, useStyles, useWords } from "./ui";
 
 // The lightweight probe is the only passive request. Never persist a signed-in
 // bit or infer access from a pairing, the agent, or a successful past mutation.
@@ -182,6 +182,7 @@ export function CouncilSettings({ desktopId, targetInHeader }: { desktopId: stri
 function DevicePolicy({ desktopId, scopeId, gate, reader }: { desktopId: string; scopeId: string; gate: ReturnType<typeof useGate>; reader: string }) {
   const w = useWords(); const s = useStyles();
   const c = useCouncil(desktopId, scopeId, gate.desktopOnline, gate.remote.councilRequest, undefined, gate.refresh);
+  const chat = c.data?.chat;
   const [startup, setStartup] = useState<boolean>();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(false);
@@ -197,6 +198,13 @@ function DevicePolicy({ desktopId, scopeId, gate, reader }: { desktopId: string;
       description={w("仅在这部手机连接这台电脑时生效。", "Only on this phone with this computer selected.")}
       onChange={value => void changeStartup(value)} />
     {error && <Text accessibilityRole="alert" style={s.warn}>{w("无法读写手机上的启动设置，请稍后再试。", "Couldn’t access startup settings on this phone. Try again later.")}</Text>}
+    {chat && <View style={s.group}>
+      <Pick title={w("主模型", "Main model")} value={chat.model} disabled={gate.checking || c.blocked("setChatModel")}
+        options={[{ value: "", label: w("跟随电脑默认模型", "Computer default") }, ...Array.from(new Set((chat.models ?? c.data?.models)?.filter(Boolean)), value => ({ value, label: value }))]}
+        onSelect={model => { if (chat.model !== model && (!model || c.data?.models.includes(model))) void c.send({ op: "setChatModel", model, revision: chat.revision }); }} />
+      <Text style={s.hint}>{w(`只用于「${gate.target}」的军机处对话，不改变执行工作的模型。`, `Only for Council chat on ${gate.target}. The model for delegated work stays the same.`)}</Text>
+      {c.journal?.pending.some(p => p.slot === "setChatModel") && <Text style={s.warn}>{w("尚未确认保存，请刷新核对。", "Save unconfirmed. Refresh to check.")}</Text>}
+    </View>}
     {c.data?.autoOrganize && c.data.organizeLocalOnly && !c.data.autoIntent && <Text style={s.hint}>{w("自动整理仅在电脑本地进行，不调用模型。可在高级设置中关闭。", "Automatic filing runs locally without models. Turn it off in Advanced settings.")}</Text>}
     {c.data && <Policy c={{ ...c, data: c.data, host: gate.target, blocked: key => gate.checking || c.blocked(key) }}>
       {c.data.autoOrganize !== undefined && <Filing c={c} host={gate.target} checking={gate.checking} enabled={c.data.autoOrganize} />}

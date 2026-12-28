@@ -1,8 +1,8 @@
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { AppState } from "react-native";
 import { councilReadPage, councilResolvePage, type CouncilSnapshot } from "@future-os/remote-protocol";
 import { useGate } from "./Gate";
-import type { Feed } from "./fleet";
+import type { Feed, HistoryReader } from "./fleet";
 
 export type Device = { desktopId: string; pairId: string; name: string };
 export type Reading = { state: "loading" | "offline" | "blocked" | "disabled" | "unsupported" | "failed" } | { state: "ready"; feed: Feed };
@@ -16,11 +16,36 @@ export function FleetFeed({ device, update, revision, paused }: {
 }) {
   const { desktopId, pairId, name } = device;
   const key = deviceKey(device);
-  const { refresh: gateRefresh, verified, failed, allowed, status, reader, readable, supported, remote, desktopOnline } = useGate(desktopId);
+  const { refresh: gateRefresh, verified, failed, allowed, status, reader, readable, supported, remote, desktopOnline, pairId: boundPair } = useGate(desktopId);
   const scopeId = status?.scopeId;
-  const state = !desktopOnline ? "offline" : !supported ? "unsupported" : !readable ? "blocked" : failed ? "failed"
+  const state = !desktopOnline ? "offline" : !supported ? "unsupported" : !readable || boundPair !== pairId ? "blocked" : failed ? "failed"
     : !verified ? "loading" : !allowed || !reader || !scopeId ? "disabled" : "ready";
   const request = remote.councilRequest;
+  // The function itself identifies one continuous grant. An old search, even
+  // for the same account and pairing, cannot publish across loss of control.
+  const grant = useRef<{ read: HistoryReader } | undefined>(undefined);
+  const history = useMemo<HistoryReader | undefined>(() => {
+    if (state !== "ready" || !scopeId || !reader) return;
+    const read: HistoryReader = async ({ query, day, projectId, around, before }) => {
+      const epoch = grant.current;
+      if (epoch?.read !== read || AppState.currentState !== "active") return;
+      try {
+        const reply = await request(desktopId, { op: "chatHistory", scopeId, query, day, projectId, around, before });
+        if (grant.current !== epoch || AppState.currentState !== "active") return;
+        if (!reply.signedIn || !reply.enabled || reply.scopeId !== scopeId) { void gateRefresh(); return; }
+        if (Array.isArray(reply.chat?.messages)) return reply.chat;
+      } catch { /* the caller retains its position and offers a manual check */ }
+    };
+    return read;
+  }, [desktopId, request, reader, scopeId, state, gateRefresh]);
+  useLayoutEffect(() => {
+    if (!history || paused) return;
+    grant.current = { read: history };
+    const listener = AppState.addEventListener("change", value => {
+      grant.current = value === "active" ? { read: history } : undefined;
+    });
+    return () => { grant.current = undefined; listener.remove(); };
+  }, [history, paused]);
   const retry = useRef(revision);
   const recheck = gateRefresh;
   useEffect(() => {
@@ -43,6 +68,7 @@ export function FleetFeed({ device, update, revision, paused }: {
     let generation = 0;
     let inFlight = false;
     let deadline: ReturnType<typeof setTimeout>;
+    let pending: ReturnType<typeof setTimeout>;
     function fail() {
       generation++;
       inFlight = false;
@@ -52,6 +78,7 @@ export function FleetFeed({ device, update, revision, paused }: {
     const read = async () => {
       if (inFlight || AppState.currentState !== "active") return;
       const turn = ++generation;
+      clearTimeout(pending);
       inFlight = true;
       deadline = setTimeout(fail, 25_000);
       try {
@@ -64,7 +91,11 @@ export function FleetFeed({ device, update, revision, paused }: {
           clearTimeout(deadline); fail(); return;
         }
         cached.current = data;
-        update(key, { state: "ready", feed: { desktopId, pairId, name, scopeId, reader, data, synced: Date.now() } });
+        // A saved turn is not its answer. Poll only the computer still replying.
+        if (Array.isArray(data.chat?.messages) && data.chat.messages.some(m => m.state === "pending")) {
+          pending = setTimeout(() => void read(), 3_000);
+        }
+        update(key, { state: "ready", feed: { desktopId, pairId, name, scopeId, reader, data, synced: Date.now(), history } });
       } catch {
         if (alive && turn === generation) { clearTimeout(deadline); fail(); }
       } finally {
@@ -73,11 +104,11 @@ export function FleetFeed({ device, update, revision, paused }: {
     };
     const foreground = AppState.addEventListener("change", value => {
       if (value === "active") void read();
-      else { generation++; clearTimeout(deadline); inFlight = false; update(key, { state: "loading" }); }
+      else { generation++; clearTimeout(deadline); clearTimeout(pending); inFlight = false; update(key, { state: "loading" }); }
     });
     void read();
     const timer = setInterval(() => void read(), 30_000);
-    return () => { alive = false; clearInterval(timer); clearTimeout(deadline); foreground.remove(); };
-  }, [desktopId, pairId, name, request, key, reader, scopeId, state, update, revision, paused]);
+    return () => { alive = false; clearInterval(timer); clearTimeout(pending); clearTimeout(deadline); foreground.remove(); };
+  }, [desktopId, pairId, name, request, key, reader, scopeId, state, update, revision, paused, history]);
   return null;
 }
