@@ -24,7 +24,7 @@ describe("preview bytes", () => {
   });
 
   it("accepts a UTF-8 HTML report page up to 256 KiB and rejects anything larger or blank", async () => {
-    const page = "<!DOCTYPE html><html><body><h1>奏折</h1><script>parent.postMessage({}, '*')\x3c/script></body></html>";
+    const page = "<!DOCTYPE html><html><body><h1>奏折</h1><script>parent.postMessage({}, '*')\x3C/script></body></html>";
     await expect(check("text/html", page)).resolves.toMatchObject({ mime: "text/html", content: page });
     await expect(check("text/html", "字".repeat(87381))).resolves.toMatchObject({ mime: "text/html" });
     await expect(check("text/html", "字".repeat(87382))).rejects.toThrow();
