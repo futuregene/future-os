@@ -65,7 +65,7 @@ export function useDiscovery(council: Council, visible: boolean, projects: boole
     try {
       // A competing restart can return another reader’s results. Validate
       // the requested project and each suggestion before reading more pages.
-      const expected = request.action === "poll" ? pendingTarget ?? targetId : request.action === "skip" ? undefined : pendingTarget;
+      const expected = request.action === "poll" || request.action === "skip" ? pendingTarget ?? targetId : pendingTarget;
       function checked(view: CouncilSnapshot) {
         const page = view.discovery;
         if (!page || page.state === "new")
@@ -83,6 +83,17 @@ export function useDiscovery(council: Council, visible: boolean, projects: boole
       const first = await inspect({ op: "discoverProjects", generation, ...request }, checked);
       if (epoch !== epochRef.current)
         return;
+      // The host may have finished before Skip reached it. Leave the reader
+      // without fetching additional pages or displaying a partial review.
+      if (request.action === "skip" || first.state === "skipped") {
+        setPendingTarget(undefined);
+        setData({ ...first, groups: [] });
+        setLoaded(undefined);
+        setDismissed(true);
+        if (generating || request.action === "skip")
+          navigate(snapshot?.chat ? "chat" : "today");
+        return;
+      }
       // Each read rechecks the host, login scope and board epoch via inspect.
       // Never carry a start/restart grant onto a subsequent page.
       if (first.state === "ready")
@@ -97,14 +108,10 @@ export function useDiscovery(council: Council, visible: boolean, projects: boole
       setPendingTarget(undefined);
       setData(next);
       setLoaded(snapshot);
-      if (next.state === "skipped") {
-        navigate(snapshot?.chat ? "chat" : "today");
-      }
-      else if ((generating || paid) && next.state === "ready") {
+      if ((generating || paid) && next.state === "ready") {
         // Open the results on return from a scan, not on ordinary tab visits.
         setShowResults(true);
-        const initial = !targetId && !command?.projectId && request.action !== "restart";
-        navigate(snapshot?.chat && initial ? "chat" : "projects");
+        navigate("projects");
       }
     }
     catch (error) {
@@ -145,6 +152,9 @@ export function useDiscovery(council: Council, visible: boolean, projects: boole
   if (!data)
     return;
   function run(next: Command) {
+    // Ignore a late running poll, but let an initial start supply its token.
+    if (next.action === "skip" && data?.state === "running")
+      epochRef.current = Symbol("discovery");
     if (next.projectId) {
       // Leave the project and release its memory scope in the same render.
       // If a board refresh races the restart, poll rather than starting twice.

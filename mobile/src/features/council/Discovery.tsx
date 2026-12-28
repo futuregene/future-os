@@ -21,6 +21,7 @@ export function useDiscovery({ desktopId, board, visible, projects, synced, requ
   const [active, setActive] = useState(AppState.currentState === "active");
   const [page, setPage] = useState<{ board: CouncilSnapshot; value: CouncilDiscovery; loaded: boolean }>();
   const [following, follow] = useState<boolean>();
+  const [landing, setLanding] = useState(0);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const [skipping, skip] = useState(false);
@@ -34,6 +35,7 @@ export function useDiscovery({ desktopId, board, visible, projects, synced, requ
   const loaded = current?.loaded;
   if (pending && (!enabled || board !== pending.board)) setPending(undefined);
   if (page && !current) setPage(undefined);
+  if (landing && !projects) setLanding(0);
   if (current && loaded && !projects) setPage({ ...current, loaded: false, value: { ...current.value, groups: [] } });
   const generating = !!status && (!!pending || (following ?? (status.state !== "ready" && status.state !== "skipped")));
   if (status && following === undefined) follow(generating);
@@ -69,7 +71,7 @@ export function useDiscovery({ desktopId, board, visible, projects, synced, requ
         ...(discoveryRevision !== undefined && { discoveryRevision }) });
       if (!valid()) return;
       const first = checked(reply);
-      if (first.state === "ready") {
+      if (first.state === "ready" && action !== "skip") {
         // Retain the generation, not a partial list. A failed read must only
         // retry a poll, even if the first page came from a paid start.
         collecting = true;
@@ -80,13 +82,17 @@ export function useDiscovery({ desktopId, board, visible, projects, synced, requ
           if (valid()) return checked(part);
         });
         if (!valid()) return;
+        // Only a completed scan, not a routine page reload, resets the
+        // Projects scroll position. Keep the landing through a board refresh.
+        setTab("projects");
+        if (generating || action !== "poll") setLanding(n => n + 1);
         setPage({ board, value, loaded: true });
-        follow(false); setTab("projects");
+        follow(false);
         // A long first scan may outlive the board’s confirmation window.
         if (Date.now() - synced >= 60_000) void refresh();
       } else {
         setPage({ board, value: first, loaded: false });
-        if (first.state === "skipped") { follow(false); setTab(board.chat ? "chat" : "today"); }
+        if (first.state === "skipped" || action === "skip") { follow(false); setTab(board.chat ? "chat" : "today"); }
         else follow(true);
       }
     } catch (error) {
@@ -102,7 +108,7 @@ export function useDiscovery({ desktopId, board, visible, projects, synced, requ
       setBusy(false);
       if (action === "skip") skip(false);
     }
-  }, [synced, board, desktopId, enabled, live, refresh, request, setTab, status]);
+  }, [synced, board, desktopId, enabled, generating, live, refresh, request, setTab, status]);
 
   useEffect(() => {
     // Wait for navigation out of detail before starting. A new snapshot or
@@ -130,15 +136,38 @@ export function useDiscovery({ desktopId, board, visible, projects, synced, requ
   const globalScan = (action: "start" | "restart") => {
     if (!busy && !skipping) void run(action, undefined, revision);
   };
-  return { status, generating, busy, failed, enabled, skipping, decider, target, globalScan, usesDefault: revision !== undefined, run, skip: () => skip(true),
+  return { status, generating, landing, busy, failed, enabled, skipping, decider, target, globalScan, usesDefault: revision !== undefined, run, skip: () => skip(true),
     canFind: active && !busy && !!status && status.state !== "running",
     find: (project: CouncilProject) => setPending({ project, board }),
     leave: () => { follow(false); setTab("today"); },
     results: enabled && !busy && !failed && loaded ? status : undefined };
 }
 
-export function Generating({ scan }: { scan: Scan }) {
+function ScanProgress({ status: { state, processed, total } }: { status: CouncilDiscovery }) {
   const w = useWords(); const s = useStyles(); const ink = useInk();
+  if (state === "running" && total > 0 && processed >= 0 && processed < total) {
+    const percent = Math.min(99, Math.round(100 * processed / total));
+    const label = w(`已读取 ${processed} / ${total} 段会话`, `Read ${processed} / ${total} conversations`);
+    return <>
+      <View style={s.row}>
+        <Text style={[s.hint, s.fill]}>{label}</Text><Text style={s.accent}>{`${percent}%`}</Text>
+      </View>
+      <View accessible testID="council-reading-progress" accessibilityRole="progressbar" accessibilityLabel={label}
+        accessibilityValue={{ min: 0, now: processed, max: total }} style={{ height: 6, borderRadius: 3, backgroundColor: ink.line }}>
+        <View style={{ height: 6, borderRadius: 3, backgroundColor: ink.accent, width: `${100 * processed / total}%` }} />
+      </View>
+    </>;
+  }
+  const grouping = state === "running" && total > 0 && processed >= total;
+  return <View style={s.row}>
+    <ActivityIndicator color={ink.accent} />
+    <Text style={s.hint}>{grouping ? w("正在将会话归入项目…", "Grouping conversations by project…")
+      : state === "ready" ? w("正在获取项目建议…", "Loading suggestions…") : w("正在读取会话…", "Reading conversations…")}</Text>
+  </View>;
+}
+
+export function Generating({ scan }: { scan: Scan }) {
+  const w = useWords(); const s = useStyles();
   const { state, targetId } = scan.status!;
   const error = state === "error" || scan.failed;
   const prompt = scan.decider && (state === "new" || state === "error");
@@ -157,7 +186,7 @@ export function Generating({ scan }: { scan: Scan }) {
       {prompt && <Text style={s.warn}>{scanNotice(w, !targetId && scan.usesDefault)}</Text>}
       {prompt || error ? <Action primary testID="council-discovery-start"
         label={prompt && state === "new" ? w("开始整理", "Start scan") : state === "error" && !targetId ? w("重新整理", "Rescan") : w("重试", "Retry")}
-        disabled={scan.busy || scan.skipping || !scan.enabled || cannotRetry} onPress={proceed} /> : <ActivityIndicator color={ink.accent} />}
+        disabled={scan.busy || scan.skipping || !scan.enabled || cannotRetry} onPress={proceed} /> : <ScanProgress status={scan.status!} />}
       <Action testID="council-discovery-skip" label={w("跳过", "Skip")} disabled={!scan.enabled || scan.skipping} onPress={scan.skip} />
       {(!scan.enabled || scan.failed) && <Action label={w("先看奏折", "Go to Today")} onPress={scan.leave} />}
     </View>
@@ -180,6 +209,8 @@ export function Suggestions({ c, scan }: { c: Controller; scan: Scan }) {
     <Action compact testID="council-discovery-restart" label={rescan} disabled={busy || !enabled} onPress={restart} />
   </>;
   return <View testID="council-project-ideas" style={s.group}>
+    {results?.method === "localFallback" && <Text style={s.hint}>{w("这次已改用本地整理。", "Organized locally instead.")}</Text>}
+    {results?.method === "reused" && <Text style={s.hint}>{w("沿用了上次的建议。", "Reused previous suggestions.")}</Text>}
     {results ? <IdeaList key={results.generation} c={c} toolbar={toolbar} groups={results.groups} generation={results.generation} minNewSessions={results.minNewSessions} stale={results.stale} />
       : <View style={s.wrap}>{toolbar}</View>}
     {scan.target && !results?.groups.length && <Text style={s.accent} numberOfLines={1}>{scan.target.name}</Text>}

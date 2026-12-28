@@ -146,11 +146,13 @@ export function Board({ c, push, tab, scan, reader, covered, setTab, examplesHid
     {excerpts.slice(0, limit).map(outcome)}
     {c.loading && c.page > 0 && <Text accessibilityLiveRegion="polite" style={s.hint}>{w("正在加载…", "Loading…")}</Text>}
   </Content>;
-  if (tab === "projects") return <Content covered={covered}>
+  const suggestions = data.discovery && <Suggestions c={c} scan={scan} />;
+  if (tab === "projects") return <Content key={scan.landing} covered={covered}>
+    {!!scan.landing && suggestions}
     <ProjectList empty={w("从一次委托开始，无需先建项目。", "Start with an assignment. No project form required.")}
       create={data.decider && <Action testID="council-new-project" label={w("新建项目", "New project")} disabled={c.blocked("saveProject")} onPress={() => push({ page: "newProject" })} />}
       sorted={order => councilProjectList(data, order).map(project => ({ key: project.id, project, open: () => push({ page: "project", projectId: project.id }) }))} />
-    {data.discovery && <Suggestions c={c} scan={scan} />}
+    {!scan.landing && suggestions}
     {!!ideas.length && <View testID="council-project-ideas" style={s.group}>
       <Text style={s.title}>{w("项目建议", "Project suggestions")} · {ideas.length}</Text>
       <IdeaList c={c} groups={ideas} />

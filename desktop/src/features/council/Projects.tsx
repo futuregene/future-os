@@ -70,12 +70,23 @@ export function Projects({ desk }: { desk: Desk }) {
   const { sessions, decider } = desk.board.snapshot;
   const projects = councilProjectList(desk.board.snapshot, order);
   const ideas = desk.discovery?.data.groups ?? councilProjectIdeas(desk.board.snapshot);
-  const [expanded, setExpanded] = useState(!!projects.length && !!desk.discovery?.showResults);
+  // A scan remounts Projects. Keep its ordering while a detail covers the
+  // list, so returning doesn't move the panel and discard reviewed drafts.
+  const [resultsFirst] = useState(!!desk.discovery?.showResults);
+  const [expanded, setExpanded] = useState(resultsFirst);
   const panelRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
-    if (expanded)
+    const scroll = panelRef.current?.closest(".cc-scroll");
+    if (resultsFirst && scroll)
+      scroll.scrollTop = 0;
+    else if (expanded)
       panelRef.current?.scrollIntoView?.({ block: "nearest" });
-  }, [expanded]);
+  }, [expanded, resultsFirst]);
+  const suggestions = (!projects.length || expanded) && (
+    <div ref={panelRef}>
+      <ProjectIdeas desk={desk} ideas={ideas} />
+    </div>
+  );
   const unassigned = sessions.filter(item => !owner(desk.board, item.id));
   return (
     <>
@@ -106,16 +117,13 @@ export function Projects({ desk }: { desk: Desk }) {
       </div>
       {decider && creating && <NewProject desk={desk} close={() => setCreating(false)} />}
       {!projects.length && !desk.discovery && <p>{t("projectHint")}</p>}
+      {resultsFirst && suggestions}
       {!!projects.length && (
         <div className="cc-projects cc-project-list cc-panel">
           {projects.map(project => <ProjectCard key={project.id} project={project} desk={desk} />)}
         </div>
       )}
-      {(!projects.length || expanded) && (
-        <div ref={panelRef}>
-          <ProjectIdeas desk={desk} ideas={ideas} />
-        </div>
-      )}
+      {!resultsFirst && suggestions}
       <FilingSuggestions desk={desk} />
       {!!unassigned.length && (
         <details className="cc-unassigned">
@@ -173,7 +181,11 @@ export function ProjectDetail({ desk, project }: { desk: Desk; project: CouncilP
   // Absence from a single page, an offline cache or a partial catalogue
   // cannot establish that the underlying conversation disappeared.
   const complete = board.memoryProject === id && !board.problem && snapshot.agentAvailable && !snapshot.partial && !snapshot.moreHistory && !snapshot.historyPage && !board.page;
-  const deletable = !sessionIds.length && !entries.length && !project.portrait?.workCount && !bindings.length;
+  const detachable = project.detachable === true;
+  const deletable = detachable || (!sessionIds.length && !entries.length && !project.portrait?.workCount && !bindings.length);
+  const removal = detachable
+    ? { op: "removeFiledProject", projectId: id, revision } as const
+    : { op: "removeProject", id, projectId: id, revision } as const;
   const supportsStreams = workstreamRevision !== undefined;
   const questions = [...sessions.values()].map((session) => {
     const item = questionFor(board, session);
@@ -297,12 +309,12 @@ export function ProjectDetail({ desk, project }: { desk: Desk; project: CouncilP
       )}
       <ProjectForm key={`form:${revision}`} project={project} desk={desk} />
       <Confirm
-        key={revision}
+        key={JSON.stringify(removal)}
         label={t("removeProject")}
-        disabled={!deletable || !board.writable}
+        disabled={!deletable || !board.writable || board.locked(removal)}
         detail={t("removeHint", { name, host: board.host })}
         onConfirm={async () => {
-          const receipt = await board.mutate({ op: "removeProject", id, projectId: id, revision });
+          const receipt = await board.mutate(removal);
           if (receipt?.status === "saved")
             desk.back();
         }}

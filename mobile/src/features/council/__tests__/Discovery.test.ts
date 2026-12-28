@@ -40,7 +40,44 @@ async function scanDemo(scene: "1" | "ready", zh = false) {
 }
 const paidStart = { op: "discoverProjects", scopeId: "shot", action: "start", generation: "", page: 0, discoveryRevision: 12 };
 const disclosure = ["Conversation summaries", "default model’s provider", "Charges may apply", "Only suggestions change"];
-const diagnostics = /DeepSeek|Flash|Decider|Future platform|sampled|excluded|eligible unassigned|103 messages|7 \/ 20|unreadable/;
+const diagnostics = /DeepSeek|Flash|Decider|Future platform|sampled|excluded|eligible unassigned|103 messages|unreadable/;
+const selectedTab = () => tree.root.findAll(n => n.props.accessibilityRole === "tab" && n.props.accessibilityState?.selected)[0]?.props.testID;
+function expectResultsFirst() {
+  expect(selectedTab()).toBe("council-tab-projects");
+  const order = tree.root.findAll(n => ["council-project-ideas", "council-project-list"].includes(n.props.testID)).map(n => n.props.testID);
+  expect(order[0]).toBe("council-project-ideas"); expect(order).toContain("council-project-list");
+}
+
+test("resumed scans report reading progress, then grouping, then show empty results above existing projects even with chat", async () => {
+  const shot = councilShotRequest(false, "?council=1&flashScan=running&chatDemo=1");
+  setResponse(await shot("mac", { op: "snapshot", scopeId: "shot" }));
+  await mount(screen()); api.mockImplementationOnce(shot); await tick();
+  expect(messages()).toContain("120 / 458"); expect(messages()).toContain("26%");
+  const progress = () => tree.root.findAllByProps({ testID: "council-reading-progress" })[0];
+  expect(progress()?.props.accessibilityValue).toMatchObject({ now: 120, max: 458 });
+  next(scan("running", { processed: 457, total: 458 })); await tick(); expect(messages()).not.toContain("100%");
+  next(scan("running", { processed: 458, total: 458 })); await tick();
+  expect(messages()).toContain("Grouping conversations"); expect(messages()).not.toContain("100%"); expect(progress()).toBeUndefined();
+  next(scan("ready", { method: "reused" })); await tick();
+  expectResultsFirst(); expect(has("council-discovery-empty")).toBe(true);
+  expect(messages()).toContain("Reused previous suggestions");
+  expect(requests().map(r => r.action)).toEqual(["poll", "poll", "poll", "poll"]); expect(mutations()).toEqual([]);
+});
+
+test("an unknown total stays indeterminate and an explicit skip returns to chat", async () => {
+  response.chat = { messages: [], revision: 1, model: "", more: false };
+  response.discovery = scan("running", { total: 0, processed: 0 });
+  await mount(screen()); expect(messages()).not.toMatch(/%|0 \/ 0/); expect(has("council-reading-progress")).toBe(false);
+  next(scan("skipped")); await press("Skip"); await flush();
+  expect(selectedTab()).toBe("council-tab-chat"); expect(requests().map(r => r.action)).toEqual(["skip"]);
+});
+
+test("a local start opens the full list above existing projects rather than the default chat", async () => {
+  response.chat = { messages: [], revision: 1, model: "", more: false };
+  response.discovery = scan("new"); await mount(screen()); next(ready); await flush();
+  expectResultsFirst(); expect(has("council-suggestion-3")).toBe(true);
+  expect(requests().map(r => r.action)).toEqual(["start"]);
+});
 
 test("one disclosed global start is not replayed on poll, page or local fallback", async () => {
   await scanDemo("1"); await mount(screen()); await tick(5000);
@@ -53,6 +90,7 @@ test("one disclosed global start is not replayed on poll, page or local fallback
   next({ ...ready, pages: 2, page: 1, method: "localFallback", groups: [group("Violet")] });
   await tick(); await tick(5000);
   expect(messages()).not.toMatch(diagnostics);
+  expectResultsFirst(); expect(messages().match(/Organized locally instead/g)).toHaveLength(1);
   expect(messages()).toContain("Violet");
   expect(requests()).toEqual([paidStart, ...[0, 1].map(page => ({ op: "discoverProjects", scopeId: "shot", action: "poll", generation: "g1", page }))]);
 });
@@ -68,6 +106,7 @@ test("existing suggestions require a fresh, single-use confirmation for paid res
   expect(text).not.toMatch(diagnostics);
   expect(requests()).toEqual([0, 1].map(page => ({ op: "discoverProjects", action: "poll", scopeId: "shot", generation: "sample", page })));
   next(scan("ready", { method: "local" })); await confirm(); await confirm();
+  expectResultsFirst(); expect(has("council-discovery-empty")).toBe(true);
   expect(requests()).toHaveLength(3);
   expect(requests()[2]).toEqual({ ...paidStart, generation: "sample", action: "restart" });
   expect(messages()).not.toMatch(diagnostics);
@@ -111,6 +150,56 @@ const batch = () => scan("ready", { count: 2, minNewSessions: 3, groups: [
   { name: "Book", sessions: [...group("Book").sessions, group("Cover").sessions[0]!, group("Pages").sessions[0]!], generation: "g1" },
   { ...group("Spring"), generation: "g1", projectId: "atlas", projectRevision: 1 },
 ] });
+
+test("removing a merged suggestion confirms the full original row, never its edited name or a project, then repolls", async () => {
+  const shot = await scanDemo("ready"); const confirm = dialogs();
+  await mount(screen()); await tab(1); api.mockImplementationOnce(shot).mockImplementationOnce(shot); await flush();
+  expect(action("Remove suggestion")).toBeUndefined();
+  await press("New · FutureOS · 93 chats"); expect(messages()).toContain("Mobile experience · Remote connections");
+  await input("Project name", "Renamed"); await press("FutureOS · Work notes 93");
+  await press("Remove suggestion"); expect(mutations()).toEqual([]);
+  expect(jest.mocked(AppAlert.alert).mock.calls.at(-1)![1]).toContain("Existing projects and conversations will be kept");
+  setResponse({ ...response, discovery: scan("ready", { generation: "remaining" }) });
+  await confirm("FutureOS (93 chats)"); await confirm(); await flush();
+  expect(mutations()).toEqual([{ op: "dismissSuggestion", generation: "sample", name: "FutureOS", scopeId: "shot", requestId: expect.any(String) }]);
+  expect(requests().at(-1)).toMatchObject({ action: "poll", generation: "remaining" });
+  expect(has("council-discovery-empty")).toBe(true); expect(messages()).toContain("Trail journal");
+});
+
+test("dismissal requires a current versioned row and a fresh confirmation; a lost reply also locks adds", async () => {
+  const confirm = dialogs(); response.discovery = batch(); response.addSuggestedProjects = true;
+  await mount(screen()); await tab(1); await flush(); await press("New · Book · 3 chats");
+  expect(action("Remove suggestion")).toBeUndefined();
+  response.canDismissSuggestions = true; await more("refresh"); await flush();
+  await press("Add to Trail journal · 1 chat"); await press("Remove suggestion");
+  await press("New · Book · 3 chats"); await confirm(); expect(mutations()).toEqual([]);
+  await press("Remove suggestion"); await more("refresh"); await flush(); await confirm(); expect(mutations()).toEqual([]);
+  await press("Add to Trail journal · 1 chat"); await press("Remove suggestion");
+  api.mockRejectedValueOnce(new Error("timeout")); await confirm("Spring (2 chats)");
+  expect(mutations()).toEqual([expect.objectContaining({ op: "dismissSuggestion", name: "Spring", generation: "g1" })]);
+  await press("Check"); await flush(); await press("Add to Trail journal · 1 chat");
+  for (const label of ["Remove suggestion", "Add to Trail journal", "Add all"]) expect(action(label).props.disabled).toBe(true);
+  await tick(20_001); expect(mutations()).toHaveLength(1);
+});
+
+test("only a detachable project can be removed with sessions, with a revision-bound warning and saved receipt", async () => {
+  const confirm = dialogs(); response.discovery = batch();
+  await mount(screen()); await tab(1); await flush(); await openCard("Trail journal"); await press("Project settings");
+  expect(action("Delete project")).toBeUndefined(); expect(action("Remove empty project").props.disabled).toBe(true);
+  const project = response.projects[0]!;
+  setResponse({ ...response, projects: [{ ...project, detachable: true }] }); await more("refresh");
+  expect(action("Delete project").props.disabled).toBe(false);
+  await press("Delete project"); expect(mutations()).toEqual([]);
+  const detail = jest.mocked(AppAlert.alert).mock.calls.at(-1)![1];
+  expect(detail).toContain("grouping, workstreams and project memory"); expect(detail).toContain("Conversations and files will be kept");
+  setResponse({ ...response, projects: [{ ...project, revision: 2, detachable: true }] }); await more("refresh");
+  await confirm(); expect(mutations()).toEqual([]);
+  await press("Delete project"); setResponse({ ...response, projects: [], discovery: scan("ready") });
+  await confirm("Trail journal"); await confirm(); await flush();
+  expect(mutations()).toEqual([{ op: "removeFiledProject", projectId: "atlas", revision: 2, scopeId: "shot", requestId: expect.any(String) }]);
+  expect(has("council-project")).toBe(false); expect(has("council-discovery-empty")).toBe(true);
+  expect(requests().map(r => r.action)).toEqual(["poll", "poll"]);
+});
 
 test("Add all respects existing targets, omits read-only sessions and shares the single-add receipt lock after a timeout", async () => {
   const confirm = dialogs(); response.discovery = batch(); response.addSuggestedProjects = true;

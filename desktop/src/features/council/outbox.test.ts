@@ -184,6 +184,23 @@ it("does not let the caller's post-ack reset overwrite edits made while sending"
   expect(council.book?.pending.size).toBe(0);
 });
 
+it("shares project removal locks across capability and revision changes until a saved receipt", () => {
+  const legacy = { op: "removeProject", projectId: "a", id: "a", revision: 1 } as const;
+  const filed = { op: "removeFiledProject", projectId: "a", revision: 2 } as const;
+  const pending = [{ key: JSON.stringify(legacy), op: legacy.op, requestId: "old", expected: "saved" }];
+  localStorage.setItem("removals", JSON.stringify({ drafts: [], pending }));
+  const book = new Book(host.scopeId, "removals", vi.fn());
+  expect(book.reserve(filed, "next")).toBeUndefined();
+  expect(book.hasPending({ ...filed, projectId: "b" })).toBe(false);
+  book.reconcile([{ requestId: "old", status: "rejected" }]);
+  expect(book.reserve(filed, "next")?.expected).toBe("saved");
+  const restored = new Book(host.scopeId, "removals", vi.fn());
+  expect(restored.hasPending(legacy)).toBe(true);
+  expect(restored.hasPending({ ...filed, revision: 3 })).toBe(true);
+  restored.reconcile([{ requestId: "next", status: "saved" }]);
+  expect(restored.hasPending(filed)).toBe(false);
+});
+
 it("keeps each legacy duty request locked by ID across restarts and revision changes", async () => {
   const storage = await storageKey("alpha", "", host.scopeId);
   const resume = { op: "controlDuty", id: "first", revision: 1, action: "resume" } as const;

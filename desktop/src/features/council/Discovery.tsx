@@ -29,18 +29,27 @@ function Retry({ discovery }: { discovery: Discovery }) {
 export function Generating({ discovery, host }: { discovery: Discovery; host: string }) {
   const { t } = useTranslation("council");
   const { data, disabled, run, dismiss, failed, consent, paidScan, paidPending } = discovery;
+  const { processed, total } = data;
+  const known = data.state === "running" && !paidPending && !discovery.pendingTarget && total > 0 && processed >= 0;
+  const grouping = known && processed >= total;
+  const reading = known && !grouping;
   const error = failed || (!paidPending && !discovery.pendingTarget && data.state === "error");
   const offer = paidScan && (consent || (error && data.state === "error" && !data.targetId && !discovery.pendingTarget));
   return (
     <div className="cc-scroll cc-generating">
       <section className="cc-wrap cc-stack">
         <small>{[host, !paidPending && discovery.target?.name].filter(Boolean).join(" · ")}</small>
-        <h1 aria-live="polite">{t(error ? "scan.error" : consent ? "scan.ask" : "scan.title")}</h1>
+        <h1 aria-live="polite">{t(error ? "scan.error" : consent ? "scan.ask" : grouping ? "scan.grouping" : "scan.title")}</h1>
         {offer || consent
           ? <p>{t(offer ? "scan.paidNotice" : "scan.notice")}</p>
           : error
             ? discovery.decider && data.state === "error" && <p>{t("scan.notice")}</p>
-            : <progress max={data.total || 1} value={data.total && !paidPending && !discovery.pendingTarget ? data.processed : undefined} aria-label={t("scan.title")} />}
+            : (
+                <div className="cc-scan-progress">
+                  {reading && <span>{t("scan.progress", { processed, total, percent: Math.min(99, Math.round(100 * processed / total)) })}</span>}
+                  <progress max={reading ? total : undefined} value={reading ? processed : undefined} aria-label={t(grouping ? "scan.grouping" : "scan.title")} />
+                </div>
+              )}
         <div className="cc-row">
           {offer && (
             <button type="button" className="cc-primary" disabled={paidScan.disabled} onClick={() => paidScan.confirm(consent ? "start" : "restart")}>
@@ -95,6 +104,8 @@ function DiscoverySummary({ discovery, children }: { discovery: Discovery; child
             </div>
           )
         : loading && <p role="status">{t("checking")}</p>}
+      {ready && data.method === "localFallback" && <small role="status">{t("scan.localFallback")}</small>}
+      {ready && data.method === "reused" && <small>{t("scan.reused")}</small>}
       {ready && !count && !stale && <small>{t(targetId ? "scan.none" : "scan.empty")}</small>}
       {ready && !!data.failed && <small className="cc-warn">{t("scan.incomplete")}</small>}
       {ready && !!stale && <small className="cc-warn" role="status">{t("scan.stale")}</small>}
@@ -147,6 +158,10 @@ function ProjectIdea({ desk, row, edit, expanded, toggle }: { desk: Desk; row: R
   const { draft, idea, sessions, group, change, adding, minimum, stale, duplicate, unsupported, disabled } = row;
   const { title, omit } = draft;
   const n = group.sessions.length;
+  const { board, discovery } = desk;
+  const dismiss = board.snapshot.canDismissSuggestions === true && idea.generation && idea.generation === discovery?.data.generation
+    ? { op: "dismissSuggestion", generation: idea.generation, name: idea.name } as const
+    : undefined;
   return (
     <article className="cc-idea">
       <button type="button" className="cc-idea-toggle" aria-expanded={expanded} onClick={toggle}>
@@ -176,13 +191,24 @@ function ProjectIdea({ desk, row, edit, expanded, toggle }: { desk: Desk; row: R
           </div>
           {unsupported && <small className="cc-warn">{t("scan.update")}</small>}
           {minimum > 1 && n < minimum && <small className="cc-warn" role="status">{t("scan.minimum", { n: minimum })}</small>}
-          <Confirm
-            key={JSON.stringify([change, stale, minimum])}
-            label={adding ? t("scan.add", { name: group.name, n }) : t("start.create", { n })}
-            detail={[desk.board.host, group.name, t("projectList.conversations", { count: n })].join(" · ")}
-            disabled={disabled}
-            onConfirm={() => void desk.board.mutate(change)}
-          />
+          <div className="cc-row">
+            <Confirm
+              key={JSON.stringify([change, stale, minimum])}
+              label={adding ? t("scan.add", { name: group.name, n }) : t("start.create", { n })}
+              detail={[board.host, group.name, t("projectList.conversations", { count: n })].join(" · ")}
+              disabled={disabled}
+              onConfirm={() => void board.mutate(change)}
+            />
+            {dismiss && (
+              <Confirm
+                key={JSON.stringify([stale, discovery?.data.stale])}
+                label={t("scan.dismiss")}
+                detail={t("scan.dismissHint", { name: idea.name })}
+                disabled={stale || !!discovery?.data.stale || !board.writable || discovery?.loading || board.locked(dismiss)}
+                onConfirm={() => void board.mutate(dismiss)}
+              />
+            )}
+          </div>
         </div>
       )}
     </article>
