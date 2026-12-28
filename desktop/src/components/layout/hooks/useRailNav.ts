@@ -6,11 +6,10 @@ import { useCallback, useSyncExternalStore } from "react";
  *
  * New Chat is deliberately not one of them: it is the one entry the rail always
  * offers, so it stays pinned above this list and the settings page shows it as
- * fixed. `apps` is listed even while the Apps switch is off — the rail hides
- * it in that case anyway, and keeping the row here means a reader who reorders
- * it does not lose their arrangement when apps are turned on later.
+ * fixed. Apps and Council keep their places even when the feature is off.
+ * Showing a shortcut does not enable its underlying feature.
  */
-export type RailNavEntryId = "models" | "skills" | "tasks" | "apps" | "remote";
+export type RailNavEntryId = "council" | "models" | "skills" | "tasks" | "apps" | "remote";
 
 export interface RailNavEntry {
   id: RailNavEntryId;
@@ -19,6 +18,7 @@ export interface RailNavEntry {
 
 /** The order the rail has always drawn, and the one a first launch gets. */
 export const DEFAULT_RAIL_NAV: readonly RailNavEntry[] = [
+  { id: "council", visible: true },
   { id: "models", visible: true },
   { id: "skills", visible: true },
   { id: "tasks", visible: true },
@@ -43,8 +43,8 @@ function defaultEntries(): RailNavEntry[] {
  *
  * A stored order can be missing an entry (a new rail entry shipped after the
  * reader last arranged theirs), name an unknown one (a downgrade), repeat one,
- * or carry a non-boolean visibility. A missing known entry is appended in its
- * default place and shown, an unknown or duplicate entry is dropped, so the
+ * or carry a non-boolean visibility. Missing entries use their defaults;
+ * unknown or duplicate entries are dropped, so the
  * rail can never lose a feature entry to a stale or corrupt write.
  */
 export function normalizeRailNav(value: unknown): RailNavEntry[] {
@@ -65,7 +65,13 @@ export function normalizeRailNav(value: unknown): RailNavEntry[] {
     }
   }
   for (const entry of DEFAULT_RAIL_NAV) {
-    if (!seen.has(entry.id))
+    if (seen.has(entry.id))
+      continue;
+    // Before Council was configurable it sat immediately below New Chat.
+    // Preserve that position without reordering the user's other shortcuts.
+    if (entry.id === "council")
+      entries.unshift({ ...entry });
+    else
       entries.push({ ...entry });
   }
   return entries;
