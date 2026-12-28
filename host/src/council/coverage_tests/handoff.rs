@@ -39,10 +39,17 @@ fn card(mock: &MockAgentGuard, parent: &str) {
 // Acknowledge exactly the id sent by the host. Do not duplicate its identity
 // algorithm here, and do not allow a missing RPC to hang the test.
 pub(super) async fn accept(mock: &MockAgentGuard, scope: &str, input: Value) -> Value {
+    accepted(mock, send(scope, input)).await
+}
+
+async fn accepted(
+    mock: &MockAgentGuard,
+    submit: impl std::future::Future<Output = Result<Value>>,
+) -> Value {
     let (entered, wait) = oneshot::channel();
     let (answer, data) = oneshot::channel();
     mock.push("prompt", Reply::Deferred { entered, data });
-    let (view, ()) = tokio::join!(send(scope, input), async {
+    let (view, ()) = tokio::join!(submit, async {
         tokio::time::timeout(RPC_WAIT, wait)
             .await
             .expect("no prompt")
@@ -55,6 +62,75 @@ pub(super) async fn accept(mock: &MockAgentGuard, scope: &str, input: Value) -> 
     let view = view.unwrap();
     assert_eq!(view["receipt"]["status"], "accepted");
     view
+}
+
+#[tokio::test]
+async fn local_submit_attachments_are_structured_durable_and_replay_safe() {
+    let home = TestHome::new("council-attachments");
+    let mock = mock_agent();
+    session(&mock);
+    let scope = &login().await;
+    assert!(enable(scope).await.get("submitAttachments").is_none());
+    let board = local(json!({"op":"snapshot","scopeId":scope}))
+        .await
+        .unwrap();
+    assert_eq!(board["submitAttachments"], true);
+    let png = home.path().join("sample.png");
+    image::RgbImage::new(2, 2).save(&png).unwrap();
+    let pasted =
+        json!(
+            crate::files::save_pasted_file(b"private bytes".to_vec(), "memo.txt".into()).unwrap()
+        );
+    let mut input = seen(scope, submit("with-files")).await;
+    input["scopeId"] = json!(scope);
+    input["attachments"] = json!([
+        {"path":png,"name":"sample.png","kind":"image"},
+        {"path":pasted["path"],"name":"memo.txt","kind":"file","temporary":true}
+    ]);
+    assert_eq!(request(input.clone(), false).await.unwrap_err(), INVALID);
+    for op in ["answer", "suggest", "saveEntry", "controlWork", "status"] {
+        let mut other = input.clone();
+        other["op"] = op.into();
+        assert_eq!(request(other, true).await.unwrap_err(), INVALID);
+    }
+    for patch in [
+        json!({"kind":"unknown"}),
+        json!({"path":"relative"}),
+        json!({"path":home.path()}),
+        json!({"path":pasted["path"]}),
+        json!({"temporary":true}),
+        json!({"thumbnail":"untrusted"}),
+    ] {
+        let mut bad = input.clone();
+        bad["attachments"][0]
+            .as_object_mut()
+            .unwrap()
+            .extend(patch.as_object().unwrap().clone());
+        assert_eq!(request(bad, true).await.unwrap_err(), INVALID, "{patch}");
+    }
+    assert!(mock.requests_of("prompt").is_empty());
+    let view = accepted(&mock, request(input.clone(), true)).await;
+    let prompt = &mock.requests_of("prompt")[0];
+    assert_eq!(prompt.busy_policy, READ_ONLY_V2);
+    assert!(prompt.images.is_empty() && prompt.model_context.is_empty());
+    assert_eq!(prompt.attachments.len(), 2);
+    assert_eq!(prompt.attachments[0].path, png.to_str().unwrap());
+    assert_eq!(prompt.attachments[0].kind, "image");
+    let file = &prompt.attachments[1];
+    assert_eq!(file.name, "memo.txt");
+    assert_ne!(file.path, pasted["path"]);
+    for secret in ["sample.png", "memo.txt", "private bytes"] {
+        assert!(!prompt.message.contains(secret) && !view.to_string().contains(secret));
+    }
+    crate::files::delete_temp_attachment(pasted["path"].as_str().unwrap().into()).unwrap();
+    assert_eq!(std::fs::read(&file.path).unwrap(), b"private bytes");
+    assert_eq!(
+        request(input.clone(), true).await.unwrap()["receipt"],
+        view["receipt"]
+    );
+    input["attachments"][0]["name"] = "different.png".into();
+    assert_eq!(request(input, true).await.unwrap_err(), CONFLICT);
+    assert_eq!(mock.requests_of("prompt").len(), 1);
 }
 
 pub(super) async fn project(scope: &str) -> String {

@@ -14,6 +14,7 @@ pub(super) use control::{stop_work, work_probe};
 #[cfg(test)]
 mod tests;
 
+use super::attachments::Batch;
 use crate::agent_client::{connect_agent, AgentClient};
 use crate::{agent_bridge, agent_commands as cmd, store};
 use future_agent::rpc::council::{
@@ -387,7 +388,7 @@ async fn submit(
         answer,
         None,
         false,
-        |_| async { Ok(()) },
+        |_| async { Ok(Batch::default()) },
     )
     .await
 }
@@ -432,7 +433,7 @@ pub(super) async fn submit_checked<F, Fut>(
 ) -> Result<String>
 where
     F: FnOnce((Option<String>, Option<&'static str>, Option<String>)) -> Fut,
-    Fut: std::future::Future<Output = Result<()>>,
+    Fut: std::future::Future<Output = Result<Batch>>,
 {
     if !key_ok(session_id)
         || !key_ok(request_id)
@@ -536,19 +537,31 @@ where
         (text.into(), None, SUBMIT_V2, expected)
     };
     let run = run_key(&source, session_id, request_id);
+    let files = check((parent, template, environment(&source, &current, read_only))).await?;
+    if answer.is_some() && !files.inputs.is_empty() {
+        return Err(INVALID.into());
+    }
     let mut prompt = cmd::prompt_command_with_choice(
         message,
         String::new(),
         session_id.into(),
-        vec![],
+        files.inputs,
         Some(run.clone()),
         if read_only { READ_ONLY_V2 } else { policy },
         choice,
     );
     prompt.client_request_id = run.clone();
     prompt.entry_id = expectation;
-    check((parent, template, environment(&source, &current, read_only))).await?;
-    let receipt = execute(&mut agent, prompt).await?;
+    // From this point even cancellation or a lost ack can mean a live run.
+    // Retain its inputs unless the Agent explicitly declined admission.
+    let durable = files.staged.map(tempfile::TempDir::keep);
+    let receipt = execute(&mut agent, prompt).await.inspect_err(|reason| {
+        if reason != UNKNOWN {
+            if let Some(dir) = durable {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+    })?;
     decode::decode_prompt_ack(&receipt)
         .filter(|ack| {
             ack.run_id == run

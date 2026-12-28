@@ -403,7 +403,12 @@ fn continuation(tx: &Transaction<'_>, input: &Value, parent_run: &str) -> Result
     Ok(())
 }
 
-async fn send(who: &Account, req: &Value, mut plan: Plan) -> Result<String> {
+async fn send(
+    who: &Account,
+    req: &Value,
+    mut plan: Plan,
+    files: attachments::Batch,
+) -> Result<String> {
     let sid = if let Some(sid) = &plan.session {
         sid.clone()
     } else {
@@ -501,7 +506,8 @@ async fn send(who: &Account, req: &Value, mut plan: Plan) -> Result<String> {
                 })
             })
             .await?;
-            who.check()
+            who.check()?;
+            Ok(files)
         },
     )
     .await
@@ -528,6 +534,12 @@ async fn execute_inner(
     forwarded_from: Option<String>,
 ) -> Result<Value> {
     let id = field(&req, "requestId")?.to_owned();
+    if req.get("attachments").is_some()
+        && (req["op"] != "submit" || automatic.is_some() || forwarded_from.is_some())
+    {
+        return Err(INVALID.into());
+    }
+    let files = attachments::prepare(who, &req).await?;
     let models = if req["op"] == "submit" && req.get("sessionId").is_none() {
         crate::agent_bridge::list_agent_models()
             .await
@@ -557,6 +569,10 @@ async fn execute_inner(
         Admission::Existing(receipt) => return Ok(receipt),
         Admission::New(plan) => plan,
     };
+    // The ledger fingerprint includes the original selection, but the route
+    // adviser and prompt text builder have no need for names or paths.
+    let mut req = req;
+    req.as_object_mut().ok_or(INVALID)?.remove("attachments");
     plan.automatic = automatic;
     plan.forwarded_from = forwarded_from;
     // The reservation above deduplicates simultaneous submissions before any
@@ -565,7 +581,7 @@ async fn execute_inner(
         if plan.session.is_none() && req.get("model").is_none() {
             select_for_new_session(who, &req, &mut plan, pool).await?;
         }
-        send(who, &req, plan).await
+        send(who, &req, plan, files).await
     }
     .await;
 

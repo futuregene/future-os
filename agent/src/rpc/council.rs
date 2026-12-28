@@ -189,6 +189,26 @@ pub(super) fn without_tools<T>(
     start(guard.session)
 }
 
+/// Only ordinary structured path references may accompany a Council submission.
+/// The host additionally checks protected paths and decodes images before it
+/// reserves a receipt. Recheck readability here after model/session discovery.
+pub fn valid_submit_attachments(attachments: &[crate::types::Attachment]) -> bool {
+    attachments.iter().filter(|a| a.kind == "image").count() <= 4
+        && attachments.iter().all(|a| {
+            let path = std::path::Path::new(&a.path);
+            matches!(a.kind.as_str(), "image" | "file" | "audio" | "video")
+                && a.thumbnail.is_none()
+                && !a.name.trim().is_empty()
+                && !a.name.contains(['/', '\\'])
+                && !a.name.chars().any(char::is_control)
+                && path.is_absolute()
+                && a.path.trim() == a.path
+                && !a.path.chars().any(char::is_control)
+                && path.is_file()
+                && std::fs::File::open(path).is_ok()
+        })
+}
+
 /// Called with the same session write guard held through enqueue and start.
 /// Runtime completion and scheduler delivery are distinct: even if get_state
 /// says idle, the old task or its scheduler slot can still defer a prompt.
@@ -202,7 +222,8 @@ pub(super) fn check(state: &AppState, sess: &ServerSession, cmd: &RpcCommand) ->
             && cmd.model_id.is_empty()
             && cmd.model_context.is_empty()
             && cmd.images.is_empty()
-            && cmd.attachments.is_empty()
+            && (cmd.attachments.is_empty()
+                || (!answering && valid_submit_attachments(&cmd.attachments)))
     );
     ensure!(
         sess.session_id == cmd.session_id

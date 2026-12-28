@@ -6,6 +6,7 @@ mod decider;
 mod decisions;
 use decisions::{consent, reserve_decision};
 mod artifacts;
+mod attachments;
 mod attention;
 mod binding;
 mod briefs;
@@ -271,6 +272,9 @@ fn history_view(
     reader::portraits(&tx, &mut view)?;
     view["runHealth"] = true.into();
     view["autoIntent"] = true.into();
+    if local {
+        view["submitAttachments"] = true.into();
+    }
     view["flashDiscovery"] = true.into();
     view["organizeLocalOnly"] = discovery::organize::local_only(&tx)?.into();
     view["filingSuggestions"] =
@@ -686,6 +690,11 @@ async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
         return Err(INVALID.into());
     }
     let op = field(&req, "op")?.to_owned();
+    // A paired reader may never name files on the executing host. Reject
+    // even empty attachment fields on other operations, including suggestions.
+    if req.get("attachments").is_some() && (!local || op != "submit") {
+        return Err(INVALID.into());
+    }
     let Some(who) = account::verified().await? else {
         return if op == "status" {
             Ok(status("", false))
