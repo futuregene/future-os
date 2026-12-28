@@ -78,7 +78,7 @@ export interface CouncilProject {
   participation: CouncilParticipation;
   paused: boolean;
 }
-export interface CouncilArtifact { id: string; title: string }
+export interface CouncilArtifact { id: string; title: string; mime?: 'text/plain' | 'text/html' | 'image/png' | 'image/jpeg' }
 export interface CouncilPreview extends CouncilArtifact {
   workId: string;
   revision: number;

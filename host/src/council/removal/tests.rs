@@ -192,27 +192,45 @@ fn a_real_history_confirmation_can_be_detached_without_reusing_its_suggestion() 
 }
 
 #[test]
-fn dependencies_added_after_snapshot_veto_both_projection_and_mutation() {
-    for sql in [
-        "INSERT INTO council_entries(id,project_id,kind,title,body,updated_at_ms) VALUES('e','p','idea','t','b',1)",
-        "INSERT INTO council_chat_messages(id,role,body,created_ms,project_id,revision,state) VALUES('m','user','hi',1,'p',1,'sent')",
-        "INSERT INTO council_receipts(request_id,operation,session_id,status) VALUES('r','submit','b','pending')",
-        "INSERT INTO council_receipts(request_id,operation,session_id,status) VALUES('r','answer','a','unknown')",
-        "INSERT INTO council_receipts(request_id,operation,entry_id) VALUES('r','saveProject','p')",
-        "UPDATE council_review_policy SET mode='auto',project='p'",
-        "INSERT INTO council_binding_context(session,project,epoch) VALUES('a','p',1)",
-        "INSERT INTO council_entries(id,session_id,kind,title,body,updated_at_ms) VALUES('e','a','idea','t','b',1); INSERT INTO council_controls(work) VALUES('e')",
-    ] {
-        let mut db = setup();
-        db.execute_batch(sql).unwrap();
-        let mut view = ledger::membership(&db).unwrap();
-        view["duties"] = json!([]);
-        project(&db, &mut view).unwrap();
-        assert!(check_project(&view,"p").unwrap()["detachable"].is_null(),"{sql}");
-        assert_eq!(store(&mut db,&detach(),false).unwrap_err(),CONFLICT,"{sql}");
-        assert!(ledger::lookup(&db,"detach").unwrap().is_none());
-        assert!(ignored(&db).is_empty());
-    }
+fn deleting_a_project_with_history_keeps_conversations_entries_and_chat() {
+    let mut db = setup();
+    db.execute_batch(
+        "INSERT INTO council_entries(id,project_id,kind,title,body,updated_at_ms) VALUES('e','p','idea','t','b',1);
+         INSERT INTO council_chat_messages(id,role,body,created_ms,project_id,revision,state) VALUES('m','user','hi',1,'p',1,'sent');
+         INSERT INTO council_receipts(request_id,operation,session_id,status) VALUES('r','submit','b','pending');
+         INSERT INTO council_receipts(request_id,operation,session_id,status) VALUES('r2','answer','a','unknown');
+         INSERT INTO council_binding_context(session,project,epoch) VALUES('a','p',1);
+         UPDATE council_review_policy SET mode='auto',project='p';",
+    )
+    .unwrap();
+    let mut view = ledger::membership(&db).unwrap();
+    view["duties"] = json!([]);
+    project(&db, &mut view).unwrap();
+    assert_eq!(check_project(&view, "p").unwrap()["detachable"], true);
+    store(&mut db, &detach(), false).unwrap();
+    assert!(check_project(&ledger::membership(&db).unwrap(), "p").is_err());
+    assert_eq!(
+        check_project(&ledger::membership(&db).unwrap(), "q").unwrap()["sessionIds"],
+        json!(["other"])
+    );
+    let keep: (Option<String>, Option<String>) = db
+        .query_row(
+            "SELECT (SELECT project_id FROM council_entries WHERE id='e'),
+                    (SELECT project_id FROM council_chat_messages WHERE id='m')",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(keep, (None, None));
+    assert_eq!(
+        db.query_row(
+            "SELECT COUNT(*) FROM council_binding_context WHERE project='p'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
 }
 
 #[test]

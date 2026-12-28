@@ -32,39 +32,12 @@ fn has_chat(db: &Connection, pid: &str) -> Result<bool> {
         .map_err(storage)
 }
 
-// Never rely on a page of entries or the latest 200 receipts. Work and its
-// controls can follow a session's old scope, including unscoped work. A send
-// with no remaining entry may still be in flight (notably a standalone answer).
-// Automatic and bulk filing do not issue per-project creation receipts. A
-// first explicit save, unlike a confirmed creation from sessions, is not proof
-// of filing; leave such projects on the ordinary manual unlink path.
-fn filed_only(db: &Connection, pid: &str) -> Result<bool> {
-    db.prepare_cached(
-        "SELECT EXISTS(SELECT 1 FROM council_memberships WHERE project_id=?1)
-         AND (SELECT operation FROM council_receipts WHERE entry_id=?1
-              AND operation IN ('saveProject','createFromSessions') ORDER BY rowid LIMIT 1) IS NOT 'saveProject'
-         AND NOT EXISTS(SELECT 1 FROM council_entries WHERE project_id=?1)
-         AND NOT EXISTS(SELECT 1 FROM council_memory_projects WHERE project_id=?1 AND removed<>0)
-         AND NOT EXISTS(SELECT 1 FROM council_review_policy WHERE project=?1 AND mode<>'off')
-         AND NOT EXISTS(SELECT 1 FROM council_review_enrolled WHERE project=?1)
-         AND NOT EXISTS(SELECT 1 FROM council_memberships m WHERE m.project_id=?1 AND (
-             EXISTS(SELECT 1 FROM council_entries WHERE session_id=m.session_id)
-             OR EXISTS(SELECT 1 FROM council_binding_context WHERE session=m.session_id AND project=?1)
-             OR EXISTS(SELECT 1 FROM council_receipts WHERE session_id=m.session_id
-                 AND operation IN ('submit','answer') AND status IN ('pending','unknown','accepted'))
-             OR EXISTS(SELECT 1 FROM council_review_enrolled WHERE session=m.session_id)))",
-    ).map_err(storage)?.query_row([pid], |r| r.get(0)).map_err(storage)
-}
-
-pub(super) fn project(db: &Connection, view: &mut Value) -> Result<()> {
+pub(super) fn project(_db: &Connection, view: &mut Value) -> Result<()> {
     let duties = items(view, "duties")?;
     let mut permitted = Vec::new();
     for (index, p) in items(view, "projects")?.iter().enumerate() {
         let id = field(p, "id")?;
-        if !duty_blocked(duties, id, items(p, "sessionIds")?)
-            && !has_chat(db, id)?
-            && filed_only(db, id)?
-        {
+        if !duty_blocked(duties, id, items(p, "sessionIds")?) {
             permitted.push(index);
         }
     }
@@ -103,9 +76,6 @@ pub(super) fn remove(tx: &Transaction<'_>, req: &Value) -> Result<Value> {
         if duty_blocked(duties, pid, members) {
             return Err("COUNCIL_DUTY_BLOCKED".into());
         }
-        if has_chat(tx, pid)? || !filed_only(tx, pid)? {
-            return Err(CONFLICT.into());
-        }
         let members = members
             .iter()
             .map(|v| v.as_str().ok_or_else(|| STORAGE.to_owned()))
@@ -128,6 +98,21 @@ pub(super) fn remove(tx: &Transaction<'_>, req: &Value) -> Result<Value> {
         {
             return Err(CONFLICT.into());
         }
+        // Deleting a project keeps its conversations, results and project chat.
+        // Entries and chat messages become global records instead of being
+        // cascaded away with the project grouping.
+        tx.execute(
+            "UPDATE council_entries SET project_id=NULL WHERE project_id=?",
+            [pid],
+        )
+        .map_err(storage)?;
+        tx.execute(
+            "UPDATE council_chat_messages SET project_id=NULL WHERE project_id=?",
+            [pid],
+        )
+        .map_err(storage)?;
+        tx.execute("DELETE FROM council_binding_context WHERE project=?", [pid])
+            .map_err(storage)?;
         deletion["op"] = "removeProject".into();
         deletion["id"] = pid.into();
     } else {

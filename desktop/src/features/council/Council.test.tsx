@@ -438,8 +438,8 @@ describe("council host gate", () => {
 });
 
 const digest = (content: string) => createHash("sha256").update(content).digest("hex");
-const first = { id: digest("artifact A"), title: "Revision A" };
-const second = { id: digest("artifact B"), title: "Revision B" };
+const first = { id: digest("artifact A"), title: "Revision A", mime: "text/plain" as const };
+const second = { id: digest("artifact B"), title: "Revision B", mime: "text/plain" as const };
 const literal = "<img src=x onerror=alert(1)>\nNo markup";
 function proof(snapshot: CouncilSnapshot, item = first) {
   const row = snapshot.entries[0]!;
@@ -951,25 +951,34 @@ describe("council decisions and evidence", () => {
     expect(input.op === "submit" && input.references).toEqual([{ id: "report", title: "Quarterly business report" }]);
   });
 
-  it("creates a phase preference at revision zero, then uses the host revision and never leaks it to a new account", async () => {
+  it("shows the final summary instead of a file list for legacy project outputs", async () => {
+    const entry = local.entries[0]!;
+    Object.assign(entry, { projectId: "issue", sessionId: "cover", status: "delivered", buildId: "r1", evidence: "Checked", title: "Legacy report", text: "Final summary", artifacts: [] });
     await render();
     await click("Projects");
     await openProject();
-    const phase = ".cc-detail select[aria-label='Review']";
-    await change(phase, "lead");
-    local.phasePreferences = [{ projectId: "issue", phase: "review", participation: "lead", revision: 3 }];
-    await click("Refresh");
-    await change(phase, "decisions");
-    expect(mutations()).toMatchObject([0, 3].map(revision => ({ target: "local", input: { op: "phaseParticipation", projectId: "issue", scopeId: local.scopeId, phase: "review", revision } })));
-    local.scopeId = "different-account";
-    local.phasePreferences = [];
-    await click("Refresh");
-    await click("Projects");
-    await openProject();
-    expect(find<HTMLSelectElement>(phase).value).toBe("");
+    const output = Array.from(container.querySelectorAll<HTMLButtonElement>(".cc-detail .cc-item")).find(row => row.textContent?.includes("Legacy report"));
+    await act(async () => output!.click());
+    const detail = find(".cc-detail");
+    expect(detail.textContent).toContain("Final summary");
+    expect(detail.textContent).not.toContain(en.files);
+    expect(detail.textContent).not.toContain(en.steer.timeline);
   });
 
-  it("uses the stage revision and excludes host-local memory in a remote project", async () => {
+  it("keeps memory, workstream management, participation and paging out of project detail", async () => {
+    local.phasePreferences = [{ projectId: "issue", phase: "review", participation: "lead", revision: 3 }];
+    await render();
+    await click("Projects");
+    await openProject();
+    const detail = find(".cc-detail");
+    expect(detail.querySelector(".cc-participation, .cc-stream-manager, .cc-history-pages, .cc-memory")).toBeNull();
+    expect(detail.textContent).not.toContain(en.participate);
+    expect(detail.textContent).not.toContain(en.phasePrefs);
+    expect(detail.textContent).not.toContain(en.memory);
+    expect(detail.textContent).not.toContain(en.stream.manage);
+  });
+
+  it("loads the selected project scope without exposing host-local memory or participation controls", async () => {
     remote.phasePreferences = [{ projectId: "issue", revision: 4, phase: "plan", participation: "lead" }];
     remote.memories[0]!.access = "localOnly";
     await render();
@@ -978,11 +987,8 @@ describe("council decisions and evidence", () => {
     await openProject(remote.projects[0]);
     expect(requests.some(({ target, input }) => target === "remote" && input.op === "snapshot" && input.projectId === "issue")).toBe(true);
     expect(container.textContent).not.toContain("Keep white space on inside pages");
-    await change(".cc-detail details select", "explore");
-    expect(mutations()).toMatchObject([{ target: "remote", input: { op: "phaseParticipation", projectId: "issue", phase: "plan", revision: 4, participation: "explore" } }]);
-    const access = find<HTMLSelectElement>("select[aria-label=Access]");
-    expect(access.value).toBe("shareable");
-    expect(access.disabled).toBe(true);
+    expect(find(".cc-detail").textContent).not.toContain(en.memory);
+    expect(container.querySelector(".cc-participation, .cc-stream-manager, .cc-history-pages")).toBeNull();
   });
 
   it("offers only registered workspaces on the selected host, not arbitrary session directories", async () => {
@@ -1067,15 +1073,12 @@ describe("council decisions and evidence", () => {
     await click(`Confirm: ${unlink}`);
     await click("Projects");
     await openProject(local.projects.find(project => project.id === "issue"));
-    await tap(".cc-participation > summary");
-    await click("I lead");
     await render(device, true, true);
     await act(async () => find(".cc-settings-advanced > summary").click());
     await click("Freeze policy");
     await click("Confirm: Freeze policy");
     expect(mutations()).toMatchObject([
       { input: { op: "controlDuty", action: "end", id: "duty-0", revision: 2 } },
-      { input: { op: "participation", id: "issue", participation: "lead", revision: 2 } },
       { input: { op: "savePolicy", policy: { frozen: true, revision: 1 } } },
     ]);
   });
@@ -1830,7 +1833,7 @@ describe("project workstreams", () => {
     await change(text, "Keep this draft");
     find(".cc-scroll").scrollTop = 123;
     await tap(".cc-history button");
-    expect(find(".cc-session-streams").textContent).toContain("Page design");
+    expect(container.querySelector(".cc-session-streams, .cc-stream-manager")).toBeNull();
     await click("Back");
     expect(selected()).toBe("layout");
     expect(find(".cc-scroll").scrollTop).toBe(123);
@@ -1844,102 +1847,37 @@ describe("project workstreams", () => {
     await tap("[data-workstream='empty']");
     expect(find(".cc-detail").querySelector(".cc-item")).toBeNull();
     expect(find(".cc-history").textContent).toBe(en.stream.empty);
-    expect(button("Remove project").disabled).toBe(true);
     await tap(all);
     expect(find(".cc-history").textContent).toContain("Unsorted");
     expect(mutations()).toEqual([]);
   });
 
-  it("uses the workstream revision for management, confirms removal and drops a stale filter without moving the project", async () => {
+  it("drops a stale automatic filter without moving the project and never leaks filters across hosts", async () => {
     const project = local.projects[0]!;
-    const name = ".cc-stream-manager input";
-    const rename = "input[aria-label='New name for Page design']";
     await open();
     await tap(layout);
-    await tap(".cc-stream-manager summary");
-    await change(name, "   ");
-    expect(button(en.stream.create).disabled).toBe(true);
-    await change(name, "  Translation  ");
-    await click(en.stream.create);
-    await change(rename, "  Print  ");
-    await click(en.stream.rename);
-    project.workstreamRevision = 6;
-    project.workstreams![0]!.name = "Print";
-    await click("Refresh");
-    expect(selected()).toBe("layout");
-    expect(find(layout).textContent).toContain("Print");
-    expect(find<HTMLInputElement>(name).value).toBe("");
-    await click(en.stream.remove);
-    expect(mutations()).toHaveLength(2);
-    await click("Confirm: Remove workstream");
     project.workstreams!.shift();
     project.workstreamRevision = 7;
     await click("Refresh");
     expect(selected()).toBe("");
     expect(find(".cc-history").textContent).toContain(local.sessions[0]!.title);
-    const base = { op: "workstream", projectId: "issue", revision: 5 };
-    expect(mutations().map(r => r.input)).toMatchObject([
-      { ...base, action: "create", name: "Translation" },
-      { ...base, action: "rename", id: "layout", name: "Print" },
-      { ...base, action: "remove", id: "layout", revision: 6 },
-    ]);
-  });
-
-  it("saves an exact manual set including none, refreshes stale edits and resets even after all directions disappear", async () => {
-    const project = local.projects[0]!;
-    const first = ".cc-session-streams input";
-    await open();
-    await tap(layout);
-    await tap(".cc-history button");
-    await tap(first);
-    await tap(".cc-session-streams label:last-child input");
-    await click(en.stream.save);
-    project.manualWorkstreams = ["cover"];
-    project.workstreams!.forEach(s => s.sessionIds = []);
-    project.workstreamRevision = 6;
-    await click("Refresh");
-    expect(find(".cc-session-streams").textContent).toContain(en.stream.manual);
-    await tap(first);
-    await tap(".cc-session-streams label:last-child input");
-    await click(en.stream.save);
-    project.workstreamRevision = 7;
-    delete project.workstreams;
-    await click("Refresh");
-    await click(en.stream.reset);
-    project.manualWorkstreams = [];
-    project.workstreamRevision = 8;
-    await click("Refresh");
-    expect(container.querySelector(".cc-session-streams")).toBeNull();
-    const base = { op: "workstream", projectId: "issue", sessionId: "cover" };
-    expect(mutations().map(r => r.input)).toMatchObject([
-      { ...base, action: "set", revision: 5, ids: [] },
-      { ...base, action: "set", revision: 6, ids: ["layout", "routes"] },
-      { ...base, action: "reset", revision: 7 },
-    ]);
-  });
-
-  it("keeps unconfirmed changes locked by project without storing names and never leaks filters across hosts", async () => {
-    send = async () => {
-      throw new Error("response lost");
-    };
-    await open();
-    await tap(layout);
-    await change(".cc-stream-manager input", "Confidential label");
-    await click(en.stream.create);
-    expect(find(".cc-status").textContent).toContain(en.unconfirmed);
-    expect(button(en.stream.remove).disabled).toBe(true);
-    expect(JSON.stringify(localStorage)).not.toContain("Confidential label");
+    expect(container.querySelector(".cc-stream-manager, .cc-session-streams")).toBeNull();
     await change(host, peerKey(device));
     await click("Projects");
     await openProject(remote.projects[0]);
     expect(selected()).toBe("");
-    expect(button(en.stream.remove).disabled).toBe(false);
-    await render({ ...device, control: "standby" });
-    expect(button(en.stream.remove).disabled).toBe(true);
+    expect(mutations()).toEqual([]);
+  });
+
+  it("keeps filters local to each host without storing names", async () => {
+    await open();
     await tap(layout);
-    await tap(".cc-history button");
-    expect(button(en.stream.save).disabled).toBe(true);
-    expect(mutations()).toHaveLength(1);
+    await change(host, peerKey(device));
+    await click("Projects");
+    await openProject(remote.projects[0]);
+    expect(selected()).toBe("");
+    expect(JSON.stringify(localStorage)).not.toContain("Page design");
+    expect(mutations()).toEqual([]);
   });
 
   it("hides filtering and membership on old hosts even if names remain in a partial projection", async () => {
@@ -1966,12 +1904,26 @@ describe("projects, delivered work and care", () => {
     await tap(`${form} input`);
     await click("Save");
     expect(mutations()[0]!.input).toMatchObject({ op: "saveProject", id: "issue", revision: 2, paused: true, name: "Autumn issue" });
+    expect(find(".cc-status").textContent).not.toContain(en.receipt.saved);
     await tap(".cc-detail > div > .cc-item:last-child");
     expect(find(".cc-detail > small").textContent).toContain(local.projects[0]!.name);
     expect(container.querySelector(".cc-assignment")).toBeNull();
     expect(mutations()).toHaveLength(1);
     await click(local.sessions[0]!.question!.title);
     expect(find(".cc-brief").textContent).toContain("printer sent two quotes");
+  });
+
+  it("puts project deletion beside the title and removes a project with history when the host allows it", async () => {
+    local.projects[0]!.detachable = true;
+    await render();
+    await click("Projects");
+    await openProject();
+    const remove = button("Remove project");
+    expect(remove.disabled).toBe(false);
+    expect(remove.closest(".cc-row")?.querySelector("h1")?.textContent).toBe(local.projects[0]!.name);
+    await click("Remove project");
+    await click("Confirm: Remove project");
+    expect(mutations()).toMatchObject([{ input: { op: "removeFiledProject", projectId: "issue", revision: 2 } }]);
   });
 
   it("can detach a missing session and remove only an empty project after confirmation", async () => {
@@ -1992,31 +1944,6 @@ describe("projects, delivered work and care", () => {
     await tap(".cc-unassigned summary");
     await tap(".cc-group .cc-item");
     expect(find(".cc-detail h1").textContent).toBe("Summit editorial");
-  });
-
-  it("saves the chosen memory scope and date range, with an explicit separate forget", async () => {
-    local.entries[0]!.projectId = "issue";
-    await render();
-    await click("Projects");
-    await openProject();
-    const form = ".cc-detail article details";
-    await tap(`${form} summary`);
-    await change(`${form} select[aria-label='Memory type']`, "fact");
-    await change(`${form} select[aria-label=Access]`, "localOnly");
-    await tap(`${form} input[type=checkbox]`);
-    await change(`${form} textarea`, "Keep both proofs");
-    await change(`${form} input[aria-label]`, "editor");
-    await change(`${form} label:first-child input:not([type])`, "print");
-    await change(`${form} label:nth-child(2) input:not([type])`, "issue-4");
-    await change(`${form} label select`, "report");
-    await change(`${form} input[type=datetime-local]`, "2026-11-01T10:05");
-    await change(`${form} label:nth-child(2) input[type=datetime-local]`, "2027-01-20T17:00");
-    await tap(`${form} .cc-row:last-of-type input`);
-    await click("Save memory");
-    expect(mutations()[0]!.input).toMatchObject({ op: "saveMemory", memory: { id: "decision-1", revision: 1, projectId: "issue", source: "editor", text: "Keep both proofs", kind: "fact", access: "localOnly", required: false, topic: "print", build: "issue-4", workId: "report", phases: ["implement", "review"], validFrom: Date.parse("2026-11-01T10:05"), validUntil: Date.parse("2027-01-20T17:00") } });
-    await click("Forget");
-    await click("Confirm: Forget");
-    expect(mutations()[1]!.input).toMatchObject({ op: "forgetMemory", projectId: "issue", id: "decision-1", revision: 1 });
   });
 
   it("drills through activity and receipts and marks just the selected result as read", async () => {
@@ -2282,7 +2209,7 @@ describe("changing projections", () => {
 
 it("holds a two-file comparison until the reader closes one, without showing raw digests by default", async () => {
   const work = local.entries[0]!;
-  work.artifacts = [first, second, { id: digest("third"), title: "Revision C" }];
+  work.artifacts = [first, second, { id: digest("third"), title: "Revision C", mime: "text/plain" }];
   delete work.artifactId;
   delete work.artifactDigest;
   inspect = async (view, input) => ({ ...view, preview: proof(view, input.op === "preview" && input.artifactId === second.id ? second : first) });
@@ -2466,30 +2393,6 @@ describe("rejected changes keep the original scope and draft", () => {
     await click("Confirm: Remove project");
     expect(find(".cc-detail h1").textContent).toBe(project.name);
     expect(mutations()).toMatchObject([{ input: { op: "removeProject", id: project.id, revision: project.revision } }]);
-  });
-
-  it("surfaces a missing work scope instead of silently broadening memory, and keeps a refused edit", async () => {
-    send = refuse;
-    const memory = local.memories[0]!;
-    memory.workId = "missing-work";
-    memory.validUntil = Date.parse("2035-01-01T13:45");
-    await render();
-    await click("Projects");
-    await openProject();
-    const form = ".cc-detail article details";
-    await tap(`${form} summary`);
-    const scope = `${form} label select`;
-    const expires = `${form} label:nth-child(2) input[type=datetime-local]`;
-    expect(find<HTMLSelectElement>(scope).value).toBe("missing-work");
-    expect(find<HTMLInputElement>(expires).value).toBe("2035-01-01T13:45");
-    await change(`${form} textarea`, "Retain the original layout");
-    await change(scope, "");
-    await change(expires, "");
-    await click("Save memory");
-    expect(mutations()).toMatchObject([{ input: { op: "saveMemory", memory: { id: memory.id, projectId: memory.projectId, revision: memory.revision, topic: undefined, build: undefined, workId: undefined, validUntil: undefined } } }]);
-    expect(find<HTMLTextAreaElement>(`${form} textarea`).value).toBe("Retain the original layout");
-    expect(find<HTMLSelectElement>(scope).value).toBe("");
-    expect(find<HTMLInputElement>(expires).value).toBe("");
   });
 });
 
@@ -4133,6 +4036,7 @@ describe("history discovery", () => {
     idea.sessions = [{ id: "Guide", title: "Notes for Guide", assignStamp: "assign-version", updatedAtMs: 123, status: "idle" as const, cwd: "" }];
     local.discovery = scan("ready", { count: 1, pages: 1, groups: [idea] });
     await openProjects();
+    await click(en.start.ideas);
     await tap(".cc-idea-toggle");
     expect(container.querySelectorAll(".cc-idea input[type=checkbox]:enabled")).toHaveLength(1);
     expect(button("Create project (1)").disabled).toBe(false);
@@ -5333,8 +5237,35 @@ it("shows a delivered report as one plain HTML page, with no bookkeeping around 
   expect(frame.getAttribute("srcdoc")).toContain("futureos-report-height");
   expect(find(".cc-detail").textContent).not.toContain(en.recordOutcome);
   expect(find(".cc-detail").textContent).not.toContain(en.files);
+  expect(find(".cc-detail").textContent).not.toContain(en.steer.timeline);
   expect(container.querySelector(".cc-detail h1")).toBeNull();
   expect(container.querySelector(".cc-detail pre")).toBeNull();
+});
+
+it("picks the HTML deliverable out of several files without showing a file list or progress", async () => {
+  const work = local.entries[0]!;
+  const page = "<!DOCTYPE html><html><body><h1>Final report</h1></body></html>";
+  const notes = { id: digest("Build notes"), title: "Build notes", mime: "text/plain" as const };
+  const report = { id: digest(page), title: "Final report", mime: "text/html" as const };
+  work.status = "delivered";
+  work.buildId = "report-v2";
+  work.evidence = "Final v2";
+  work.artifacts = [notes, report];
+  delete work.artifactId;
+  delete work.artifactDigest;
+  inspect = async (view, input) => ({
+    ...view,
+    preview: input.op === "preview" && input.artifactId === notes.id
+      ? { ...notes, workId: work.id, revision: work.revision, runId: work.runId!, mime: "text/plain", content: "Build notes", digest: notes.id }
+      : { ...report, workId: work.id, revision: work.revision, runId: work.runId!, mime: "text/html", content: page, digest: report.id },
+  });
+  await render();
+  await tap(".cc-output");
+  await vi.waitFor(() => expect(container.querySelector(".cc-detail iframe.cc-report")).not.toBeNull());
+  expect(requests.filter(r => r.input.op === "preview").map(r => r.input.op === "preview" ? r.input.artifactId : "")).toEqual([report.id]);
+  expect(find<HTMLIFrameElement>(".cc-detail iframe.cc-report").getAttribute("srcdoc")).toContain("<h1>Final report</h1>");
+  expect(find(".cc-detail").textContent).not.toContain(en.files);
+  expect(find(".cc-detail").textContent).not.toContain(en.steer.timeline);
 });
 
 describe("council chat", () => {

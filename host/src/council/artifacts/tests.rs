@@ -405,7 +405,8 @@ fn projection_lists_only_matching_outputs_and_preview_never_includes_other_block
     let items = work["artifacts"].as_array().unwrap();
     assert_eq!(items.len(), 2, "{items:?}");
     for (i, body) in [INLINE, ANSWER].into_iter().enumerate() {
-        assert_eq!(items[i].as_object().unwrap().len(), 2);
+        assert_eq!(items[i].as_object().unwrap().len(), 3);
+        assert_eq!(items[i]["mime"], "text/plain");
         let preview = preview(&db, &request(&work, i)).unwrap();
         assert_eq!(
             preview,
@@ -996,6 +997,7 @@ fn a_fenced_html_report_is_the_only_result_candidate_and_keeps_its_bytes() {
         let work = row(&db);
         let items = work["artifacts"].as_array().unwrap();
         assert_eq!(items.len(), 1, "{items:?}");
+        assert_eq!(items[0]["mime"], "text/html");
         let proof = preview(&db, &request(&work, 0)).unwrap();
         assert_eq!(proof["mime"], "text/html");
         assert_eq!(proof["content"], page);

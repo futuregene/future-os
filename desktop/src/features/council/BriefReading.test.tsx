@@ -359,7 +359,7 @@ function projectRow(name: string) {
   return [...node.querySelectorAll<HTMLButtonElement>(".cc-project-card")].find(item => item.querySelector("h2")?.textContent === name)!;
 }
 
-it("pages only the requested history and retains a focused project page while visiting its entries", async () => {
+it("pages global history only and retains the focused project while visiting its entries", async () => {
   view.moreHistory = true;
   view.projects[0]!.sessionIds.push("not-loaded");
   await render();
@@ -373,15 +373,14 @@ it("pages only the requested history and retains a focused project page while vi
   await click(en.projects);
   await act(async () => projectRow(view.projects[0]!.name).click());
   expect(button(en.detach)).toBeUndefined();
-  await click(en.scan.next);
-  expect(requests[requests.length - 1]).toMatchObject({ op: "snapshot", projectId: "issue", historyPage: 1 });
-  expect(button(en.detach)).toBeUndefined();
+  expect(button(en.scan.previous)).toBeUndefined();
+  expect(button(en.scan.next)).toBeUndefined();
+  expect(requests[requests.length - 1]).toMatchObject({ op: "snapshot", projectId: "issue" });
   expect(element(".cc-history").textContent).not.toContain("not-loaded");
   await tap(".cc-history button");
   expect(board.memoryProject).toBe("issue");
   await click(en.back);
-  expect(board.page).toBe(1);
-  await click(en.scan.previous);
+  expect(board.page).toBe(0);
   view.moreHistory = false;
   view.partial = true;
   await refresh();
