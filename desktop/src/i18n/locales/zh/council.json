@@ -384,7 +384,7 @@
   "example": "试试说：「帮我比较这两种方案，先别修改原稿。」",
   "outputs": "最新成果",
   "output": "可用成果",
-  "noOutputs": "本页还没有已交付的成果。",
+  "noOutputs": "暂时没有已交付的成果。",
   "noDuties": "还没有启用的长期照看。",
   "decision": "待决定",
   "invite": "一起选",

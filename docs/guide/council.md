@@ -35,7 +35,7 @@ Try “Compare these two quotes including shipping, but don’t order yet.” Th
 - **Briefs** shows completed work, recent results and choices that need you. Creative invitations are optional. You don’t need to inspect each conversation. Work still running is not here; it lives in **Running**.
 - **Running** shows the number of active conversations in the center. Select a planet to inspect its conversation. For activity and controls, click the center on desktop or tap **Details and receipts** on mobile. On desktop, hovering over a planet or moving keyboard focus into the orbit pauses the animation. The planets stay still when reduced motion is on.
 - **Projects** brings work, materials and decisions for one goal together.
-- **Results** keeps deliveries, versions, evidence and previews available even after you read them. Reply excerpts and previews without a delivery are separate. They need no mandatory sign-off and are not proof that a check passed. The combined phone view covers loaded records from connected computers. Open the original computer to page back further.
+- **Results** keeps deliveries, versions, evidence and previews available even after you read them. Reply excerpts and previews without a delivery are separate. They need no mandatory sign-off and are not proof that a check passed. Scroll down to load older results automatically. The combined phone view covers loaded records from connected computers. Open the original computer to scroll further back.
 
 ## Read Today and answer a brief
 

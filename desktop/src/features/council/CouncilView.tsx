@@ -133,7 +133,7 @@ function Body({ desk, tab, navigate, detail, hidden, reading = false, orbit }: {
                       {tab === "today" && <Today desk={desk} navigate={navigate} reading={reading} />}
                       {tab === "all" && <All desk={desk} navigate={navigate} reading={reading} />}
                       {tab === "projects" && <Projects desk={desk} />}
-                      {tab === "results" && <Results desk={desk} />}
+                      {tab === "results" && <Results desk={desk} active={reading} />}
                       {orbit}
                     </div>
                   )}
@@ -350,7 +350,7 @@ function Surface({ council, parked = false, covered, workspacePaths = [], onExit
         {desk && generating && <Generating discovery={discovery} host={council.host} />}
         {desk && !generating && (
           <div className="cc-layer" ref={readerRef}>
-            <div className="cc-layer" hidden={!!detail && !guiding}><Body desk={desk} tab={tab} navigate={navigate} hidden={!!detail && !guiding} reading={reading} orbit={orbit} /></div>
+            <div className="cc-layer" hidden={!!detail && !guiding}><Body desk={desk} tab={tab} navigate={navigate} hidden={!!detail && !guiding} reading={tab === "results" ? visible && !detail && !guiding && !council.settings : reading} orbit={orbit} /></div>
             {/* Park projects and Activity while reading a child page. Keep scroll and edits, but suspend effects. */}
             {pages.map(page => (page === detail || page.kind === "project" || page.kind === "activity") && (
               <KeepAlive key={page.kind === "project" ? `project:${page.id}` : page.kind === "activity" ? "activity" : pages.length} mode={page === detail ? "visible" : "hidden"}>

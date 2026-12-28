@@ -70,6 +70,34 @@ export function councilIsDelivery(entry: CouncilEntry) {
     && !!entry.buildId?.trim() && !!entry.evidence?.trim();
 }
 
+export type CouncilResultHistory = Pick<CouncilSnapshot, 'scopeId' | 'entries' | 'sessions'>;
+
+/** Keep only the source conversations needed by the accumulated records. */
+export function councilResultHistory({ scopeId, entries, sessions }: CouncilSnapshot): CouncilResultHistory {
+  const sources = new Set(entries.map(row => row.sessionId));
+  return { scopeId, entries, sessions: sessions.filter(row => sources.has(row.id)) };
+}
+
+/** Display projection only. Keep the original page for conditional reads. A
+ * fresh copy replaces repeated context, but ambiguous IDs within one page
+ * must remain ambiguous to the outcome and preview checks. */
+export function councilResultWindow(page: CouncilSnapshot, prior?: CouncilResultHistory): CouncilSnapshot {
+  if (!prior || prior.scopeId !== page.scopeId || !page.enabled || !page.signedIn) return page;
+  function combine<T extends { id: string }>(previous: T[], current: T[]) {
+    const rows = new Map<string, T[]>();
+    for (const row of previous) {
+      const group = rows.get(row.id);
+      if (group) group.push(row);
+      else rows.set(row.id, [row]);
+    }
+    // Clear the older copies without changing their position among ties.
+    for (const row of current) rows.set(row.id, []);
+    for (const row of current) rows.get(row.id)!.push(row);
+    return Array.from(rows.values()).flat();
+  }
+  return { ...page, snapshotTag: undefined, entries: combine(prior.entries, page.entries), sessions: combine(prior.sessions, page.sessions) };
+}
+
 /** One host snapshot at a time. Never join different computers by a local ID.
  * An assistant excerpt is useful reading, not proof of delivery or acceptance. */
 export function councilOutcomes(entries: readonly CouncilEntry[]) {

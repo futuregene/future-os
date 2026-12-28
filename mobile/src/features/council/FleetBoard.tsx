@@ -62,6 +62,7 @@ export function FleetBoard(props: Props) {
 function Board({ feeds, tab, covered, unavailable, open, review, browse }: Props) {
   const s = useStyles(); const w = useWords();
   const [limits, setLimits] = useState<Record<string, number>>({});
+  const [resultLimit, setResultLimit] = useState(12);
   const tips = useTips(fleetTipsKey); const ink = useInk(); const outline = useFleetOutline();
   const partialFeed = feeds.some(({ data }) => data.partial || data.moreHistory || data.historyPage || !data.agentAvailable);
   const partial = unavailable || partialFeed;
@@ -94,11 +95,11 @@ function Board({ feeds, tab, covered, unavailable, open, review, browse }: Props
   // mount every loaded conversation, duty and result on every computer.
   function section<T>(id: string, title: string, rows: T[], render: (row: T) => ReactNode, size = pageSize) {
     if (!rows.length) return null;
-    const limit = limits[id] ?? size;
+    const limit = tab === "results" ? resultLimit : limits[id] ?? size;
     return <Fragment key={id}>
       {id !== "decisions" && <Text accessibilityRole="header" style={s.title}>{title} · {rows.length}</Text>}
       {rows.slice(0, limit).map(render)}
-      {limit < rows.length && <Action label={`${w("查看更多", "Show more")} · ${title}`} onPress={() => setLimits({ ...limits, [id]: limit + 12 })} />}
+      {tab !== "results" && limit < rows.length && <Action label={`${w("查看更多", "Show more")} · ${title}`} onPress={() => setLimits({ ...limits, [id]: limit + 12 })} />}
     </Fragment>;
   }
   const signature = (t: Ticket) => [t.feed.reader, answerKey(t.item), t.item.session.runId, readableKey(t)];
@@ -227,7 +228,7 @@ function Board({ feeds, tab, covered, unavailable, open, review, browse }: Props
     {partialFeed && <Text style={s.hint}>{w("仅显示已载入的记录", "Loaded records only")}</Text>}
     {today ? inbox() : tab === "activity" ? activity() : tab === "projects" ? projects() : <>
       {!results.length && <Text style={s.hint}>{w("已载入的记录里还没有交付的成果。", "No deliveries in the loaded records.")}</Text>}
-      {section("results", w("成果", "Results"), results, outcome, 12)}
+      {section("results", w("成果", "Results"), results, outcome)}
       {section("previews", w("可查看的预览 · 尚未交付", "Available previews · Not delivered"), previews, outcome)}
       {section("excerpts", w("回复摘录 · 未核实", "Reply excerpts · unverified"), excerpts, outcome)}
     </>}
@@ -243,7 +244,9 @@ function Board({ feeds, tab, covered, unavailable, open, review, browse }: Props
     <View style={s.rule} />
     <View style={s.wrap}>{feeds.map(feed => <Action key={feed.reader} label={`${w("打开", "Open")} · ${feed.name}`} onPress={() => browse(feed)} />)}</View>
   </>;
-  return <Content testID="council-fleet-board" covered={covered} onViewport={today ? reading.onViewport : undefined}>
+  const moreResults = tab === "results" && Math.max(results.length, previews.length, excerpts.length) > resultLimit;
+  return <Content testID="council-fleet-board" covered={covered} onViewport={today ? reading.onViewport : undefined}
+    end={moreResults ? { key: `rows:${resultLimit}`, load: () => setResultLimit(resultLimit + 12) } : undefined}>
     {tab === "activity" ? <Running covered={covered} partial={partial} details={contents} sources={feeds.map(feed => ({
       ...feed, open: sessionId => open(feed, { page: "session", sessionId }),
     }))} /> : contents()}

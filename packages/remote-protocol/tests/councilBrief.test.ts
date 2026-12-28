@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { CouncilEntry, CouncilEstimate, CouncilQuestion, CouncilSession, CouncilSnapshot } from '../src/council';
 import { councilEstimate, councilReadPage, councilResolvePage } from '../src/council';
-import { councilBrief, councilBriefOrder, councilNewBriefs, councilOutcomes, councilSeenBriefs, councilWaitingSession, councilIsDelivery, councilNeedsAttention, councilPick, councilTour, councilTourKey } from '../src/councilBrief';
+import { councilBrief, councilBriefOrder, councilNewBriefs, councilOutcomes, councilResultHistory, councilResultWindow, councilSeenBriefs, councilWaitingSession, councilIsDelivery, councilNeedsAttention, councilPick, councilTour, councilTourKey } from '../src/councilBrief';
 
 const q: CouncilQuestion = { id: 'q', title: 'Paper?', context: 'Next issue', background: 'Use a print proof.', phase: 'plan', mode: 'single', options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }] };
 const s: CouncilSession = { id: 's', runId: 'last', title: 'Pricing', cwd: 'studio', status: 'waiting', updatedAtMs: 10, question: q };
@@ -10,6 +10,20 @@ const project = { id: 'p', name: 'Magazine', revision: 1, goal: 'Publish', brief
 const view: CouncilSnapshot = { enabled: true, signedIn: true, scopeId: 'one', sessions: [s], projects: [project], entries: [entry], receipts: [], incidents: [], duties: [], memories: [], models: [], trials: [], agentAvailable: true, policy: { learning: 'off', frozen: false, mode: 'fixed', profiles: [], coordinatorModel: '', revision: 1 } };
 
 describe('Council native brief contract', () => {
+  it('joins result context without reusing the page tag or hiding ambiguous identities', () => {
+    const previous = councilResultHistory({ ...view, sessions: [s, { ...s, id: 'unrelated' }] });
+    const delivery = { ...entry, status: 'delivered' as const, revision: 2, evidence: 'Checked', buildId: 'r2' };
+    const page = { ...view, historyPage: 1, snapshotTag: 'page-one', sessions: [], entries: [delivery] };
+    const merged = councilResultWindow(page, previous);
+    expect(merged.sessions).toEqual([s]);
+    expect(merged.entries).toEqual([delivery]);
+    expect(merged.snapshotTag).toBeUndefined();
+    expect(page.snapshotTag).toBe('page-one');
+    expect(councilResultWindow(page, { ...previous, scopeId: 'other' })).toBe(page);
+    const ambiguous = councilResultWindow({ ...page, entries: [delivery, delivery] }, previous);
+    expect(councilOutcomes(ambiguous.entries).deliveries).toEqual([]);
+  });
+
   it('keeps a bounded seen history, not a count or a single last-read timestamp', () => {
     expect(councilNewBriefs(undefined, [])).toBe(false);
     expect(councilNewBriefs([''], [])).toBe(false);

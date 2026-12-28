@@ -2,11 +2,10 @@ import type { CouncilEntry } from "@future-os/remote-protocol";
 import type { Desk } from "./navigation";
 import { councilOutcomes } from "@future-os/remote-protocol";
 import { ChevronRight, Package } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { formatDateTime } from "../../lib/date";
 import { BriefState } from "./BriefState";
-import { HistoryPager } from "./HistoryPager";
 import { briefEntries } from "./orbitState";
 
 function context(desk: Desk, entry: CouncilEntry) {
@@ -37,7 +36,7 @@ function Deliveries({ desk, entries }: { desk: Desk; entries: CouncilEntry[] }) 
   );
 }
 
-export function Results({ desk }: { desk: Desk }) {
+export function Results({ desk, active }: { desk: Desk; active: boolean }) {
   const { t } = useTranslation("council");
   const [query, setQuery] = useState("");
   const { deliveries, excerpts, previews } = councilOutcomes(briefEntries(desk.board));
@@ -45,6 +44,27 @@ export function Results({ desk }: { desk: Desk }) {
   const results = deliveries.filter(matches);
   const replies = excerpts.filter(matches);
   const available = previews.filter(matches);
+  const { snapshot, page, setPage, problem, busy, memoryProject } = desk.board;
+  const end = useRef<HTMLDivElement>(null);
+  const pending = (snapshot.historyPage ?? 0) !== page;
+  const more = !!snapshot.moreHistory && !!(results.length || available.length || replies.length);
+  useEffect(() => {
+    const marker = end.current;
+    if (!marker || !active || !more || pending || busy || problem || memoryProject || typeof IntersectionObserver === "undefined")
+      return;
+    let observing = true;
+    const observer = new IntersectionObserver((entries) => {
+      if (observing && entries.some(item => item.isIntersecting)) {
+        observing = false;
+        setPage(page + 1, true);
+      }
+    }, { root: marker.closest(".cc-scroll"), rootMargin: "0px 0px 240px" });
+    observer.observe(marker);
+    return () => {
+      observing = false;
+      observer.disconnect();
+    };
+  }, [active, more, pending, busy, problem, memoryProject, page, setPage]);
   return (
     <section className="cc-outcomes">
       <div className="cc-row cc-filters">
@@ -54,7 +74,6 @@ export function Results({ desk }: { desk: Desk }) {
         </h2>
         <input aria-label={t("searchResults")} className="cc-grow" type="search" placeholder={t("searchResults")} value={query} onChange={e => setQuery(e.target.value)} />
       </div>
-      <HistoryPager board={desk.board} />
       {results.length ? <Deliveries desk={desk} entries={results} /> : <p>{t(query.trim() ? "empty" : "noOutputs")}</p>}
       {!!available.length && (
         <section className="cc-available">
@@ -90,6 +109,7 @@ export function Results({ desk }: { desk: Desk }) {
           </div>
         </section>
       )}
+      {more && <div ref={end} data-results-end="" role="status">{pending && !problem && t("checking")}</div>}
     </section>
   );
 }

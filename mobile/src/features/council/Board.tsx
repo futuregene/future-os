@@ -135,7 +135,11 @@ export function Board({ c, push, tab, scan, reader, covered, setTab, examplesHid
     <Text style={s.hint}>{time(x.updatedAtMs)}</Text>
   </StatusCard>;
   const outcome = (entry: CouncilEntry) => <OutcomeRow key={entry.id} data={data} host={c.host} entry={entry} onPress={() => push({ page: "entry", entry })} />;
-  if (tab === "results") return <Content testID="council-results" covered={covered}>
+  const rows = Math.max(results.length, previews.length, excerpts.length);
+  const canLoad = rows > 0 && data.moreHistory && !c.locked && !c.memoryProject && (data.historyPage ?? 0) === c.page;
+  if (tab === "results") return <Content testID="council-results" covered={covered} end={rows > limit
+    ? { key: `rows:${limit}`, load: () => setLimit(limit + 30) }
+    : canLoad ? { key: `history:${c.page}`, load: () => c.setPage(c.page + 1, true) } : undefined}>
     <Text accessibilityRole="header" style={s.title}>{w("成果", "Results")} · {results.length}</Text>
     {!results.length && <Text style={s.hint}>{w("已载入的记录里还没有交付的成果。", "No deliveries in the loaded records.")}</Text>}
     {results.slice(0, limit).map(outcome)}
@@ -143,8 +147,7 @@ export function Board({ c, push, tab, scan, reader, covered, setTab, examplesHid
     {previews.slice(0, limit).map(outcome)}
     {!!excerpts.length && <Text accessibilityRole="header" style={s.title}>{w("回复摘录 · 未核实", "Reply excerpts · unverified")}</Text>}
     {excerpts.slice(0, limit).map(outcome)}
-    {Math.max(results.length, previews.length, excerpts.length) > limit && <Action label={w("查看更多", "Show more")} onPress={() => setLimit(limit + 30)} />}
-    <HistoryPages c={c} />
+    {c.loading && c.page > 0 && <Text accessibilityLiveRegion="polite" style={s.hint}>{w("正在加载…", "Loading…")}</Text>}
   </Content>;
   if (tab === "projects") return <Content covered={covered}>
     <ProjectList empty={w("从一次委托开始，无需先建项目。", "Start with an assignment. No project form required.")}

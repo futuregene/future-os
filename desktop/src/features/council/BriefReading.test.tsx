@@ -297,7 +297,17 @@ it("keeps a queued auto-reply separate from a decision, receipt or delivery and 
   expect(mutations()).toEqual([]);
 });
 
-it("links ready results to the full catalogue and resets older history when returning to Today", async () => {
+it("does not offer history paging for an empty Results tab", async () => {
+  view.entries = [];
+  view.moreHistory = true;
+  await render();
+  await click(en.results);
+  expect(element(".cc-outcomes").textContent).toContain(en.noOutputs);
+  expect(element(".cc-history-pages")).toBeNull();
+  expect(element(".cc-outcomes").textContent).not.toContain("this page");
+});
+
+it("appends older results once, keeps details available and resets history on returning to Today", async () => {
   view.sessions = [];
   view.duties = [];
   view.briefKeys = [];
@@ -306,8 +316,25 @@ it("links ready results to the full catalogue and resets older history when retu
   expect(element(".cc-result-count").textContent).toContain(en.outputCount.replace("{{n}}", "2"));
   await tap(".cc-result-count");
   expect(element(".cc-outcomes .cc-output").textContent).toContain(view.entries[0]!.title);
-  await click(en.scan.next);
-  expect(board.page).toBe(1);
+  expect(element(".cc-history-pages")).toBeNull();
+  const first = view.entries;
+  view.entries = [first[1]!, { ...first[0]!, id: "older", title: "Older report", updatedAtMs: 1 }];
+  const end = element(".cc-outcomes [data-results-end]");
+  const observer = latest();
+  expect(observer.targets.has(end)).toBe(true);
+  await act(async () => {
+    observer.show(end);
+    observer.show(end);
+  });
+  expect(requests.filter(req => req.op === "snapshot" && req.historyPage === 1)).toHaveLength(1);
+  expect(node.querySelectorAll(".cc-outcomes .cc-output")).toHaveLength(3);
+  expect(element(".cc-outcomes").textContent).toContain("Older report");
+  expect(element(".cc-outcomes [data-results-end]")).toBeNull();
+  await tap(".cc-outcomes .cc-output");
+  expect(element(".cc-detail").textContent).toContain(first[0]!.title);
+  expect(element(".cc-detail").textContent).not.toContain(en.conflict);
+  await click(en.back);
+  view.entries = first;
   await click(en.results);
   expect(board.page).toBe(1);
   await click(en.briefs);

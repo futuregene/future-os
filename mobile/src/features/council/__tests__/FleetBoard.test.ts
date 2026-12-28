@@ -180,6 +180,17 @@ test("no feeds is left to the parent; empty and partial snapshots never claim a 
 });
 
 const scrollView = () => tree.root.findByType(ScrollView);
+test("combined Results reveals the rest of the loaded deliveries on scroll", async () => {
+  const a = feed("Desk");
+  const proof = a.data.entries[0]!;
+  a.data.entries = Array.from({ length: 14 }, (_, i) => ({ ...proof, id: `proof-${i}`, title: `Proof ${i}` }));
+  await mount(board([a], "results"));
+  expect(titles()).toHaveLength(12);
+  expect(action("Show more · Results")).toBeUndefined();
+  act(() => scrollView().props.onScroll({ nativeEvent: { contentOffset: { y: 900 }, layoutMeasurement: { height: 500 }, contentSize: { height: 1500 } } }));
+  expect(titles()).toHaveLength(14);
+});
+
 const cards = () => tree.root.findAllByType(View).filter(n => n.props.testID === "council-fleet-brief-card");
 const event = (y: number, height: number) => ({ nativeEvent: { layout: { y, height } } });
 const scroll = (y: number, height = 200) => act(() => scrollView().props.onScroll({ nativeEvent: { contentOffset: { y }, layoutMeasurement: { height } } }));
