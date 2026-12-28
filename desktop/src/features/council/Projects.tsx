@@ -317,11 +317,10 @@ export function SessionDetail({ desk, session }: { desk: Desk; session: CouncilS
   const { board } = desk;
   const project = owner(board, session.id);
   const question = questionFor(board, session);
-  const [target, setTarget] = useState(project?.id ?? "");
   const approval = session.status === "approval";
   return (
     <>
-      <small>{[project?.name ?? t("noProject"), t(`state.${session.status}`), formatDateTime(new Date(session.updatedAtMs).toISOString(), i18n.language)].filter(Boolean).join(" · ")}</small>
+      <small>{[project?.name, t(`state.${session.status}`), formatDateTime(new Date(session.updatedAtMs).toISOString(), i18n.language)].filter(Boolean).join(" · ")}</small>
       <h1>{session.title}</h1>
       <p>{session.summary}</p>
       {approval && (
@@ -335,21 +334,8 @@ export function SessionDetail({ desk, session }: { desk: Desk; session: CouncilS
         {question && <button type="button" className="cc-sub" onClick={() => desk.go({ kind: "review", questions: [question] })}>{question.question.title}</button>}
       </div>
       {board.snapshot.entries.filter(item => item.sessionId === session.id).map(entry => <Row key={entry.id} title={entry.title} note={t(`state.${entry.status}`)} onClick={() => desk.go({ kind: "entry", entry })} />)}
-      <details className="cc-assignment">
-        <summary>{t("assignment")}</summary>
-        <div className="cc-row">
-          <label>
-            {t("project")}
-            <select value={target} onChange={e => setTarget(e.target.value)}>
-              <option value="">{t("noProject")}</option>
-              {board.snapshot.projects.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}
-            </select>
-          </label>
-          <button type="button" className="cc-sub" disabled={!board.writable || target === (project?.id ?? "")} onClick={() => void board.mutate({ op: "assign", projectId: target || null, previousProjectId: project?.id ?? null, sessionId: session.id })}>{t("assign")}</button>
-        </div>
-        {project?.workstreamRevision !== undefined && <SessionStreams key={project.workstreamRevision} board={board} project={project} revision={project.workstreamRevision} sessionId={session.id} />}
-      </details>
-      <RecordDetails text={[session.cwd, session.model, session.runId].filter(Boolean).join(" · ")} />
+      {project?.workstreamRevision !== undefined && <SessionStreams key={project.workstreamRevision} board={board} project={project} revision={project.workstreamRevision} sessionId={session.id} />}
+      <RecordDetails text={[session.model, session.runId].filter(Boolean).join(" · ")} />
     </>
   );
 }

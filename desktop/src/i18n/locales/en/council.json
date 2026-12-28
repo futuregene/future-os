@@ -559,8 +559,6 @@
   "chooseProject": "Choose a project first",
   "projectHint": "Hand over new work to start a project. No setup form needed.",
   "unassigned": "Unassigned conversations",
-  "assignment": "Manage conversation assignment",
-  "assign": "Change assignment",
   "detach": "Unassign",
   "history": "Work and conversations",
   "stream": {

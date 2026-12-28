@@ -557,8 +557,6 @@
   "chooseProject": "请先选择项目",
   "projectHint": "交代一件新工作即可开始，无需手动建项。",
   "unassigned": "尚未归入项目的会话",
-  "assignment": "调整会话归属",
-  "assign": "更改归属",
   "detach": "解除归属",
   "history": "工作与会话",
   "stream": {
