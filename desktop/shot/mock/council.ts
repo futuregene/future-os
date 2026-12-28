@@ -323,6 +323,8 @@ export function councilShot(input: CouncilRequest, host = "local"): CouncilSnaps
   const state = hosts.get(key) ?? exampleCouncil(host, params.get("lang") === "en");
   if (!hosts.has(key)) {
     state.enabled = params.has("council");
+    if (host === "local")
+      state.submitAttachments = true;
     if (params.has("review")) {
       const example = params.has("execute") ? executeExample : reviewExample;
       example(state, params.get("lang") === "en");

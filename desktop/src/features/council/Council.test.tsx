@@ -16,6 +16,8 @@ import { useCouncil } from "./useCouncil";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 const ipc = vi.hoisted(() => vi.fn());
+const pickFiles = vi.hoisted(() => vi.fn());
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: pickFiles }));
 const platform = vi.hoisted(() => ({ isMacOS: false }));
 vi.mock("../../lib/platform", () => ({
   get isMacOS() {
@@ -128,6 +130,10 @@ beforeEach(() => {
     return { ...snapshot, receipt: { requestId: input.requestId, status: input.op === "answer" || input.op === "submit" ? "accepted" : "saved" } };
   };
   ipc.mockImplementation(async (command, args) => {
+    if (command === "inspect_attachment")
+      return { isDir: false, size: 42 };
+    if (command === "validate_image_attachment" || command === "prepare_image_preview")
+      return null;
     if (command === "list_threads")
       return [{ id: "mirror", agentSessionId: "cover", status: "active" }];
     const target = command === "remote_peer_request" ? args.desktopId : "local";
@@ -3653,6 +3659,36 @@ describe("automatic composer", () => {
     view.decider = { enabled: true, revision: 9 };
     view.suggestion = { intent: "delegate", reason: "none", decider: true, alternatives: [], ...suggestion };
   }
+
+  it("keeps local files on their draft until acknowledgment and never gives them to the router or a paired host", async () => {
+    enable(local, { projectId: "issue" });
+    local.submitAttachments = true;
+    pickFiles.mockResolvedValue(["/docs/map.png", "/docs/itinerary.pdf"]);
+    await render();
+    await click("Attach files");
+    await change(text, "Compare the two routes");
+    await change(host, peerKey(device));
+    expect(container.querySelector(".cc-file-chip")).toBeNull();
+    expect(container.querySelector("[aria-label='Attach files']")).toBeNull();
+    await change(host, "");
+    expect(container.querySelectorAll(".cc-file-chip")).toHaveLength(2);
+    const accept = send;
+    send = async (view, input) => ({ ...view, receipt: { requestId: input.requestId, status: "rejected" } });
+    await click(en.submit.delegate);
+    expect(suggestions()).toHaveLength(1);
+    expect(JSON.stringify(suggestions())).not.toContain("/docs/");
+    expect(mutations()[0]).toMatchObject({ target: "local", input: { op: "submit", projectId: "issue", attachments: [
+      { name: "map.png", kind: "image", path: "/docs/map.png" },
+      { name: "itinerary.pdf", kind: "file", path: "/docs/itinerary.pdf" },
+    ] } });
+    expect(container.querySelectorAll(".cc-file-chip")).toHaveLength(2);
+    send = accept;
+    await click("Remove map.png");
+    await click(en.submit.delegate);
+    expect(mutations()[1]!.input).toMatchObject({ attachments: [{ name: "itinerary.pdf" }] });
+    expect(container.querySelector(".cc-file-chip")).toBeNull();
+    expect(find<HTMLTextAreaElement>(text).value).toBe("");
+  });
 
   it("honors explicit discussion and notes without charging on older hosts", async () => {
     local.decider = { enabled: true, revision: 1 };

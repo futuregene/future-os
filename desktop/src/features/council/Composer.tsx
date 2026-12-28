@@ -216,8 +216,10 @@ function Input({ desk, target, draftKey, expanded, open, select, entry, projectL
             onShare={share => setConsent(share ? { refs, receiver } : undefined)}
             onChange={next => customize({ refs: next })}
             onModel={session ? undefined : value => customize({ model: value })}
-            onChoose={!projectLocked && !session && !target.cwd
+            onChoose={!session && !target.cwd && !entry
               ? (projectId, sessionId) => {
+                  if (projectLocked && projectId !== target.projectId)
+                    return false;
                   const next = { projectId, sessionId, cwd: "" };
                   const key = composerKey(next);
                   const prior = board.book.drafts.get(key) as typeof draft | undefined;
