@@ -52,6 +52,7 @@ beforeEach(async () => {
     settings: false,
     setSettings: vi.fn(),
     enabled: true,
+    automationDefaults: false,
     at: Date.now(),
     setProject: vi.fn(),
     page: 0,

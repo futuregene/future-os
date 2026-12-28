@@ -50,7 +50,10 @@ export function DeciderSwitch({ c, host, checking, setting }: {
       void c.send({ op: "setDecider", enabled, revision: setting.revision });
     };
     if (!enabled) { save(); return; }
-    const message = [host, intent, w("整理历史会话或自动整理新会话时：", "For history scans and automatic filing:"), deciderHistory(w), dispatch].filter(Boolean);
+    const filing = c.data?.autoOrganize && !c.data.organizeLocalOnly
+      ? w("这台电脑已开启自动整理。启用后，Decider 可在后台整理会话，无需逐次确认。", "Automatic filing is on. Decider can file conversations in the background without asking each time.")
+      : c.data?.autoOrganize && c.data.organizeLocalOnly && w("自动整理仍只在本机进行，不调用模型。", "Automatic filing stays local without model calls.");
+    const message = [host, intent, filing, w("整理历史会话或自动整理新会话时：", "For history scans and automatic filing:"), deciderHistory(w), dispatch].filter(Boolean);
     alert(w("开启 Decider？", "Enable Decider?"), message.join("\n"), [
       { text: w("取消", "Cancel"), style: "cancel" }, { text: w("开启", "Enable"), onPress: save },
     ]);

@@ -6,9 +6,9 @@ Describe the outcome you want and what is off limits. Leave routine details to y
 
 ## Open Council
 
-1. Sign in and enable **Settings → Council** on each computer you want to use. You can also open each paired computer’s settings from your phone. Opening settings alone doesn’t scan history.
+1. Sign in and enable **Settings → Council** on each computer you want to use. You can also open each paired computer’s settings from your phone. Opening settings alone doesn’t scan history. The recommended first-use action, **Enable Council with automation**, enables Decider, model-assisted filing and automatic replies with execution (when a suitable Future reviewer is available). This shares cleaned excerpts with Future and uses account credits. Choose local filing instead to start without these platform services.
 2. Open **Council** in the phone’s conversation list or the desktop sidebar. When you first open one computer’s Council, let the computer group past conversations or skip to Today. If Decider is on, review the notice before a platform-assisted scan.
-3. Open **Projects** to see your project list. The system reads all eligible conversations once, then proposes names. Suggestions appear one per row; expand one to check its conversations, rename it or confirm. Initial discovery only proposes a new project with at least 3 distinct conversations and clear evidence for its name. Adding to an existing project or creating one manually has no such minimum. Large groups come in batches. Skipped the scan? Run it again from Projects. Files and conversations stay where they are.
+3. Open **Projects** to see your project list. The system reads all eligible conversations once, then proposes names. Suggestions appear one per row; expand one to check its conversations, rename it or confirm. Initial discovery only proposes a new project with at least 3 distinct conversations and clear evidence for its name. Adding to an existing project or creating one manually has no such minimum. Large groups come in batches. Skipped the scan? Run it again from Projects. Files and conversations stay where they are. If there are no suggestions, check how many eligible unassigned conversations were found. Sampling long conversations is not a read failure. Run discovery again after updating the work computer. Completed full-access conversations can be filed with confirmation, not resumed through Council.
 4. Projects are ordered by latest activity by default; you can sort by name or conversation count. Sorting only changes the display.
 
 **How new work runs:** Execution sessions created by Council use safe access with automatic approval: the system sandbox stays on and routine file operations are judged automatically instead of asking you every time. It never turns on full access or changes existing sessions or global approval settings. If the sandbox is unavailable, Council won’t fall back to unrestricted execution; it tells you the work can’t start. Read-only discussion still uses no tools.
@@ -64,11 +64,11 @@ Try “Make a weekend camping checklist, grouped by purpose.” You don’t have
 
 ### What gets filed automatically?
 
-On a new account, after the first scan finishes, the work computer checks a batch about every 15 minutes while signed in and running. **By default it uses local text rules only, without model calls or credits.** Existing settings are preserved. It can add clear matches or create a project. It leaves pending scan suggestions for you and skips busy, waiting or manually removed conversations. It can update workstreams but won’t move a conversation between projects.
+On a new account, after the first scan finishes, the work computer checks a batch about every 15 minutes while signed in and running. The recommended setup allows authorized models to help. Existing settings are preserved. It can add clear matches or create a project. It leaves pending scan suggestions for you and skips busy, waiting or manually removed conversations. It can update workstreams but won’t move a conversation between projects.
 
 For projects with memory, check each suggested addition before confirming. Joining sends nothing, but future assignments may use shareable project memory. Local-only notes stay off paired devices. Forgetting a note does not erase earlier messages. Correct mistakes by changing the conversation’s project.
 
-There is no filing configuration in the normal settings. Local-rule filing is on by default; turning it off keeps existing assignments, and turning it back on still uses local rules only. Allowing models for filing requires a separate confirmation on legacy hosts or existing rule management. If you don’t see a local-only option, update the work computer before relying on that limit. A [configured local model](../design/council.md#let-a-local-model-decide-project-membership) can read excerpts of your messages. Use only a trusted service. The first scan and manual searches are separate from background filing.
+The automatic filing switch includes model assistance. Turning it off preserves existing memberships. To change an older local-only preference, turn filing off, turn it back on and confirm the disclosure. A [configured local model](../design/council.md#let-a-local-model-decide-project-membership) can read excerpts of your messages. Use only a trusted service. The first scan and manual searches are separate from background filing.
 
 **Decider** is a separate, optional Future platform service. It uses credits and can receive workspace labels, titles, request excerpts, project details and workstream names. Routing suggestions and automatic model selection can also send a draft excerpt, phase and candidate model names. Turning it on does not override local-only background filing. Turning it off cannot recall data already sent.
 
@@ -76,7 +76,9 @@ There is no filing configuration in the normal settings. Local-rule filing is on
 
 Start by describing what you want. Expand the work options and choose **Ask first** to keep the final reply while allowing suggestions. **Take over** prevents automatic review and replies; a new assignment in this mode starts without tools. Following existing settings never enables extra permissions.
 
-Open **Briefs → Activity** and check the computer and project. Open progress to see the request, acceptance criteria and timeline. Open the original conversation for details, files and tool activity. Even from the phone’s combined board, you control just that work on its own computer.
+**Running** counts openable main conversations, not projects. Several running subtasks under one conversation count once. Select a planet or name and open the original conversation. Compaction alone, pending approvals and finished runs do not count separately. Local desktop shortcuts require a corresponding active desktop thread. An unavailable count is not an all-clear.
+
+From the records in **Running**, open progress to see the request, acceptance criteria and timeline. Even from the phone’s combined board, you control just that work on its own computer.
 
 | What you want | Choose | What happens |
 |---|---|---|
@@ -90,13 +92,13 @@ Only one note can wait at a time. Cancel it before forwarding. Follow-ups may in
 
 ## Optional: have AI review new briefs
 
-Automatic replies are off by default. New settings no longer ask you to pick a reviewer model, advice modes, comparison records or advanced parameters: when you turn on automatic replies, Council picks a suitable available Future model and uses the safe default scope. The confirmation still shows the project scope and fee cap. Existing project-only grants never expand automatically; custom rules from legacy hosts remain available to view, change or turn off in their management entry. Only eligible new Council assignments qualify, not old briefs. All-project review skips paused projects and work you lead or explore together.
+Council automatically selects a suitable Future reviewer and shows the scope and daily review limit without requiring configuration. Without an eligible reviewer, automatic replies stay off. Existing limits and single-project grants do not expand on upgrade. Only eligible new Council assignments qualify, not old briefs. All-project review skips paused projects and work you lead or explore together.
 
 - **Suggest only:** You decide whether to edit and send. Copying a suggestion doesn’t send it.
 - **Formatting only:** Council may answer exact report length or layout choices. The follow-up has no tools.
 - **Auto-reply and execute:** Delegate both the stage and the assignment, with explicit acceptance criteria. Also allows standard choices about tests versus implementation first, local draft format and local prototype layout. The original conversation can continue for one turn and **edit files using existing workspace permissions**. Exploration, read-only work and unrestricted sessions don’t qualify. This cannot approve tools, payments, external sends, deletion or publishing.
 
-The reviewer gets checked question details and options, not the transcript. Reviewing a standard execution choice also shares the checked task and acceptance criteria. Reviews use credits. The shared limit is 1–30 attempts per UTC day, including failures. Follow-up work can cost extra.
+The reviewer gets checked question details and options, not the transcript. Reviewing a standard execution choice also shares the checked task and acceptance criteria. Reviews use credits. First-use automation defaults to five reviews per UTC day across eligible projects, including failures. Follow-up work can cost extra.
 
 To intervene, use **Stop auto-reply**. Editing a draft won’t stop it. Council waits at least 60 seconds after queuing; the reply expires after 15 minutes. At most one automatic answer per assignment. Negative feedback switches the entire active scope to suggestions, including all projects if selected. It cannot undo a send.
 

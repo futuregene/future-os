@@ -178,8 +178,10 @@ function ReviewForm({ c, policy, confirm, allProjects, turnOff, draft: current, 
 }) {
   const w = useWords(); const s = useStyles();
   const projects = c.data.projects.filter(p => !p.paused);
-  const { mode, global, projectId, limit, learn, semantic } = current;
+  const { mode, learn, semantic } = current;
   const simple = c.data.autoIntent === true;
+  // Scope and spend are host-owned in the simple UI, never inherited from a legacy editor draft.
+  const { global, projectId, limit } = simple ? { global: allProjects, projectId: policy.projectId, limit: String(policy.dailyLimit) } : current;
   const model = simple ? councilReviewModel(c.data) ?? "" : current.model;
   const execute = mode === "execute";
   const advice = w("也为非标准问题提供建议", "Suggest answers to non-standard questions");
@@ -190,8 +192,8 @@ function ReviewForm({ c, policy, confirm, allProjects, turnOff, draft: current, 
   const blocked = c.blocked("setReviewPolicy");
   const invalid = blocked || (!global && !project) || !models.includes(model) || !validLimit;
   const disabled = invalid || !changed;
-  const scope = global ? w("适用于这台电脑上本账号的所有项目。仅审阅开启后由军机处派工产生的新单选奏折，跳过你主导和一起探索的工作，不处理工具授权。",
-    "All projects for this account on this computer. Only new single-choice briefs from work dispatched by Council after enabling. Skips work you lead or explore together. Never handles tool approvals.")
+  const scope = global ? w("适用于这台电脑上本账号的所有项目（含未来项目）。仅审阅开启后由军机处派工产生的新单选奏折，跳过你主导和一起探索的工作，不处理工具授权。",
+    "All current and future projects for this account on this computer. Only new single-choice briefs from work dispatched by Council after enabling. Skips work you lead or explore together. Never handles tool approvals.")
     : w("一次只审阅一个项目。仅限开启后由军机处派工产生的新单选奏折，不处理工具授权。",
     "One project at a time. Only new single-choice briefs from work dispatched by Council after enabling. Never handles tool approvals.");
   const sharing = (next: ReviewMode) => w("清理后的题目、背景和选项会发给所选的 Future 平台模型，与 Decider 无关。",
@@ -255,14 +257,14 @@ function ReviewForm({ c, policy, confirm, allProjects, turnOff, draft: current, 
   </>;
   if (simple || policy.supportsGlobal === true) {
     const { shadow, today, dailyLimit } = policy;
-    const all = w("所有项目", "All projects");
-    const target = global ? all : project?.name || w("请选择项目", "Choose a project");
+    const all = simple ? w("当前和未来的所有项目", "All current and future projects") : w("所有项目", "All projects");
+    const target = global ? all : project?.name || (simple ? w("原项目暂不可用", "Project unavailable") : w("请选择项目", "Choose a project"));
     const savedTarget = allProjects ? all : projectName(c, policy.projectId);
     const active = policy.mode !== "off";
     const budget = validLimit ? w(`每天最多 ${limit} 次付费审阅`, `Up to ${limit} paid reviews a day`) : w("请核对审阅上限", "Check the review limit");
     const summary = active ? `${savedTarget} · ${w(`今日付费审阅 ${today}/${dailyLimit} 次`, `${today}/${dailyLimit} paid reviews today`)}` : `${target} · ${budget}`;
     const description = simple
-      ? `${summary}\n${w("仅限新委托。原会话可使用已有工具权限继续工作，可能另行计费。", "New assignments only. The conversation can continue with existing tool permissions. Follow-ups may cost extra.")}`
+      ? `${summary}\n${w("仅限符合条件的新委托。原会话可按已有工具权限继续执行。", "Eligible new assignments only. Work can resume with existing tool permissions.")} ${cost}`
       : `${execute ? savedTarget : target} · ${w("仅限符合条件的新委托。原会话可用已有工具权限继续工作。审阅消耗积分。",
         "Eligible new assignments only. The original conversation can resume with existing tool permissions. Reviews use credits.")}`;
     const permission = <SettingsSwitch label={modes(w).execute} value={execute} disabled={execute ? blocked : invalid}
@@ -275,18 +277,11 @@ function ReviewForm({ c, policy, confirm, allProjects, turnOff, draft: current, 
     if (simple) return <View testID="council-review-permission" style={s.group}>
       {permission}
       {!model && <Text style={s.warn}>{w("没有可用的审阅模型，请检查电脑上的 Future 平台模型。", "No eligible reviewer. Check Future models on this computer.")}</Text>}
-      {!global && !project && <Text style={s.warn}>{w("请在「适用项目与每日上限」中选择未暂停的项目。", "Choose an active project under Scope and daily limit.")}</Text>}
-      {active && !execute && <Text style={s.accent}>{modes(w)[policy.mode]} · {cost}</Text>}
-      {policy.learn && <Text style={s.hint}>{learning(w, true)} · {clearCounts(w)}</Text>}
-      {policy.semantic && <Text style={s.hint}>{advice} · {adviceScope}</Text>}
+      {!global && !project && <Text style={s.warn}>{w("原项目已暂停或不可用，不能扩大审阅范围。", "The saved project is paused or unavailable. Reviews stay restricted to it.")}</Text>}
+      {active && !execute && <Text style={s.accent}>{modes(w)[policy.mode]}</Text>}
       {stop}
-      <Disclosure label={w("适用项目与每日上限", "Scope and daily limit")}>
-        {policy.supportsGlobal && <SettingsSwitch label={w("审阅所有项目", "Review all projects")} value={global} onChange={global => edit({ ...current, global })} />}
-        {!global && projectPicker}
-        {budgetField}
-        {policy.learn && <SettingsSwitch label={w("学习偏好", "Learn preferences")} value={learn} onChange={learn => edit({ ...current, learn })} />}
-        {policy.semantic && <SettingsSwitch label={advice} description={adviceScope} value={semantic} onChange={semantic => edit({ ...current, semantic })} />}
-      </Disclosure>
+      {policy.learn && <SettingsSwitch label={w("学习偏好", "Learn preferences")} description={clearCounts(w)} value={learn} onChange={learn => edit({ ...current, learn })} />}
+      {policy.semantic && <SettingsSwitch label={advice} description={adviceScope} value={semantic} onChange={semantic => edit({ ...current, semantic })} />}
       {active && changed && !!model && <>
         <Text style={s.hint}>{w("待保存", "Unsaved")} · {target} · {budget}</Text>
         <Action primary label={save} disabled={disabled} onPress={() => requestConsent(mode)} />

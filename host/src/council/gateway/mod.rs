@@ -6,6 +6,7 @@ mod catalog;
 mod choice;
 mod control;
 pub(super) mod history;
+pub(super) mod orbit;
 #[cfg(test)]
 use catalog::discover;
 pub(crate) use catalog::sessions_page;
@@ -255,6 +256,15 @@ async fn project_with_template(
         .unwrap_or(&row.id);
     let mut value = json!({"id":row.id,"title":title.chars().take(120).collect::<String>(),"cwd":current.cwd,
         "updatedAtMs":row.updated_at_ms,"model":current.model,"status":"unknown"});
+    // Internal to this catalogue pass. The parent can be outside the visible
+    // scope; orbit::collect removes this field before building a client view.
+    if let Some(parent) = current
+        .parent_session_id
+        .as_ref()
+        .or(row.parent_session_id.as_ref())
+    {
+        value["_orbitParent"] = json!(parent);
+    }
     if let Some(stamp) = source
         .revision
         .and_then(|rev| revision(&source.database, &source.generation, rev, &current, None))

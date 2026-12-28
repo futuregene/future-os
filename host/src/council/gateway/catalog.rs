@@ -169,6 +169,26 @@ pub(super) async fn project_page(
         .as_ref()
         .map(|(_, plan)| plan.ids.clone())
         .unwrap_or_default();
+    // A streaming child may have a dormant parent far outside the recent
+    // page. Load only the corresponding ancestors through the same presence,
+    // visibility and state checks. A parent link alone grants no access.
+    let mut ancestors = HashSet::new();
+    if plan.is_some() {
+        let parents = catalog
+            .iter()
+            .filter_map(|s| Some((s.id.as_str(), s.parent_session_id.as_deref()?)))
+            .collect::<HashMap<_, _>>();
+        for row in catalog.iter().filter(|s| s.is_streaming).take(CLASS_PAGE) {
+            let mut id = row.id.as_str();
+            while let Some(&parent) = parents.get(id) {
+                if ancestors.len() == CLASS_PAGE || !ancestors.insert(parent.to_owned()) {
+                    break;
+                }
+                id = parent;
+            }
+        }
+        extras.extend(ancestors.iter().cloned());
+    }
     let (rows, more) = select(catalog, tracked, page, &mut extras);
     let ids = rows.iter().map(|r| r.id.clone()).collect::<Vec<_>>();
     let sources = presence(&mut agent, &ids).await?;
@@ -256,9 +276,9 @@ pub(super) async fn project_page(
             .collect::<HashSet<_>>();
         inbox.record(&plan, &checked, &waiting);
         sessions.retain(|row| {
-            row["id"]
-                .as_str()
-                .is_some_and(|id| !extras.contains(id) || waiting.contains(id))
+            row["id"].as_str().is_some_and(|id| {
+                !extras.contains(id) || waiting.contains(id) || ancestors.contains(id)
+            })
         });
     }
     Ok((sessions, read_incomplete, more))

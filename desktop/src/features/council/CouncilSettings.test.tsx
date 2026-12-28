@@ -59,6 +59,9 @@ const reviewText = () => container.querySelector(".cc-review-settings")!.textCon
 function simple() {
   expect(container.querySelector(".cc-coordinator, .cc-review-options, .cc-settings-advanced, .cc-model-stats, .cc-review-history, .cc-settings :not(.cc-host) > select, .cc-settings input")).toBeNull();
   expect(container.textContent).not.toContain(copy.options);
+  expect(container.textContent).not.toContain("Scope and daily limit");
+  expect(container.textContent).not.toContain(en.filingAllow);
+  expect(container.textContent).not.toContain(en.restoreLocal);
   expect(container.textContent).not.toContain(en.settingsAdvanced);
 }
 
@@ -118,19 +121,42 @@ describe("automatic Council settings", () => {
     expect(writes).toEqual([]);
   });
 
-  it("lets the user narrow a new grant and invalidates confirmation when the cap changes", async () => {
-    const save = `Confirm: ${copy.save}`;
+  it("shows a read-only scope, fees and daily limit and invalidates an offer on a cap change", async () => {
     await render();
-    await click(copy.scopeLimit);
-    expect(button(execute).disabled).toBe(true);
-    expect(container.querySelector(".cc-review-learn, .cc-semantic, .cc-review-form select")).toBeNull();
+    simple();
+    expect(reviewText()).toContain(copy.allProjects);
+    expect(reviewText()).toContain("5 per day");
+    await click(execute);
+    expect(button(allow).disabled).toBe(false);
+    local.reviewPolicy!.dailyLimit = 2;
+    await refresh();
+    expect(reviewText()).not.toContain(allow);
+    await click(execute);
+    simple();
+    expect(reviewText()).toContain(copy.cost);
+    expect(reviewText()).toContain("2 per day");
+    expect(writes).toEqual([]);
+    await click(allow);
+    expect(writes).toMatchObject([{ input: { op: "setReviewPolicy", mode: "execute", model: astra, dailyLimit: 2, global: true, projectId: "", learn: false, semantic: false } }]);
+  });
+
+  it("lets a legacy host narrow a new grant and invalidates confirmation when the cap changes", async () => {
+    const save = `Confirm: ${copy.save}`;
+    delete local.autoIntent;
+    await render();
+    await act(async () => {
+      container.querySelector<HTMLElement>(".cc-review-options summary")!.click();
+      const mode = container.querySelector<HTMLSelectElement>(".cc-review-form select")!;
+      mode.value = "execute";
+      mode.dispatchEvent(new Event("change", { bubbles: true }));
+    });
     await click(copy.save);
     expect(button(save).disabled).toBe(false);
     await act(async () => container.querySelector<HTMLInputElement>(".cc-review-form input[type=checkbox]")!.click());
     expect(reviewText()).not.toContain(save);
     expect(button(copy.save).disabled).toBe(true);
     await act(async () => {
-      const project = container.querySelector<HTMLSelectElement>(".cc-review-form select")!;
+      const project = container.querySelector<HTMLSelectElement>(".cc-model-grid select:not([aria-label])")!;
       project.value = "issue";
       project.dispatchEvent(new Event("change", { bubbles: true }));
     });
@@ -153,8 +179,10 @@ describe("automatic Council settings", () => {
   it("lets existing subscribers withdraw learning and extra paid advice without escalating a draft", async () => {
     local.reviewPolicy = { ...local.reviewPolicy!, mode: "draft", projectId: "issue", model: astra, learn: true, semantic: true };
     await render();
-    await click(copy.scopeLimit);
-    expect(container.querySelectorAll(".cc-review-form select")).toHaveLength(1);
+    await click(copy.preferences);
+    expect(button(execute).disabled).toBe(true);
+    expect(container.querySelector(".cc-review-form select, .cc-review-form input[type=number]")).toBeNull();
+    expect(container.querySelectorAll(".cc-review-form input")).toHaveLength(2);
     for (const selector of [".cc-review-learn input", ".cc-semantic"])
       await act(async () => container.querySelector<HTMLInputElement>(selector)!.click());
     await click(copy.save);
@@ -221,29 +249,49 @@ describe("automatic Council settings", () => {
     local.decider = { enabled: true, revision: 2 };
     await refresh();
     await click(en.decider.title);
-    await click(en.filingAllow);
-    expect(container.textContent).toContain(en.filingConsent);
-    local.decider.revision++;
-    await refresh();
-    expect(container.textContent).not.toContain(en.filingConsent);
-    local.organizeLocalOnly = false;
-    await refresh();
-    await click(en.restoreLocal);
+    simple();
+    expect(container.textContent).toContain(en.filingLocal);
+    expect(container.textContent).not.toContain(en.decider.background);
+    await click(en.autoOrganize);
     expect(writes).toMatchObject([
       { input: { op: "setDecider", enabled: true, revision: 1 } },
       { input: { op: "setDecider", enabled: false, revision: 2 } },
-      { input: { op: "resumeLocalFiling" } },
+      { input: { op: "setAutoOrganize", enabled: false } },
     ]);
   });
 
-  it("does not enable a model without filing consent when the host cannot resume locally", async () => {
-    delete local.organizeLocalOnly;
+  it("discloses background calls before enabling Decider with model filing already granted", async () => {
+    local.organizeLocalOnly = false;
+    await render();
+    simple();
+    await click(en.decider.title);
+    expect(container.querySelector(".cc-decider .cc-panel")!.textContent).toContain(en.decider.background);
+    expect(writes).toEqual([]);
+    local.organizeLocalOnly = true;
+    await refresh();
+    expect(container.textContent).not.toContain(en.decider.enable);
+    await click(en.decider.title);
+    expect(container.querySelector(".cc-decider .cc-panel")!.textContent).not.toContain(en.decider.background);
+  });
+
+  it.each([undefined, true, false])("asks before enabling automatic filing with models (local flag: %s)", async (flag) => {
+    local.organizeLocalOnly = flag;
+    local.decider!.enabled = true;
     local.autoOrganize = false;
     await render();
     await click(en.autoOrganize);
     expect(container.textContent).toContain(en.filingConsent);
     expect(writes).toEqual([]);
-    await click(`Confirm: ${en.filingAllow}`);
+    expect(container.querySelector(".cc-filing .cc-panel")!.textContent).toContain(en.decider.background);
+    simple();
+    await click(en.cancel);
+    await click(en.autoOrganize);
+    local.decider!.revision++;
+    await refresh();
+    expect(container.textContent).not.toContain(en.filingConsent);
+    expect(writes).toEqual([]);
+    await click(en.autoOrganize);
+    await click(`Confirm: ${en.autoOrganize}`);
     expect(writes).toMatchObject([{ input: { op: "setAutoOrganize", enabled: true } }]);
   });
 
@@ -284,7 +332,14 @@ describe("automatic Council settings", () => {
   it("explains the same billing and permissions in Chinese", async () => {
     try {
       await i18n.changeLanguage("zh");
+      local.enabled = false;
+      local.automationDefaults = true;
       await render();
+      for (const notice of ["本机", "后台自动整理", "消息摘录", "Decider", "验收标准", "现有和今后", "继续执行", "账号积分", "5 次", "另行计费", "仅用本地规则"])
+        expect(container.textContent).toContain(notice);
+      local.enabled = true;
+      delete local.automationDefaults;
+      await click("刷新");
       expect(container.textContent).toContain("清理后的需求和项目名称");
       await click("自动批复并执行");
       for (const notice of ["账号积分", "工具授权", "不提升权限", "每天最多 5 次", "验收标准"])

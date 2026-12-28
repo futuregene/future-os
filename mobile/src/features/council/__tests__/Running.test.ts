@@ -54,6 +54,22 @@ test("a running control is not a result, preview or brief; unknown/offline is ne
   expect(mutations()).toEqual([]);
 });
 
+test("the host's confirmed conversation roots override child and stale session flags", async () => {
+  const child = response.sessions[1]!;
+  const parent = { ...child, id: "root", title: "Spring issue", status: "completed" as const };
+  setResponse({ ...response, sessions: [child, parent], runningSessionIds: [parent.id] });
+  await mount(screen()); await tab(3);
+  expect(count()).toBe("1");
+  await press("Studio · Spring issue");
+  expect(action("Open conversation")).toBeDefined();
+  await press("Back");
+  setResponse({ ...response, runningSessionIds: [] });
+  await advance(); expect(count()).toBe("0");
+  setResponse({ ...response, runningSessionIds: [], runningIncomplete: true });
+  await advance(); expect(count()).toBe("Unavailable");
+  expect(messages()).not.toContain("Nothing is running");
+});
+
 test("motion preference changes stop the native loop; Android blur or background stops tracking", async () => {
   Platform.OS = "android";
   const state = jest.spyOn(AppState, "addEventListener");

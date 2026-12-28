@@ -48,7 +48,7 @@ test("only Council entry starts history analysis; results precede the guide and 
   next(scan("running")); await flush();
   expect(requests()).toEqual([{ op: "discoverProjects", scopeId: "shot", action: "start", generation: "", page: 0 }]);
   expect(messages()).toContain("7 / 20 conversations · 103 messages");
-  expect(messages()).toContain("1 truncated · 2 unreadable · 3 excluded");
+  expect(messages()).toContain("1 sampled · 2 unreadable · 3 excluded");
   const poll = pending(); await tick(); await tick(4000);
   expect(requests()).toHaveLength(2);
   expect(requests()[1]).toMatchObject({ action: "poll", generation: "g1" });
@@ -95,6 +95,27 @@ test("ready visits start on Today; page navigation hides the previous page, expl
   expect(requests().at(-1)).toMatchObject({ action: "skip", generation: "g2" });
   expect(has("council-generating")).toBe(false);
   await tab(1); expect(action("Rescan")).toBeDefined(); expect(field("Project name")).toBeUndefined();
+});
+
+test("ready scans explain sampling, unassigned counts and the initial minimum without implying a read error", async () => {
+  response.discovery = scan("ready"); await mount(screen()); await tab(1);
+  next(scan("ready", { minNewSessions: 3, processed: 20, eligible: 2, partial: 7, failed: 0 })); await flush();
+  for (const fact of ["20 / 20 conversations", "103 messages", "7 sampled", "2 eligible unassigned", "at least 3 related conversations"]) expect(messages()).toContain(fact);
+  expect(messages()).not.toContain("unreadable"); expect(has("council-discovery-read-failure")).toBe(false);
+  next(scan("ready", { partial: 0, failed: 0, excluded: 0, eligible: 0, minNewSessions: 3 })); await press("Rescan");
+  expect(messages()).toContain("0 eligible unassigned");
+  next(scan("ready", { partial: 0, failed: 0, excluded: 0 })); await press("Rescan");
+  expect(messages()).toContain("7 / 20 conversations"); expect(messages()).not.toContain("eligible unassigned");
+  expect(messages()).not.toContain("at least 3");
+});
+
+test("unreadable conversations warrant a retry, but stale suggestions are not an empty search", async () => {
+  response.discovery = scan("ready"); await mount(screen()); await tab(1);
+  next(scan("ready", { failed: 2, stale: 1, minNewSessions: 3 })); await flush();
+  expect(has("council-discovery-read-failure")).toBe(true);
+  expect(messages()).toContain("2 unreadable"); expect(messages()).toContain("Rescan to retry");
+  expect(messages()).toContain("Rescan to update"); expect(messages()).not.toContain("No new projects found");
+  expect(messages()).not.toContain("at least 3"); expect(requests()).toHaveLength(1);
 });
 
 test("conflicting stamps stay read-only and closing a suggestion invalidates pending confirmation", async () => {

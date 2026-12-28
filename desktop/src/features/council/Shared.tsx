@@ -2,7 +2,7 @@ import type { CouncilPhase } from "@future-os/remote-protocol";
 import type { ReactNode } from "react";
 import type { Desk } from "./navigation";
 import type { Council } from "./useCouncil";
-import { ChevronRight, MessageSquareText, Monitor } from "lucide-react";
+import { ChevronDown, ChevronRight, MessageSquareText, Monitor } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { formatDateTime } from "../../lib/date";
@@ -14,7 +14,7 @@ export function HostPicker({ council }: { council: Council }) {
   const peers = council.peers.filter(peer => !peer.isSelf);
   return (
     <label className="cc-host" title={council.host}>
-      <Monitor size={15} />
+      <Monitor size={17} aria-hidden />
       <select aria-label={t("device")} value={council.target} onChange={event => council.select(event.target.value)}>
         <option value="">{t("local")}</option>
         {council.target && !council.peer && <option disabled value={council.target}>{t("revoked")}</option>}
@@ -22,6 +22,7 @@ export function HostPicker({ council }: { council: Council }) {
           <option key={peerKey(peer)} value={peerKey(peer)}>{t("remote", { name: peerBadgeText(peer, peer.desktopId) })}</option>
         ))}
       </select>
+      <ChevronDown size={16} aria-hidden />
     </label>
   );
 }

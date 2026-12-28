@@ -150,7 +150,66 @@ async fn reconstructs_fragments_but_invalid_or_partial_pages_never_pass() {
 }
 
 #[tokio::test]
-async fn active_waiting_and_unbounded_chats_are_passive_not_omitted() {
+async fn default_access_history_is_organizable_but_cannot_be_resumed() {
+    let _home = TestHome::new("council-default-access");
+    let mock = mock_agent();
+    mock.default_data("get_session_presence", presence());
+    let mut state = current();
+    state["permissionLevel"] = "all".into();
+    state["sandboxTier"] = "off".into();
+    mock.default_data("get_state", state.clone());
+    let end = entry("a", "assistant", "Done");
+    mock.default_data(
+        "get_session_entries",
+        rows(vec![entry("u", "user", "Project Orion"), end.clone()], 2, 2),
+    );
+    let row = read("s").await.unwrap().unwrap();
+    assert!(
+        row.stamp.as_deref().is_some_and(|s| s.starts_with("file_")),
+        "no filing version for completed history: {:?}",
+        row.stamp
+    );
+    mock.push_data("get_session_entries", rows(vec![], 2, 2));
+    mock.push_data("get_session_entries", rows(vec![end], 2, 2));
+    assert_eq!(verify("s").await.unwrap().unwrap().1, row.stamp);
+    assert!(routine("s", None).await.unwrap().is_none());
+    assert!(revision(
+        "db",
+        "gen",
+        1,
+        &serde_json::from_value(state.clone()).unwrap(),
+        None
+    )
+    .is_none());
+    // Full access can also coexist with a manual or not-yet-set sandbox.
+    for tier in [json!("manual"), Value::Null] {
+        state["sandboxTier"] = tier;
+        mock.default_data("get_state", state.clone());
+        let filing = read("s").await.unwrap().unwrap().stamp.unwrap();
+        assert!(filing.starts_with("file_"));
+        assert_ne!(Some(&filing), row.stamp.as_ref());
+        assert!(revision(
+            "db",
+            "gen",
+            1,
+            &serde_json::from_value(state.clone()).unwrap(),
+            None
+        )
+        .is_none());
+        mock.push_data("get_session_entries", rows(vec![], 2, 2));
+        mock.push_data(
+            "get_session_entries",
+            rows(vec![entry("a", "assistant", "Done")], 2, 2),
+        );
+        assert_eq!(verify("s").await.unwrap().unwrap().1, Some(filing));
+    }
+    state["pendingApprovals"] = json!([{}]);
+    mock.default_data("get_state", state);
+    assert!(read("s").await.unwrap().unwrap().stamp.is_none());
+}
+
+#[tokio::test]
+async fn active_waiting_and_unknown_permission_chats_are_passive_not_omitted() {
     let _home = TestHome::new("discovery-passive");
     let mock = mock_agent();
     mock.default_data("get_session_presence", presence());
@@ -167,7 +226,7 @@ async fn active_waiting_and_unbounded_chats_are_passive_not_omitted() {
         ("isStreaming", json!(true)),
         ("pendingApprovals", json!([{}])),
         ("queuedCount", json!(1)),
-        ("permissionLevel", json!("all")),
+        ("permissionLevel", json!("unknown")),
     ] {
         let mut busy = current();
         busy[field] = value;

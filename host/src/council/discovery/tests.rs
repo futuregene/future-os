@@ -14,6 +14,59 @@ fn setup() -> Connection {
 }
 
 #[test]
+fn startup_keeps_three_distinct_conversations_from_the_same_work_folder() {
+    let mut db = setup();
+    let generation = begin(&mut db, "start", "").unwrap().unwrap();
+    let mut inventory = Inventory::default();
+    for (i, goal) in [
+        "修复首页样式",
+        "检查移动端崩溃",
+        "设置栏增加设备切换",
+        "另一个主题",
+        "未完成的工作",
+    ]
+    .iter()
+    .enumerate()
+    {
+        inventory.add(
+            &format!("s{i}"),
+            history::Read {
+                title: String::new(),
+                cwd: if i == 3 {
+                    "/work/OtherApp"
+                } else {
+                    "/work/FutureOS"
+                }
+                .into(),
+                turns: vec![goal.to_string()],
+                messages: 1,
+                partial: i == 1,
+                stamp: (i != 4).then(|| format!("file_{i}")),
+                version: format!("v{i}"),
+            },
+        );
+    }
+    let plan = local_plan(
+        inventory.docs.iter().map(matching::offline).collect(),
+        &HashSet::new(),
+    );
+    let counts = Counts {
+        eligible: Some(inventory.docs.len()),
+        ..Counts::default()
+    };
+    publish(&mut db, &generation, counts, plan, inventory.versions).unwrap();
+    let (job, groups) = page(&db, 0).unwrap();
+    assert_eq!(job.summary()["eligible"], 4);
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].name, "FutureOS");
+    assert_eq!(groups[0].members.len(), 3);
+    assert_eq!(
+        crate::council::ledger::membership(&db).unwrap()["projects"],
+        json!([])
+    );
+}
+
+#[test]
 fn one_generation_survives_simultaneous_starts_but_never_a_skip_or_disable() {
     let mut db = setup();
     assert_eq!(summary(&db).unwrap()["state"], "new");
