@@ -1,4 +1,4 @@
-import type { CouncilIntent, CouncilProject, CouncilSnapshot } from './council';
+import type { CouncilIntake, CouncilIntent, CouncilProject, CouncilSnapshot } from './council';
 
 /** Compare within a single computer. A busy namesake on a different computer
  * must never change this project's rank. Older hosts have no ledger aggregate. */
@@ -38,13 +38,17 @@ export function councilLocalIntent(text: string): CouncilIntent {
 }
 
 /** No request ID, tools, workspace, existing conversation or model override
- * can be selected here. A different destination needs a separate user action. */
-export function councilAutoIntent(snapshot: CouncilSnapshot, reply: CouncilSnapshot | undefined, text: string, projectId?: string): { intent: CouncilIntent; projectId?: string } | undefined {
+ * can be selected here. An explicit project can never be replaced. */
+export function councilAutoIntent(snapshot: CouncilSnapshot, reply: CouncilSnapshot | undefined, text: string, projectId?: string, intake?: CouncilIntake): { intent: CouncilIntent; projectId?: string } | undefined {
   const choice = reply?.suggestion;
-  if (!text.trim() || !snapshot.enabled || !snapshot.signedIn || !snapshot.scopeId || !snapshot.autoIntent || !snapshot.decider?.enabled
+  const local = councilLocalIntent(text);
+  const intent = intake === 'rules' ? local : choice?.intent;
+  if (!text.trim() || !snapshot.enabled || !snapshot.signedIn || !snapshot.scopeId || !snapshot.autoIntent
     || !reply?.enabled || !reply.signedIn || reply.scopeId !== snapshot.scopeId || !reply.autoIntent
-    || !reply.decider?.enabled || reply.decider.revision !== snapshot.decider.revision || reply.policy.revision !== snapshot.policy.revision
-    || !choice?.decider || !choice.intent || !['delegate', 'idea', 'explore', 'duty'].includes(choice.intent)
+    || !choice || choice.intake !== intake || (intake && (snapshot.intake !== intake || reply.intake !== intake))
+    || ((!intake || intake === 'decider') && (!snapshot.decider?.enabled || !reply.decider?.enabled || !choice.decider))
+    || reply.decider?.revision !== snapshot.decider?.revision || reply.policy.revision !== snapshot.policy.revision
+    || !intent || !['delegate', 'idea', 'explore', 'duty'].includes(intent)
     || choice.sessionId || !Array.isArray(choice.alternatives) || choice.alternatives.length || choice.reason === 'ambiguous'
     || (projectId && choice.projectId !== projectId)) return;
   if (choice.projectId !== undefined) {
@@ -53,9 +57,8 @@ export function councilAutoIntent(snapshot: CouncilSnapshot, reply: CouncilSnaps
     const current = reply.projects.find(p => p.id === id);
     if (!id || !before || !current || before.paused || current.paused || before.revision !== current.revision || before.name !== current.name) return;
   }
-  const local = councilLocalIntent(text);
-  if (local !== 'delegate' && choice.intent !== local) return;
-  return { intent: choice.intent, projectId: choice.projectId };
+  if (local !== 'delegate' && intent !== local) return;
+  return { intent, projectId: choice.projectId };
 }
 
 /** Pick only for a new grant. An unavailable, previously approved reviewer

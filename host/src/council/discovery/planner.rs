@@ -10,6 +10,7 @@ use std::{
     time::Duration,
 };
 
+pub(in crate::council) mod intake;
 #[cfg(test)]
 mod tests;
 
@@ -171,8 +172,12 @@ impl Planner {
     }
 
     async fn reply(&self, messages: &[Value]) -> Result<Value> {
+        self.call_tools(messages, tools()).await
+    }
+
+    async fn call_tools(&self, messages: &[Value], tools: Value) -> Result<Value> {
         let body = json!({
-            "model":self.model, "messages":messages,"tools":tools(),
+            "model":self.model, "messages":messages,"tools":tools,
             "temperature":0, "max_tokens":2048, "chat_template_kwargs":{"enable_thinking":false}
         });
         let mut response = self

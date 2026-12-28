@@ -381,6 +381,42 @@ async fn empty_catalog_uses_local_seed_and_new_work_is_only_proposed_in_review()
 }
 
 #[tokio::test]
+async fn desktop_intake_distinguishes_a_new_project_from_abstention_and_never_upgrades_a_grant() {
+    let _home = TestHome::new("council-intake");
+    let (server, mock, scope, _who, p) = setup().await;
+    let mut req = json!({"op":"suggest","scopeId":scope,"automatic":true,"intake":"rules","phase":"implement","intent":"delegate","text":"Compare the Atlas covers"});
+    let local = request(req.clone(), true).await.unwrap();
+    assert_eq!(local["suggestion"]["projectId"], p["id"]);
+    assert_eq!(local["suggestion"]["intake"], "rules");
+    allow(&scope).await;
+    assert!(request(req.clone(), true).await.is_err());
+    req["intake"] = "decider".into();
+    req["deciderRevision"] = 2.into();
+    assert!(request(req.clone(), false).await.is_err());
+    assert!(calls(&server).is_empty());
+    for (existing, new, abstain) in [(1, 0, 0), (0, 1, 0), (0, 0, 1)] {
+        server.push(URL,200,json!({"answers":{"q0":{"probabilities":{"o0":0,"o1":1,"o2":0,"o3":0,"abstain":0}},"q1":{"probabilities":{"o0":existing,"o1":new,"abstain":abstain}}}}));
+        let reply = request(req.clone(), true).await.unwrap();
+        let choice = &reply["suggestion"];
+        assert_eq!(
+            choice["intent"].as_str(),
+            (abstain == 0).then_some("explore")
+        );
+        assert_eq!(
+            choice["projectId"].as_str(),
+            (existing == 1).then(|| p["id"].as_str().unwrap())
+        );
+    }
+    let sent = calls(&server);
+    assert_eq!(sent.len(), 3);
+    assert!(sent
+        .iter()
+        .all(|body| !body.to_string().contains("private brief")));
+    assert!(mock.requests_of("prompt").is_empty());
+    sign_out().await;
+}
+
+#[tokio::test]
 async fn automatic_intent_is_a_single_bounded_read_not_a_dispatch() {
     let _home = TestHome::new("council-auto-intent");
     let (server, mock, scope, _who, p) = setup().await;

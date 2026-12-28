@@ -198,7 +198,9 @@ export interface CouncilPhasePreference {
   participation: CouncilParticipation;
   revision: number;
 }
+export type CouncilIntake = 'local' | 'decider' | 'rules';
 export interface CouncilSuggestion {
+  intake?: CouncilIntake;
   intent?: CouncilIntent;
   decider?: boolean;
   reason: 'explicit' | 'reference' | 'name' | 'ambiguous' | 'none';
@@ -298,6 +300,9 @@ export interface CouncilSnapshot {
   automationDefaults?: true;
   /** Supported by this host, not permission to send text. */
   autoIntent?: true;
+  /** Explicit desktop host capabilities; never infer file access on a paired machine. */
+  intake?: CouncilIntake;
+  submitAttachments?: true;
   /** Requested session projection is incomplete, independent of normal history pagination. */
   readIncomplete?: boolean;
   workControl?: true;
@@ -376,7 +381,7 @@ export type CouncilMutation =
   | { op: 'answer'; sessionId: string; questionId: string; selectedIds: string[]; text: string }
   | ({ op: 'snooze' } & CouncilAttention)
   | ({ op: 'phaseParticipation' } & CouncilPhasePreference)
-  | { op: 'submit'; involvement?: CouncilInvolvement; projectId?: string; sessionId?: string; sessionStamp?: string; cwd?: string; text: string; intent: 'explore' | 'delegate'; accept: string; phase: CouncilPhase; model?: string; references?: CouncilReference[]; crossProject?: boolean }
+  | { op: 'submit'; attachments?: { path: string; name: string; kind: 'image' | 'audio' | 'video' | 'file'; temporary?: boolean }[]; involvement?: CouncilInvolvement; projectId?: string; sessionId?: string; sessionStamp?: string; cwd?: string; text: string; intent: 'explore' | 'delegate'; accept: string; phase: CouncilPhase; model?: string; references?: CouncilReference[]; crossProject?: boolean }
   | { op: 'saveMemory'; memory: Omit<CouncilMemory, 'id' | 'revision' | 'state'> & { id?: string; revision?: number } }
   | { op: 'saveDuty'; duty: Pick<CouncilDuty, 'projectId' | 'title' | 'sourceId' | 'target' | 'check' | 'freshnessMs' | 'expiresAtMs'> & { id?: string; revision?: number } }
   | { op: 'controlDuty'; id: string; revision: number; action: 'activate' | 'pause' | 'resume' | 'end' }
@@ -385,7 +390,7 @@ export type CouncilMutation =
 export type CouncilRequest = { op: 'status' } | { op: 'snapshot'; scopeId: string; projectId?: string; receiptIds?: string[]; historyPage?: number; ifSnapshot?: string }
   | { op: 'discoverProjects'; scopeId: string; discoveryRevision?: number; projectId?: string; projectRevision?: number; action: 'start' | 'poll' | 'restart' | 'skip'; generation: string; page?: number }
   | { op: 'preview'; scopeId: string; id: string; revision: number; artifactId: string }
-  | { op: 'suggest'; automatic?: true; deciderRevision?: number; scopeId: string; text: string; phase: CouncilPhase; intent: 'explore' | 'delegate'; projectId?: string; references?: CouncilReference[] }
+  | { op: 'suggest'; intake?: CouncilIntake; automatic?: true; deciderRevision?: number; scopeId: string; text: string; phase: CouncilPhase; intent: 'explore' | 'delegate'; projectId?: string; references?: CouncilReference[] }
   | (CouncilMutation & { requestId: string; scopeId: string });
 
 /** A tag is only a bandwidth hint. Never reuse data from another authority or
