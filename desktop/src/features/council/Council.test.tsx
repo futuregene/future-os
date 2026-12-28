@@ -1829,7 +1829,6 @@ describe("project workstreams", () => {
     await change(text, "Keep this draft");
     find(".cc-scroll").scrollTop = 123;
     await tap(".cc-history button");
-    await tap(".cc-assignment > summary");
     expect(find(".cc-session-streams").textContent).toContain("Page design");
     await click("Back");
     expect(selected()).toBe("layout");
@@ -1891,7 +1890,6 @@ describe("project workstreams", () => {
     await open();
     await tap(layout);
     await tap(".cc-history button");
-    await tap(".cc-assignment > summary");
     await tap(first);
     await tap(".cc-session-streams label:last-child input");
     await click(en.stream.save);
@@ -1954,7 +1952,7 @@ describe("project workstreams", () => {
 });
 
 describe("projects, delivered work and care", () => {
-  it("opens a project decision directly, edits its agreement, and requires a separate choice to reassign the conversation", async () => {
+  it("opens a project decision directly, edits its agreement, and keeps the conversation detail free of project assignment", async () => {
     await render();
     await click("Projects");
     await openProject();
@@ -1968,16 +1966,9 @@ describe("projects, delivered work and care", () => {
     await click("Save");
     expect(mutations()[0]!.input).toMatchObject({ op: "saveProject", id: "issue", revision: 2, paused: true, name: "Autumn issue" });
     await tap(".cc-detail > div > .cc-item:last-child");
-    expect(find<HTMLDetailsElement>(".cc-assignment").open).toBe(false);
-    await tap(".cc-assignment > summary");
-    await change(".cc-assignment select", "store");
-    await tap(".cc-assignment > summary");
     expect(find(".cc-detail > small").textContent).toContain(local.projects[0]!.name);
+    expect(container.querySelector(".cc-assignment")).toBeNull();
     expect(mutations()).toHaveLength(1);
-    await tap(".cc-assignment > summary");
-    expect(find<HTMLSelectElement>(".cc-assignment[open] select").value).toBe("store");
-    await click("Change assignment");
-    expect(mutations()[1]!.input).toMatchObject({ op: "assign", sessionId: "cover", previousProjectId: "issue", projectId: "store" });
     await click(local.sessions[0]!.question!.title);
     expect(find(".cc-brief").textContent).toContain("printer sent two quotes");
   });
@@ -2516,25 +2507,6 @@ describe("scoped work and responsibility", () => {
     expect(find(".cc-detail").textContent).toContain(project.description);
     expect(find(".cc-detail").textContent).toContain(en.state.paused);
     expect(mutations()).toEqual([]);
-  });
-
-  it("sends the actual previous assignment on detach and reattach", async () => {
-    const issue = local.projects[0]!;
-    await render();
-    await openActivity();
-    await tap("h2.cc-heading + .cc-group .cc-item");
-    await tap(".cc-assignment > summary");
-    await change(".cc-assignment select", "");
-    await click("Change assignment");
-    issue.sessionIds = [];
-    await click("Refresh");
-    await tap(".cc-assignment > summary");
-    await change(".cc-assignment select", "store");
-    await click("Change assignment");
-    expect(mutations()).toMatchObject([
-      { input: { op: "assign", sessionId: "cover", previousProjectId: "issue", projectId: null } },
-      { input: { op: "assign", sessionId: "cover", previousProjectId: null, projectId: "store" } },
-    ]);
   });
 
   it("allows a new work run to refer back but never treats another run’s excerpt as evidence", async () => {

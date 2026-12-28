@@ -27,7 +27,7 @@ const find = (selector: string) => node.querySelector<HTMLButtonElement>(selecto
 const click = (selector: string) => act(async () => find(selector).click());
 const tab = "nav [data-tip=activity]";
 const refresh = `button[aria-label="${en.refresh}"]`;
-const running = { id: "trail", title: "Trail guide", status: "running", runId: "now", cwd: "", updatedAtMs: 42 } as const;
+const running = { id: "trail", title: "Trail guide", status: "running", runId: "now", cwd: "/Users/geilige/future-os", updatedAtMs: 42 } as const;
 
 beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -85,6 +85,9 @@ it("orbits real conversations only, separates permissions and exceptions, and re
   planet.focus();
   await click(".cc-planet");
   expect(find(".cc-detail h1").textContent).toBe(running.title);
+  expect(node.querySelector(".cc-detail select, .cc-assignment")).toBeNull();
+  expect(find(".cc-detail .cc-digest").textContent).toBe(running.runId);
+  expect(find(".cc-detail").textContent).not.toContain(running.cwd);
   expect(find(".cc-orbit").dataset.moving).toBe("false");
   await click(".cc-back-button");
   expect(document.activeElement).toBe(planet);
