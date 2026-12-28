@@ -93,6 +93,8 @@ struct Counts {
     partial: usize,
     failed: usize,
     excluded: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    eligible: Option<usize>,
     count: usize,
     #[serde(rename = "minNewSessions", skip_serializing_if = "Option::is_none")]
     min_new_sessions: Option<usize>,
@@ -499,16 +501,27 @@ impl Inventory {
             } else {
                 matching::catalog(&existing, reserved, &baseline)
             };
+            let mut offline = false;
             for window in inventory.chunks(planner::BATCH) {
                 progress(who, generation, counts).await?;
                 let mut selected = planner::Plan::default();
-                if let Some(revision) = revision {
-                    selected = JOB
+                if let Some(revision) = revision.filter(|_| !offline) {
+                    match JOB
                         .scope(
                             decisions::Job::Discovery(generation.to_owned()),
                             matching::choose(who, revision, window, &names),
                         )
-                        .await?;
+                        .await
+                    {
+                        Ok(votes) => selected = votes,
+                        // Keep locally evidenced *new* suggestions on an outage or
+                        // exhausted daily budget. Never substitute an existing
+                        // destination, bypass revocation or bill more batches.
+                        Err(e) if e == "COUNCIL_DECIDER_UNAVAILABLE" && target.is_none() => {
+                            offline = true
+                        }
+                        Err(e) => return Err(e),
+                    }
                 }
                 // Targeted abstention is final. A local model may propose a new
                 // project, but may never reverse a refusal to append to a real one.
@@ -542,7 +555,7 @@ impl Inventory {
                 planner::merge(&mut plan.groups, selected.groups);
                 plan.streams.extend(selected.streams);
             }
-            if model.is_none() && target.is_none() {
+            if (model.is_none() || offline) && target.is_none() {
                 // Weak votes may fall back to a *new* review group. Keep the
                 // original global grouping, not a re-cluster of just the misses.
                 let chosen = plan
@@ -569,6 +582,7 @@ async fn scan_with(who: &Account, generation: &str, model: Option<planner::Plann
         .map_err(|_| STORAGE)??;
     let mut counts = Counts {
         total: ids.len(),
+        eligible: Some(0),
         ..Counts::default()
     };
     let (owned, review) = database(who, |db| {
@@ -611,6 +625,7 @@ async fn scan_with(who: &Account, generation: &str, model: Option<planner::Plann
                     counts.partial += usize::from(row.partial);
                     if !owned.contains(id) {
                         inventory.add(id, row);
+                        counts.eligible = Some(inventory.docs.len());
                     }
                 }
                 Ok(Ok(_)) => counts.excluded += 1,

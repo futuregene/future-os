@@ -107,6 +107,23 @@ fn enabled(db: &Connection) -> Result<bool> {
     .map_err(storage)
 }
 
+// A paid start is a first-use action, not a migration. The check is repeated
+// under the writer lock, before reserving the first receipt. Disabling Council
+// or racing another device can never turn a later enable into a fresh grant.
+fn first_start(db: &Connection) -> Result<bool> {
+    db.query_row(
+        "SELECT enabled=0 AND NOT EXISTS(SELECT 1 FROM council_receipts)
+         AND NOT EXISTS(SELECT 1 FROM council_projects)
+         AND EXISTS(SELECT 1 FROM council_organizer WHERE enabled=2)
+         AND EXISTS(SELECT 1 FROM council_decider WHERE revision=1 AND enabled=0)
+         AND EXISTS(SELECT 1 FROM council_review_policy WHERE revision=1 AND mode='off')
+         FROM council_settings WHERE singleton=1",
+        [],
+        |row| row.get(0),
+    )
+    .map_err(storage)
+}
+
 fn require_enabled(db: &Connection) -> Result<()> {
     if enabled(db)? {
         Ok(())
@@ -480,6 +497,7 @@ fn store(db: &mut Connection, req: &Value, local: bool) -> Result<Value> {
     store_bound(db, req, local, None, &[])
 }
 
+#[cfg(test)]
 fn store_bound(
     db: &mut Connection,
     req: &Value,
@@ -487,14 +505,40 @@ fn store_bound(
     binding: Option<&Account>,
     probed: &[Value],
 ) -> Result<Value> {
+    store_with_reviewer(db, req, local, binding, probed, None)
+}
+
+fn store_with_reviewer(
+    db: &mut Connection,
+    req: &Value,
+    local: bool,
+    binding: Option<&Account>,
+    probed: &[Value],
+    reviewer_model: Option<&str>,
+) -> Result<Value> {
     mutate(db, |tx| {
+        let defaults = req["op"] == "enable" && req["automationDefaults"] == true;
+        let fresh = defaults && first_start(tx)?;
         if req["op"] != "enable" {
             require_enabled(tx)?;
         }
         if let Some(receipt) = ledger::reserve(tx, req)? {
             return Ok(receipt);
         }
+        if defaults && (!fresh || req["enabled"] != true) {
+            return Err(CONFLICT.into());
+        }
         let receipt = apply(tx, req, local, probed)?;
+        if defaults {
+            decisions::configure(
+                tx,
+                &json!({"enabled":true,"revision":1,"requestId":req["requestId"]}),
+            )?;
+            discovery::organize::configure(tx, true)?;
+            if let Some(model) = reviewer_model {
+                reviewer::activate(tx, model)?;
+            }
+        }
         if req["op"] == "enable" {
             if req["enabled"] == true {
                 if let Some(account) = binding {
@@ -568,7 +612,9 @@ async fn snapshot(
     captured?;
     let scope = who.scope.clone();
     let available = sessions.is_ok();
-    let (sessions, read_incomplete, more) = sessions.unwrap_or_else(|_| (Vec::new(), true, false));
+    let (mut sessions, read_incomplete, more) =
+        sessions.unwrap_or_else(|_| (Vec::new(), true, false));
+    let (running, incomplete) = Box::pin(gateway::orbit::collect(&mut sessions, local)).await;
     let mut view = database(who, move |db| {
         watch::refresh(db)?;
         let mut view = history_view(
@@ -594,6 +640,8 @@ async fn snapshot(
     })
     .await?;
     who.check()?;
+    view["runningSessionIds"] = json!(running);
+    view["runningIncomplete"] = incomplete.into();
     view["agentAvailable"] = available.into();
     view["readIncomplete"] = read_incomplete.into();
     view["partial"] = (read_incomplete || page > 0 || view["moreHistory"] == true).into();
@@ -653,7 +701,7 @@ async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
         return discovery::request(who, req, local).await;
     }
     let probe = op == "status";
-    let (on, keys) = if who.path.is_file() {
+    let (on, keys, offer) = if who.path.is_file() {
         let scope = who.scope.clone();
         database(&who, move |db| {
             let on = enabled(db)?;
@@ -662,15 +710,18 @@ async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
             } else {
                 None
             };
-            Ok((on, keys))
+            Ok((on, keys, probe && !on && first_start(db)?))
         })
         .await?
     } else {
-        (false, None)
+        (false, None, true)
     };
     if probe {
         who.check()?;
         let mut view = status(&who.scope, on);
+        if offer {
+            view["automationDefaults"] = true.into();
+        }
         if let Some(keys) = keys {
             view["briefKeys"] = json!(keys);
         }
@@ -826,7 +877,8 @@ async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
             Vec::new()
         } else {
             let Ok(Ok(sessions)) =
-                tokio::time::timeout(Duration::from_secs(12), gateway::sessions_for(&ids)).await
+                tokio::time::timeout(Duration::from_secs(12), Box::pin(create::probe(&ids, &req)))
+                    .await
             else {
                 let refusal = database(&who, move |db| decline_probe(db, &req)).await?;
                 let scope = who.scope.clone();
@@ -855,8 +907,16 @@ async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
             }
         };
         let account = who.clone();
+        // Resolve only from the real host catalogue. Never use a model name
+        // supplied in an activation request or grant access to a future model.
+        let model = if op == "enable" && req["enabled"] == true && req["automationDefaults"] == true
+        {
+            Box::pin(reviewer::pick_default()).await
+        } else {
+            None
+        };
         database(&who, move |db| {
-            store_bound(db, &req, local, Some(&account), &probed)
+            store_with_reviewer(db, &req, local, Some(&account), &probed, model.as_deref())
         })
         .await?
     };

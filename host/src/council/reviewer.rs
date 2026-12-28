@@ -58,6 +58,41 @@ pub(super) fn snapshot(db: &Connection, at: i64) -> Result<Value> {
     Ok(json!({"reviewPolicy":policy,"briefReviews":reviews}))
 }
 
+// Mirror councilReviewModel for a fresh grant. Don't silently substitute a
+// different service on failure, or pick a media/embedding endpoint as a critic.
+pub(super) async fn pick_default() -> Option<String> {
+    tokio::time::timeout(
+        Duration::from_secs(6),
+        crate::agent_bridge::list_agent_models(),
+    )
+    .await
+    .ok()?
+    .ok()?
+    .into_iter()
+    .map(|model| model.reference())
+    .filter(|model| {
+        critic::allowed_model(model)
+            && !model
+                .to_ascii_lowercase()
+                .split(['/', '-', '.', '_'])
+                .any(|p| {
+                    matches!(
+                        p,
+                        "image" | "embed" | "embedding" | "voice" | "audio" | "tts" | "rerank"
+                    )
+                })
+    })
+    .min_by_key(|model| model != "future/gpt-6.3-astra")
+}
+
+pub(super) fn activate(tx: &Transaction<'_>, model: &str) -> Result<()> {
+    configure(
+        tx,
+        &json!({"revision":1,"mode":"execute","model":model,"dailyLimit":5,
+        "global":true,"projectId":"","learn":false}),
+    )
+}
+
 fn configure(tx: &Transaction<'_>, req: &Value) -> Result<()> {
     let revision = req["revision"].as_i64().ok_or(INVALID)?;
     let mode = field(req, "mode")?;

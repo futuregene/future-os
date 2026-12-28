@@ -160,6 +160,12 @@ async fn inspect(id: &str, mode: Inspection<'_>) -> Result<Option<Read>> {
         current = fresh;
     }
     let mut stamp = revision(&before.database, &before.generation, rev, &current, None);
+    // A completed ordinary chat may be filed without being safe to continue.
+    // Only explicit discovery can issue this version; never use it for routine
+    // assignment, routing, answering or sending a prompt.
+    if !routine && stamp.is_none() {
+        stamp = filing_version(&version, &current);
+    }
     if !eligible
         || (matches!(mode, Inspection::Verify)
             && stamp.is_some()
@@ -193,6 +199,36 @@ async fn inspect(id: &str, mode: Inspection<'_>) -> Result<Option<Read>> {
     }))
 }
 
+fn filing_version(version: &str, state: &State) -> Option<String> {
+    if !super::idle(state)
+        || state.agent_instance_id.is_empty()
+        || state.interrupted_run.is_some()
+        || state.event_journal_error.is_some()
+        || state.parent_session_id.is_some()
+        || state.created_by == "council"
+        || !matches!(state.permission_level.as_str(), "all" | "workspace")
+        || !matches!(
+            state.sandbox_tier.as_deref(),
+            None | Some("off" | "manual" | "sandbox" | "auto")
+        )
+    {
+        return None;
+    }
+    Some(identity(
+        "file",
+        &[
+            version,
+            &state.agent_instance_id,
+            &state.cwd,
+            &state.permission_level,
+            state.sandbox_tier.as_deref().unwrap_or_default(),
+            &state.created_by,
+            &state.query_count.to_string(),
+            state.session_name.as_deref().unwrap_or_default(),
+        ],
+    ))
+}
+
 // Match gateway::project and create::apply, including cards too large for
 // Council to render. An unknown outcome is useful evidence, not assignable.
 fn assignable(entry: Option<&Entry>) -> bool {
@@ -200,7 +236,7 @@ fn assignable(entry: Option<&Entry>) -> bool {
     (entry.kind == "session_info"
         || matches!(
             entry.run.as_ref().and_then(|r| r.status.as_deref()),
-            Some("completed" | "failed" | "interrupted" | "cancelled")
+            Some("completed" | "failed" | "interrupted" | "cancelled" | "withdrawn")
         ))
         && !reply_text(entry).is_some_and(|text| future_agent::prompt::reply_offers_choice(&text))
 }
@@ -237,7 +273,17 @@ async fn eligible_tail(agent: &mut AgentClient, id: &str) -> Result<bool> {
     {
         return Err(STALE.into());
     }
-    Ok(tail.fragment.is_none() && assignable(tail.entries.last()))
+    if tail.fragment.is_some() {
+        return Ok(false);
+    }
+    if tail.entries.last().is_some_and(bookmark) {
+        return Ok(assignable(super::last_entry(agent, id).await?.as_ref()));
+    }
+    Ok(assignable(tail.entries.last()))
+}
+
+fn bookmark(entry: &Entry) -> bool {
+    entry.run.is_none() && matches!(entry.kind.as_str(), "compaction" | "tool")
 }
 
 #[derive(Default)]
@@ -314,6 +360,9 @@ impl Sample {
                 self.push(entry);
             }
             if !rows.has_more {
+                if !fragmented && rows.entries.last().is_some_and(bookmark) {
+                    return Ok(assignable(super::last_entry(agent, id).await?.as_ref()));
+                }
                 return Ok(!fragmented && assignable(rows.entries.last()));
             }
             offset = rows.next_offset;

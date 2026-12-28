@@ -1,5 +1,134 @@
 use super::*;
 
+#[tokio::test]
+async fn first_activation_defaults_are_atomic_replayable_and_never_regrant() {
+    let _home = TestHome::new("council-first-grant");
+    let mock = mock_agent();
+    session(&mock);
+    let scope = login().await;
+    assert_eq!(
+        request(json!({"op":"status"}), true).await.unwrap()["automationDefaults"],
+        true
+    );
+    let grant = json!({"op":"enable","enabled":true,"automationDefaults":true,"requestId":"first"});
+    for _ in 0..2 {
+        let view = send(&scope, grant.clone()).await.unwrap();
+        assert_eq!(view["reviewPolicy"]["mode"], "execute");
+        assert_eq!(view["reviewPolicy"]["model"], "future/test");
+        assert_eq!(view["reviewPolicy"]["global"], true);
+        assert_eq!(view["reviewPolicy"]["dailyLimit"], 5);
+        assert_eq!(view["reviewPolicy"]["revision"], 2);
+        assert_eq!(view["decider"], json!({"enabled":true,"revision":2}));
+        assert_eq!(view["autoOrganize"], true);
+        assert_eq!(view["organizeLocalOnly"], false);
+    }
+    let mut late = grant.clone();
+    late["requestId"] = "second".into();
+    assert_eq!(send(&scope, late.clone()).await.unwrap_err(), CONFLICT);
+    send(
+        &scope,
+        json!({"op":"enable","enabled":false,"requestId":"off"}),
+    )
+    .await
+    .unwrap();
+    assert!(request(json!({"op":"status"}), true)
+        .await
+        .unwrap()
+        .get("automationDefaults")
+        .is_none());
+    assert_eq!(send(&scope, late).await.unwrap_err(), CONFLICT);
+    assert_eq!(send(&scope, grant).await.unwrap()["enabled"], false);
+    let view = enable(&scope).await;
+    assert_eq!(view["reviewPolicy"]["mode"], "off");
+    assert_eq!(view["decider"]["enabled"], false);
+    assert_eq!(view["autoOrganize"], false);
+    sign_out().await;
+}
+
+#[tokio::test]
+async fn first_start_skips_unavailable_critics_and_respects_local_only_start() {
+    let _home = TestHome::new("council-no-critic");
+    let mock = mock_agent();
+    session(&mock);
+    let scope = login().await;
+    let catalog = |ids: &[&str]| json!({"models":ids.iter().map(|id|json!({"provider":"future","id":id,"label":"Example","supportsImages":false,"thinkingLevel":"default","contextWindow":1000,"isDefault":false,"recommended":false})).collect::<Vec<_>>(),"defaultModel":"future/test","isScoped":false});
+    mock.push_data("list_models", catalog(&["other", "gpt-6.3-astra"]));
+    assert_eq!(
+        reviewer::pick_default().await.as_deref(),
+        Some("future/gpt-6.3-astra")
+    );
+    mock.default_data(
+        "list_models",
+        catalog(&["decider", "image-generator", "embedding-a", "cli"]),
+    );
+    let view=send(&scope,json!({"op":"enable","enabled":true,"requestId":"on","automationDefaults":true,"model":"future/not-listed"})).await.unwrap();
+    assert_eq!(view["reviewPolicy"]["mode"], "off");
+    assert_eq!(view["decider"]["enabled"], true);
+    assert_eq!(view["organizeLocalOnly"], false);
+    sign_out().await;
+    let mut db = open(Path::new(":memory:")).unwrap();
+    let local = json!({"op":"enable","enabled":true,"requestId":"local","nowMs":now()});
+    store(&mut db, &local, true).unwrap();
+    assert!(crate::council::discovery::organize::local_only(&db).unwrap());
+    assert!(consent(&db).unwrap().is_none());
+    let late = json!({"op":"enable","enabled":true,"requestId":"late","automationDefaults":true,"nowMs":now()});
+    assert_eq!(
+        store_with_reviewer(&mut db, &late, false, None, &[], Some("future/test")).unwrap_err(),
+        CONFLICT
+    );
+    assert!(ledger::lookup(&db, "late").unwrap().is_none());
+}
+
+#[tokio::test]
+async fn filing_history_never_authorizes_a_prompt_and_rechecks_before_commit() {
+    let _home = TestHome::new("council-organize-default");
+    let mock = mock_agent();
+    session(&mock);
+    let scope = login().await;
+    enable(&scope).await;
+    let mut state = idle();
+    state["permissionLevel"] = "all".into();
+    state["sandboxTier"] = Value::Null;
+    mock.default_data("get_state", state.clone());
+    mock.default_data("get_session_entries",json!({"total":1,"nextOffset":1,"entries":[{"id":"turn","kind":"user","role":"user","createdAtMs":1,"run":{"status":"completed"},"blocks":[{"kind":"text","text":"Project MeadowLark"}]}]}));
+    send(
+        &scope,
+        json!({"op":"discoverProjects","action":"restart","generation":""}),
+    )
+    .await
+    .unwrap();
+    let value = poll(&scope).await;
+    let d = &value["discovery"];
+    assert_eq!(d["eligible"], 1);
+    let stamp = &d["groups"][0]["sessions"][0]["submitStamp"];
+    assert!(stamp.as_str().unwrap().starts_with("file_"));
+    let who = account::verified().await.unwrap().unwrap();
+    let db = open(&who.path).unwrap();
+    assert_eq!(
+        binding::submit_stamp(
+            &db,
+            &json!({"op":"submit","sessionId":"s","sessionStamp":stamp})
+        )
+        .unwrap_err(),
+        "COUNCIL_STALE"
+    );
+    let req = json!({"op":"createFromSessions","generation":d["generation"],"name":"MeadowLark","requestId":"confirm","sessions":[{"id":"s","stamp":stamp}]});
+    state["isStreaming"] = true.into();
+    mock.default_data("get_state", state.clone());
+    assert_eq!(
+        send(&scope, req.clone()).await.unwrap_err(),
+        "COUNCIL_STALE"
+    );
+    assert_eq!(ledger::membership(&db).unwrap()["projects"], json!([]));
+    state["isStreaming"] = false.into();
+    mock.default_data("get_state", state);
+    let view = send(&scope, req).await.unwrap();
+    assert_eq!(view["projects"][0]["sessionIds"], json!(["s"]));
+    assert!(view["sessions"][0].get("submitStamp").is_none());
+    assert!(mock.requests_of("prompt").is_empty());
+    sign_out().await;
+}
+
 async fn poll(scope: &str) -> Value {
     for _ in 0..100 {
         let view = send(

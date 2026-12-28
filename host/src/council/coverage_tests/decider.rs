@@ -247,6 +247,38 @@ async fn offline_search_survives_a_memory_record_and_wont_offer_an_ambiguous_des
 }
 
 #[tokio::test]
+async fn unavailable_classifier_preserves_new_review_candidates_not_automatic_writes() {
+    let _home = TestHome::new("council-discovery-offline");
+    let (server, mock, scope, who, p) = setup().await;
+    let db = open(&who.path).unwrap();
+    mock.default_data(
+        "get_session_entries",
+        entries("Project MeadowLark: prepare the spring exhibition."),
+    );
+    allow(&scope).await;
+    server.push(URL, 503, json!({}));
+    send(
+        &scope,
+        json!({"op":"discoverProjects","action":"restart","generation":""}),
+    )
+    .await
+    .unwrap();
+    let d = wait(&scope).await;
+    assert_eq!(d["state"], "ready");
+    assert_eq!(d["groups"][0]["name"], "MeadowLark");
+    assert_eq!(calls(&server).len(), 1);
+    server.push(URL, 503, json!({}));
+    send(&scope,json!({"op":"discoverProjects","action":"restart","generation":d["generation"],"projectId":p["id"],"projectRevision":1})).await.unwrap();
+    assert_eq!(wait(&scope).await["state"], "error");
+    assert_eq!(calls(&server).len(), 2);
+    assert_eq!(
+        ledger::membership(&db).unwrap()["projects"][0]["sessionIds"],
+        json!([])
+    );
+    sign_out().await;
+}
+
+#[tokio::test]
 async fn empty_catalog_uses_local_seed_and_new_work_is_only_proposed_in_review() {
     let _home = TestHome::new("decider-seed");
     let (server, mock, scope, who, _p) = setup().await;
