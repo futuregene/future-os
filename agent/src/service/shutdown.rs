@@ -240,6 +240,25 @@ impl AgentHandle {
     }
 
     fn drain(&self) -> Vec<String> {
+        let errors = self.drain_steps();
+        // The structured sink is asynchronous, but the guard is dropped after
+        // the service returns, and a panic before that is recorded by the
+        // logging panic hook. This line is what tells a later reader that the
+        // stop reached its end rather than the process vanishing mid-drain.
+        tracing::info!(
+            event = "agent_shutdown_complete",
+            status = if errors.is_empty() {
+                "stopped"
+            } else {
+                "failed"
+            },
+            errors = errors.len(),
+            "Agent shutdown complete"
+        );
+        errors
+    }
+
+    fn drain_steps(&self) -> Vec<String> {
         let mut errors = Vec::new();
         self.state
             .approval_gate

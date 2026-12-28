@@ -1,6 +1,6 @@
 use super::*;
 
-fn state(profile: Profile) -> Arc<State> {
+pub(super) fn state(profile: Profile) -> Arc<State> {
     Arc::new(State {
         primary: Component::Desktop,
         profile,

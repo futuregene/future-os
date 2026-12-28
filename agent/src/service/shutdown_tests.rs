@@ -112,6 +112,32 @@ fn a_held_session_lock_names_the_sub_step_and_the_session() {
     );
 }
 
+/// A drain that reaches its end leaves a final line, so a log whose last line
+/// is a routine event means the process vanished instead of stopping.
+#[test]
+fn a_completed_drain_leaves_a_final_log_line() {
+    let capture = Capture::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(capture.clone())
+        .with_ansi(false)
+        .with_max_level(tracing::Level::INFO)
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        let handle = fixture();
+        let errors = handle.drain();
+        assert!(errors.is_empty(), "{errors:?}");
+    });
+    let log = capture.text();
+    assert!(
+        log.contains("Agent shutdown complete"),
+        "the completed stop must leave a final line: {log}"
+    );
+    assert!(
+        log.contains("\"stopped\""),
+        "the final line must name the stop status: {log}"
+    );
+}
+
 /// An uncontended drain warns about nothing.
 ///
 /// The threshold has to be a filter, not a formality: a warning on every ordinary
