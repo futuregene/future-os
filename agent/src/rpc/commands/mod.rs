@@ -434,6 +434,7 @@ pub fn handle_command_internal(state: &AppState, cmd: RpcCommand) -> String {
         "retry_persistence",
         "set_auto_compaction",
         "set_auto_retry",
+        "set_session_multi_agent",
         "set_session_computer_use",
         "set_choice_cards",
         "set_context_files",
@@ -517,6 +518,8 @@ pub fn handle_command_internal(state: &AppState, cmd: RpcCommand) -> String {
                 | "set_sandbox_policy"
                 | "set_auto_retry"
                 | "set_auto_compaction"
+                | "get_session_multi_agent"
+                | "set_session_multi_agent"
                 | "get_session_computer_use"
                 | "set_session_computer_use"
                 | "set_thinking_level"
@@ -561,6 +564,9 @@ pub fn handle_command_internal(state: &AppState, cmd: RpcCommand) -> String {
         "compact" => settings::handle_compact(&session, &cmd, id),
         "set_auto_compaction" => settings::handle_set_auto_compaction(&session, &cmd, id),
         "set_auto_retry" => settings::handle_set_auto_retry(&session, &cmd, id),
+        "get_session_multi_agent" | "set_session_multi_agent" => {
+            settings::handle_session_multi_agent(&session, &cmd, id)
+        }
         "get_session_computer_use" => settings::handle_get_session_computer_use(&session, id),
         "set_session_computer_use" => settings::handle_set_session_computer_use(&session, &cmd, id),
         "set_context_files" => settings::handle_set_context_files(&session, &cmd, id),

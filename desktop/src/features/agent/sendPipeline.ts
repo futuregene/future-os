@@ -73,7 +73,7 @@ export interface SendPipelineDeps {
  */
 export async function runSendPipeline(
   { thread, modelId, thinkingLevel, setMessages, setRecentRun, refreshRecentRun, onThreadActivity, isCurrentSend, onAccepted, busyPolicy }: SendPipelineDeps,
-  { attachments, content, choice, computerUseEnabled }: ComposerSendPayload,
+  { attachments, content, choice, computerUseEnabled, multiAgentEnabled }: ComposerSendPayload,
 ): Promise<void> {
   // Validate and prepare images before adding optimistic messages. A failed
   // decode rejects the send, leaves the composer draft intact, and surfaces a
@@ -226,6 +226,7 @@ export async function runSendPipeline(
       // its switch is flipped, so the first prompt carries the value and the
       // Host applies it to the session it creates, before the run starts.
       ...(computerUseEnabled !== undefined ? { computerUseEnabled } : {}),
+      ...(multiAgentEnabled !== undefined ? { multiAgentEnabled } : {}),
     });
     acknowledge();
     await finalizeTemporaryAttachmentSources(preparedAttachments.temporarySources);

@@ -23,6 +23,7 @@ export interface PendingPrompt {
    * that creates the agent session so the Host can apply it before the run.
    */
   computerUseEnabled?: boolean;
+  multiAgentEnabled?: boolean;
   id: string;
   content: string;
   /**
@@ -157,6 +158,7 @@ export function useNewConversation({
       setPendingPrompt({
         attachments: input.attachments,
         ...(input.computerUseEnabled ? { computerUseEnabled: true } : {}),
+        ...(input.multiAgentEnabled ? { multiAgentEnabled: true } : {}),
         id: newPendingPromptId(thread.id),
         content: input.content,
         targetThreadId: thread.id,

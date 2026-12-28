@@ -38,6 +38,7 @@ export interface ComposerSendPayload {
    * creates, before the run starts. Absent on every other send.
    */
   computerUseEnabled?: boolean;
+  multiAgentEnabled?: boolean;
   /**
    * The answer a `futureos-choice` card gave this message, when it came from one.
    *
@@ -276,6 +277,8 @@ interface ComposerProps {
    * (`ComposerSendPayload.computerUseEnabled`). Absent on every other composer.
    */
   draftComputerUse?: {
+    multiAgentEnabled: boolean;
+    onMultiAgentChange: (enabled: boolean) => void;
     enabled: boolean;
     onChange: (enabled: boolean) => void;
   };
@@ -1224,7 +1227,7 @@ function ComposerImpl({
                 subscriptionActive={subscriptionActive}
                 onChangeApprovalTier={onChangeApprovalTier}
                 sessionModes={sessionId
-                  ? <SessionModesControl sessionId={sessionId} disabled={disabled} />
+                  ? <SessionModesControl key={sessionId} sessionId={sessionId} disabled={disabled} />
                   : draftComputerUse
                     ? (
                         <SessionModesControl

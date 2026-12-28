@@ -932,6 +932,7 @@ const taskList = tasks.map(task => ({ ...task }));
 // Harness-only composer controls. The query flag seeds the first render; the
 // setter mutates it so a click shows the authoritative next snapshot.
 let sessionComputerUseEnabled = new URLSearchParams(window.location.search).get("cua") === "on";
+let multiAgentEnabled = false;
 let globalComputerUseEnabled = new URLSearchParams(window.location.search).get("cuaGlobal") === "on";
 
 function sessionComputerUseState() {
@@ -1054,6 +1055,11 @@ const handlers: Record<string, (args: any) => unknown> = {
   // Session-level Computer Use shown in the composer's modes menu.
   // `?cua=on` starts this conversation opted in; toggling keeps mock state so
   // the capture exercises the real button and re-render.
+  session_multi_agent: (args) => {
+    if (typeof args?.enabled === "boolean")
+      multiAgentEnabled = args.enabled;
+    return { enabled: multiAgentEnabled, available: true };
+  },
   get_session_computer_use: () => sessionComputerUseState(),
   set_session_computer_use: (args) => {
     sessionComputerUseEnabled = Boolean(args?.enabled);
