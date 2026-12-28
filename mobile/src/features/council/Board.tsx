@@ -8,7 +8,6 @@ import { Examples, type ExampleState } from "./GettingStarted";
 import { SelectionSheet } from "../../components/SelectionSheet";
 import { Action, Card, Content, Disclosure, Field, Pick, labels, time, useFleetOutline, useInk, useStyles, useWords } from "./ui";
 import { answerKey, isResult, projectFor, questions, useReminderClock, wakeAt, type ScreenProps, type Tab } from "./routes";
-import { DutyRow, needsAttention } from "./Duties";
 import { WorkCard } from "./WorkControl";
 import { OutcomeRow } from "./Outcomes";
 import { Running } from "./Running";
@@ -103,8 +102,6 @@ export function Board({ c, push, tab, scan, reader, covered, setTab, examplesHid
   const { deliveries: results, excerpts, previews } = useMemo(() => councilOutcomes(data.entries.filter(entry => !entry.control?.active)), [data.entries]);
   const exceptions = live.filter(x => x.status === "failed" || x.status === "unknown" || (x.status === "waiting" && !x.question?.id));
   const previous = new Set(data.entries.filter(e => e.kind === "work" && e.runId && e.sourceId).map(e => e.sourceId));
-  const duties = data.duties.filter(d => d.state !== "ended");
-  const gaps = duties.filter(needsAttention);
   const folded = data.entries.filter(x => x.folded);
   const needle = query.trim().toLocaleLowerCase();
   const matches = (...parts: (string | undefined)[]) => !needle || parts.some(p => p?.toLocaleLowerCase().includes(needle));
@@ -210,10 +207,10 @@ export function Board({ c, push, tab, scan, reader, covered, setTab, examplesHid
     {!!results.length && <View style={s.row}><PackageOpen size={18} color={ink.accent} /><Text style={s.title}>{w("最新成果", "Latest results")}</Text></View>}
     {results.slice(0, 2).map(outcome)}
   </>;
-  const clear = !partial && !c.locked && !c.journal.pending.length && !batch.length && !approvals.length && !exceptions.length && !gaps.length;
+  const clear = !partial && !c.locked && !c.journal.pending.length && !batch.length && !approvals.length && !exceptions.length;
   const hasReplies = data.briefReviews?.some(row => row.status === "sent");
   // Don't repeat a count below the same result cards on a quiet day.
-  const showBriefing = !clear || duties.length > 0 || hasReplies;
+  const showBriefing = !clear || hasReplies;
   return <Content testID="council-inbox" covered={covered} onViewport={reading.onViewport}>
     <View style={s.wrap}><ScrollText size={18} color={ink.accent} /><Text style={s.title}>{all ? w("全部奏折", "All items") : w("今日奏折", "Today")}</Text>
       <Action label={all ? w("今日", "Today") : w("全部奏折", "All items")} onPress={() => {
@@ -246,7 +243,6 @@ export function Board({ c, push, tab, scan, reader, covered, setTab, examplesHid
     {!all && manual.length > shownBatch.length && <Action label={w(`另有 ${manual.length - shownBatch.length} 件`, `${manual.length - shownBatch.length} more items`)} onPress={() => show("all")} />}
     {!!entries.length && <View style={tiles ? s.tiles : s.group}>{entries.slice(0, limit).map(entry => <View key={entry.id} style={tiles && s.boardTile}><EntryRow entry={entry} push={push} /></View>)}</View>}
     {entries.length > limit && <Action label={w("查看更多", "Show more")} onPress={() => setLimit(limit + 30)} />}
-    {!all && gaps.slice(0, 2).map(duty => <DutyRow key={duty.id} duty={duty} push={push} />)}
     {!!history.length && <Text style={s.title}>{w("会话记录", "Conversation history")}</Text>}
     {history.slice(0, limit).map(sessionRow)}
     {history.length > limit && <Action label={w("更多会话", "More conversations")} onPress={() => setLimit(limit + 30)} />}
@@ -259,7 +255,6 @@ export function Board({ c, push, tab, scan, reader, covered, setTab, examplesHid
       {!!queued.length && <Action compact label={w(`${queued.length} 件待自动批复 ›`, `${queued.length} auto-replies pending ›`)} onPress={() => push({ page: "focus", batch: queued })} />}
       {!!later && <Action compact label={`${w("稍后", "Snoozed")} ${later} ›`} onPress={() => show("later")} />}
       {!!results.length && <Action compact label={`${results.length} ${w("成果", results.length === 1 ? "result" : "results")} ›`} onPress={() => setTab("results")} />}
-      {!!duties.length && <Action compact danger={!!gaps.length} label={`${duties.length} ${w("照看", duties.length === 1 ? "duty" : "duties")}${gaps.length ? ` · ${w("待核对", "check")} ${gaps.length}` : ""} ›`} onPress={() => push({ page: "duties" })} />}
     </DailyBriefing>}
     {!all && markAll}
     {!all && !data.projects.length && <Action testID="council-open-projects" label={ideas.length || scan.status?.count ? w("查看建议项目 →", "See suggested projects →") : w("前往项目 →", "Go to projects →")} onPress={() => setTab("projects")} />}

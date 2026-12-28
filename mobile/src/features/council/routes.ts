@@ -14,10 +14,9 @@ export type Route =
   | { page: "compose"; target: Target; onDelivered?(kind: "idea" | "work"): void }
   | { page: "focus"; batch: Question[] }
   | { page: "entry"; entry: CouncilEntry }
-  | { page: "project" | "memory" | "dutyForm"; projectId: string; dutyId?: string }
-  | { page: "duty"; dutyId: string }
+  | { page: "project" | "memory"; projectId: string }
   | { page: "session"; sessionId: string }
-  | { page: "duties" | "receipts" | "drafts" | "newProject" };
+  | { page: "receipts" | "drafts" | "newProject" };
 export interface ScreenProps { c: Controller; push(route: Route): void; back(): void }
 export const composeKey = (t: Target) => slot("compose", t.projectId, t.sessionId, t.cwd, t.workId, t.buildId);
 export const answerKey = ({ session, projectId }: Question) => slot("answer", projectId, session.id, session.question?.id);

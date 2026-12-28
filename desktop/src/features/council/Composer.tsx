@@ -102,10 +102,8 @@ function Input({ desk, target, draftKey, expanded, open, select, entry, projectL
   const advanced = work && expanded;
   const mayChooseModel = decider?.enabled && policy.mode === "auto" && work && !session && !model
     && policy.profiles.filter(p => !p.localOnly && p.phases.includes(phase) && models.includes(p.model)).length > 1;
-  function mutationFor(decision: Decision): CouncilMutation | null {
+  function mutationFor(decision: Decision): CouncilMutation {
     const { projectId, intent } = decision;
-    if (intent === "duty")
-      return null;
     if (intent === "idea")
       return { op: "saveEntry", kind: "idea", text, projectId };
     return {
@@ -128,7 +126,7 @@ function Input({ desk, target, draftKey, expanded, open, select, entry, projectL
   const mutation = mutationFor({ intent, projectId: project?.id });
   const blocked = missingControl || project?.paused || session?.status === "approval" || !!session?.question || (!!model && !models.includes(model));
   const fileConflict = !!files.length && (!supportsFiles || !work);
-  const disabled = !text.trim() || invalid || board.busy || !board.writable || checking || uncertain || attachments.busy || (intent === "duty" && !project && !check) || fileConflict || (work && (blocked || !board.canSend || stale || (crossing && (!project || !crossProject)))) || (mutation && board.locked(mutation));
+  const disabled = !text.trim() || invalid || board.busy || !board.writable || checking || uncertain || attachments.busy || fileConflict || (work && (blocked || !board.canSend || stale || (crossing && (!project || !crossProject)))) || (mutation && board.locked(mutation));
   const destination = work ? [project?.name ?? (session ? t("noProject") : !check && t("newProject")), session?.title ?? t("newSession"), target.cwd, t(readOnly ? "steer.noTools" : "steer.limits")] : [project?.name, t(`intent.${intent}`)];
   const action = t(`submit.${intent}`);
 
@@ -141,14 +139,8 @@ function Input({ desk, target, draftKey, expanded, open, select, entry, projectL
     if (editorRef.current?.closest("[hidden], [inert]") || board.book.drafts.get(draftKey) !== draft)
       return false;
     const change = mutationFor(decision);
-    if (files.length && change?.op !== "submit")
+    if (files.length && change.op !== "submit")
       return false;
-    if (!change) {
-      if (!decision.projectId)
-        return false;
-      desk.go({ kind: "draft", projectId: decision.projectId, title: text });
-      return true;
-    }
     if (board.locked(change) || (change.op === "submit" && (!board.canSend || blocked)))
       return false;
     const receipt = await board.mutate(change, draftKey);
@@ -236,15 +228,17 @@ function Input({ desk, target, draftKey, expanded, open, select, entry, projectL
           {board.snapshot.workControl && <Agreement mode={involvement} change={value => customize({ involvement: value })} />}
         </div>
       )}
-      {(uncertain || fileConflict || (intent === "duty" && !project && !check)) && (
+      {(uncertain || fileConflict) && (
         <div className="cc-compose-options cc-row cc-advice" role="status">
-          <span className="cc-grow">{t(fileConflict ? "fileConflict" : intent === "duty" ? "dutyProject" : "intentUncertain")}</span>
+          <span className="cc-grow">{t(fileConflict ? "fileConflict" : "intentUncertain")}</span>
           {uncertain && (
             <button
               type="button"
               className="cc-link"
               onClick={() => {
-                update({ ...draft });
+                // Dismissing the paid check makes this draft a manual local request,
+                // so an older host's retired suggestion cannot trigger it again.
+                update({ ...draft, intent });
                 editorRef.current?.focus();
               }}
             >

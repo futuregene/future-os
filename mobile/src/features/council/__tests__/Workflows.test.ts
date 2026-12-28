@@ -114,43 +114,16 @@ test("project memory corrections keep the original source and revision and never
   expect(mutations()[1]).toMatchObject({ op: "forgetMemory", id: "rule", projectId: "atlas", revision: 5 });
 });
 
-test("an ambiguous resume locks just this duty until the exact expiry rejection, even after reopening", async () => {
-  const confirm = dialogs();
-  const old = { ...response.duties[0]!, id: "old", state: "paused" as const, title: "Archive" };
-  response.duties.push(old);
-  await mount(screen()); await more("duties"); await openCard("Archive");
-  api.mockResolvedValueOnce({ ...response, receipt: { requestId: "other", status: "rejected", detail: "COUNCIL_EXPIRED" } });
-  await press("Resume"); await confirm();
-  const id = mutations()[0]!.requestId;
-  expect(action("End duty").props.disabled).toBeTruthy();
-  expect(messages()).not.toContain("This duty has expired");
-  await act(async () => tree.unmount());
-  old.revision++;
-  response.receipts = [{ requestId: id, status: "unknown", detail: "COUNCIL_EXPIRED" }];
-  await mount(screen()); await more("duties"); await openCard("Preflight check");
-  expect(action("Pause").props.disabled).toBeFalsy();
-  await press("Pause"); await confirm();
-  await press("Back"); await openCard("Archive");
-  expect(action("End duty").props.disabled).toBeTruthy();
-  response.receipts = [{ requestId: id, status: "rejected", detail: "COUNCIL_EXPIRED" }];
-  await more("refresh"); await flush();
-  expect(messages()).toContain("This duty has expired");
-  expect(action("End duty").props.disabled).toBeFalsy();
-  await press("End duty"); await confirm();
-  await more("receipts");
-  expect(messages()).toContain("This duty has expired");
-  expect(mutations()).toMatchObject([{ id: "old", action: "resume" }, { id: "watch", action: "pause" }, { id: "old", action: "end" }]);
-});
-
 test("a legacy duty control retains its unknown scope until a matching terminal receipt", async () => {
   const key = storageKey("mac", "shot");
   await writeJournal(key, { drafts: {}, pending: [{ requestId: "legacy", slot: "controlDuty" }] });
   response.receipts = [{ requestId: "another", status: "rejected", detail: "COUNCIL_EXPIRED" }, { requestId: "legacy", status: "accepted" }];
-  await mount(screen()); await more("duties"); await openCard("Preflight check");
-  expect(action("Pause").props.disabled).toBeTruthy();
+  await mount(screen()); await tab(1); await openCard("Trail journal"); await press("Project settings");
+  const unlink = "Unlink legacy check · Preflight check";
+  expect(action(unlink).props.disabled).toBeTruthy();
   response.receipts = [{ requestId: "legacy", status: "saved" }];
   await more("refresh"); await flush();
-  expect(action("Pause").props.disabled).toBeFalsy();
+  expect(action(unlink).props.disabled).toBeFalsy();
   expect(mutations()).toEqual([]);
 });
 
@@ -219,22 +192,7 @@ test("existing dispatch carries the viewed stamp, never falls back to a new conv
   expect(mutations()).toHaveLength(1);
 });
 
-test("duty drafts need a source, exact build, criteria and renewed expiry; revisions never turn monitoring on", async () => {
-  response.incidents = [{ id: "gap", dutyId: "watch", openedAtMs: 1, evidence: "Late report" }, { id: "closed", dutyId: "watch", openedAtMs: 1, closedAtMs: 2, evidence: "Restored" }];
-  response.duties.push({ ...response.duties[0]!, id: "old", state: "paused", title: "Archive" });
-  await mount(screen()); await press("2 duties · check 1 ›"); await openCard("Preflight check");
-  expect(messages()).toContain("Restored"); expect(messages()).toContain("Late report");
-  await press("Revise as draft"); expect(action("Save draft").props.disabled).toBe(true);
-  await input("What to protect", "Press"); await pick("Evidence conversation · Print proof", "cover");
-  await input("Version to watch (exact build ID)", "v4"); await input("Check criteria", "Test bleed");
-  await input("Report valid for (hours)", "2"); await input("Days until expiry from save", "7");
-  await press("Save draft");
-  expect(mutations()).toEqual([expect.objectContaining({ op: "saveDuty", duty: { id: "watch", revision: 1, title: "Press", projectId: "atlas", sourceId: "cover", check: "Test bleed", target: "v4", freshnessMs: 7200000, expiresAtMs: Date.now() + 7 * 86400000 } })]);
-  await press("Back"); await press("Back"); await tab(1); await openCard("Trail journal"); await press("+ Draft ongoing duty");
-  expect(field("What to protect").props.value).toBe(""); expect(action("Save draft").props.disabled).toBeTruthy();
-});
-
-test("local drafts recover the correct editor, version, selections and duty; only explicit deletion removes one", async () => {
+test("local drafts recover the correct editor and version; only explicit deletion removes one", async () => {
   const confirm = dialogs();
   const key = storageKey("mac", "shot");
   const slotA = answerKey(questions(response)[0]!);
@@ -242,7 +200,6 @@ test("local drafts recover the correct editor, version, selections and duty; onl
     [slotA]: { text: "Note", selected: ["pine"] },
     [slot("answer", "other", "vanished", "old")]: { text: "Stale", selected: ["old-option"] },
     [composeKey({})]: { text: "Idea", intent: "idea" as const },
-    [slot("duty", "atlas")]: { text: "Margin check", target: "v2" },
     [slot("feedback", "atlas", "proof", "r3")]: { text: "Adjust" },
   };
   await writeJournal(key, { drafts, pending: [] });
@@ -250,24 +207,11 @@ test("local drafts recover the correct editor, version, selections and duty; onl
   expect(messages()).toContain("old-option"); expect(messages()).toContain("Pine mist");
   await press("Resume question"); expect(field("Add a note (optional)").props.value).toBe("Note"); await press("Back");
   await press("Continue editing"); expect(field("What do you need?").props.value).toBe("Idea"); await press("Back");
-  await press("Continue duty"); expect(field("What to protect").props.value).toBe("Margin check"); await press("Back");
   await press("View record"); expect(field("Feedback · r3").props.value).toBe("Adjust"); await press("Back");
   await press("Delete draft"); await confirm();
   const saved = await readJournal(key);
-  expect(saved.drafts[slotA]).toBeUndefined(); expect(Object.keys(saved.drafts)).toHaveLength(4);
+  expect(saved.drafts[slotA]).toBeUndefined(); expect(Object.keys(saved.drafts)).toHaveLength(3);
   expect(mutations()).toEqual([]);
-});
-
-test("drafting a duty from the intent menu never starts it; occupied slots are not overwritten", async () => {
-  await mount(screen()); await pick("Choose intent", "duty");
-  await input("What do you need?", "Preflight"); await press("More options"); await pick("Project · Unassigned", "atlas"); await press("Continue");
-  expect(field("What to protect").props.value).toBe("Preflight");
-  await press("Back"); await press("More options"); await pick("How to help · Auto", "duty"); await input("What do you need?", "Different check"); await pick("Project · Unassigned", "atlas"); await press("Continue");
-  expect(messages()).toContain("already has a draft");
-  const drafts = (await readJournal(storageKey("mac", "shot"))).drafts;
-  expect(drafts[slot("duty", "atlas")]?.text).toBe("Preflight");
-  expect(drafts[composeKey({ projectId: "atlas" })]?.text).toBe("Different check");
-  expect(mutations()).toHaveLength(0);
 });
 
 test("explicit workspace and model are scoped to new work; notes, references and idea-only saves stay distinct", async () => {
@@ -415,17 +359,15 @@ test("project details keep origin and restrictions visible without exposing tech
   expect(mutations()).toEqual([]);
 });
 
-test("a duty without project membership stays a draft; removal is blocked by a live duty even with no conversations", async () => {
+test("a live legacy binding blocks removing an otherwise empty project", async () => {
+  const confirm = dialogs();
   response.projects[0]!.sessionIds = [];
   response.projects[0]!.goal = ""; response.projects[0]!.description = "Print a journal";
   response.entries = [];
   await mount(screen()); await tab(1); await openCard("Trail journal");
   await press("Project settings"); expect(action("Remove empty project").props.disabled).toBe(true);
-  await press("+ Draft ongoing duty"); expect(messages()).toContain("Assign a source");
-  expect(action("Save draft").props.disabled).toBeTruthy();
-  setResponse({ ...response, projects: [], duties: [] }); await more("refresh");
-  expect(action("Save draft").props.disabled).toBeTruthy(); await more("duties");
-  expect(messages()).toContain("Nothing starts");
+  await press("Unlink legacy check · Preflight check"); await confirm();
+  expect(mutations()).toEqual([expect.objectContaining({ op: "controlDuty", id: "watch", revision: 1, action: "end" })]);
 });
 
 test("disabled checks and previews cannot act during a refresh or authorize a changed record", async () => {
@@ -461,7 +403,7 @@ test("reference changes during an inspection are blocked, and an old receiver co
   expect(action("References · 1")).toBeDefined(); expect(mutations()).toHaveLength(0);
 });
 
-test("failed project, memory and duty edits keep forms intact for review; phase and build restrictions can be cleared", async () => {
+test("failed project and memory edits keep forms intact for review; phase and build restrictions can be cleared", async () => {
   const refuse = () => api.mockRejectedValueOnce(new Error("COUNCIL_INVALID"));
   const until = Date.now() + 30 * 86400000;
   response.projects[0]!.sessionIds.push("unlisted");
@@ -477,10 +419,6 @@ test("failed project, memory and duty edits keep forms intact for review; phase 
   await pick(validity, String(until)); await pick(validity, "");
   refuse(); await press("Save shareable memory"); expect(field("Content").props.value).toBe("No prints");
   expect(mutations()[1]).toMatchObject({ op: "saveMemory", memory: { topic: undefined, build: undefined, validUntil: undefined, workId: undefined } });
-  await press("Back"); await flush(); await press("+ Draft ongoing duty");
-  await input("What to protect", "Layout"); await pick("Evidence conversation · Choose", "press");
-  await input("Version to watch (exact build ID)", "v4"); await input("Check criteria", "Bleed");
-  refuse(); await press("Save draft"); expect(field("What to protect").props.value).toBe("Layout");
 });
 
 test("session and project controls keep an unavailable session distinct from another session in the same folder", async () => {

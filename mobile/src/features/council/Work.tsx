@@ -13,10 +13,9 @@ export const workModes = (w: Words) => [
   { value: "delegate", label: w("帮我完成", "Do the work"), description: w("发送后，助手可以在已有权限内修改文件。", "Start work when sent. Files may change within existing permissions.") },
   { value: "explore", label: w("先聊方案", "Discuss first"), description: w("只讨论，不改文件。", "Discuss options without changing files.") },
   { value: "idea", label: w("只记想法", "Save an idea"), description: w("只保存这条想法，不开始工作。", "Save a note without starting work.") },
-  { value: "duty", label: w("长期照看", "Keep watch"), description: w("先拟一份计划，确认启用后才开始照看。", "Draft a plan first. Monitoring starts only when you enable it.") },
 ] satisfies { value: NonNullable<Draft["intent"]>; label: string; description: string }[];
 
-export function Compose({ c, back, push, target: initial, onDelivered }: ScreenProps & Omit<Extract<Route, { page: "compose" }>, "page">) {
+export function Compose({ c, back, target: initial, onDelivered }: ScreenProps & Omit<Extract<Route, { page: "compose" }>, "page">) {
   const w = useWords(); const l = labels(w); const s = useStyles();
   const { workspaces } = useRemoteControls();
   const [target, setTarget] = useState(initial);
@@ -48,7 +47,7 @@ export function Compose({ c, back, push, target: initial, onDelivered }: ScreenP
   const original = c.data.entries.find(x => x.id === target.workId);
   const invalid = (projectId && !project) || (sessionId && (!session || projectFor(c.data, sessionId)?.id !== projectId))
     || (target.workId && (!original || original.buildId !== target.buildId || original.sessionId !== sessionId || original.projectId !== projectId));
-  const disabled = c.blocked(key) || !!invalid || !draft.text.trim() || (intent === "duty" && !project && !decider) ||
+  const disabled = c.blocked(key) || !!invalid || !draft.text.trim() ||
     (dispatch && (unsupported || !c.data.agentAvailable || project?.paused || !!session?.question || session?.status === "approval" || stale || needsTarget || (crosses && !approved)
       || (!sessionId && !!draft.model && !c.data.models.includes(draft.model))));
   function applySuggestion(next: Target, model?: string, chosen = intent) {
@@ -75,13 +74,6 @@ export function Compose({ c, back, push, target: initial, onDelivered }: ScreenP
   async function submit() {
     if (disabled || review || !live()) return;
     if (decider && (!await check(draft.text, phase, intent, decider.revision) || !live())) return;
-    if (intent === "duty") {
-      // The intent is settled. Choosing a project must not buy a second check.
-      if (!projectId) { change({ intent }); return; }
-      if (!c.moveDraft(key, slot("duty", projectId))) { setOccupied(true); return; }
-      push({ page: "dutyForm", projectId });
-      return;
-    }
     const mutation: CouncilMutation = intent === "idea" ? { op: "saveEntry", kind: "idea", text: draft.text, projectId } : {
       op: "submit", projectId, sessionId, sessionStamp: session?.submitStamp, cwd: sessionId ? undefined : cwd, text: draft.text, accept: draft.accept ?? "", intent,
       ...(c.data.workControl && { involvement }), phase, model: sessionId ? undefined : draft.model || undefined, references, crossProject: crosses && approved ? true : undefined,
@@ -107,13 +99,12 @@ export function Compose({ c, back, push, target: initial, onDelivered }: ScreenP
     delegate: w("例如：帮我写一份周末徒步的行李清单。", "For example: Make a packing list for a weekend hike."),
     explore: w("例如：下雨的话，周末亲子活动怎么安排？", "For example: What could we do with the kids if it rains?"),
     idea: w("例如：下期封面试试手绘地图。", "For example: Try a hand-drawn map on the next cover."),
-    duty: w("例如：留意这个项目有没有工作出错。", "For example: Watch for tasks that fail in this project."),
   };
   const details = [session?.title, session?.cwd ?? cwd, session ? session.model : draft.model, draft.phase && l[phase], draft.accept,
     ...refs.map(r => `${c.data.projects.find(p => p.id === r.projectId)?.name ?? r.projectId ?? w("未归属", "Unassigned")} · ${r.title}`)].filter(Boolean).join(" · ");
   const submitLabel = {
     delegate: w("交代工作", "Send"), explore: w("开始讨论", "Discuss"),
-    idea: w("保存想法", "Save idea"), duty: w("下一步", "Continue"),
+    idea: w("保存想法", "Save idea"),
   };
   return <>
     <Content>
@@ -129,8 +120,7 @@ export function Compose({ c, back, push, target: initial, onDelivered }: ScreenP
         {unsupported && <Text style={s.warn}>{w("电脑不支持草稿里的参与方式，请先更新电脑。", "Update this computer to honor the role in your draft.")}</Text>}
       </View> : <Text style={s.hint}>{auto && intent === "delegate" ? w("自动判断 · 仅在已有权限内修改文件。", "Auto · Files may change within existing permissions.") : mode.description}</Text>}
       {!!target.workId && <Text style={s.title}>{original?.title} · {target.buildId}</Text>}
-      {intent === "duty" && !project && !decider && <Text style={s.hint}>{w("请在「更多选项」中选择项目。保存职责草案并不会开始照看。", "Select a project in More options. Saving a draft does not activate it.")}</Text>}
-      {occupied && <Text style={s.warn}>{intent === "duty" ? w("该项目已有草稿或待核对记录。可在更多里查看。", "This project already has a draft or an unconfirmed receipt. Find it in More.") : w("该目标已有草稿或待核对记录，未移动原稿。", "The target already has a draft or pending receipt. Your draft was not moved.")}</Text>}
+      {occupied && <Text style={s.warn}>{w("该目标已有草稿或待核对记录，未移动原稿。", "The target already has a draft or pending receipt. Your draft was not moved.")}</Text>}
       {dispatch && !decider && c.data.decider?.enabled && <Text style={s.warn}>{suggestionNotice(w)}</Text>}
       <Disclosure label={w("更多选项", "More options")} summary={dispatch && details ? <Text style={s.hint}>{details}</Text> : undefined}>
         {!review && modeChoice}

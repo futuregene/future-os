@@ -222,7 +222,7 @@ it("ignores unmapped, unadvertised, deferred and non-question cards and never fa
   expect(board.book?.seen).toEqual(["search-1"]);
 });
 
-it("keeps real deadlines ahead of invitations and gaps even in a partial snapshot and links only same-project sent records", async () => {
+it("keeps real deadlines ahead of invitations even in a partial snapshot and links only same-project sent records", async () => {
   view.partial = true;
   view.attention = [{ sessionId: "cover", questionId: "cover-v2", untilMs: 0, dueMs: Date.now() + 60_000 }];
   const record = { id: "reply", title: "Pick a layout", updatedAtMs: 10, status: "sent", sessionId: "ridge", questionId: "previous", projectId: "issue", execute: true, model: "example", label: "Compact" } as const;
@@ -261,7 +261,6 @@ it("keeps real deadlines ahead of invitations and gaps even in a partial snapsho
   expect(element(".cc-summary").textContent).toContain(en.inviteCount.replace("{{n}}", "1"));
   view.sessions[0]!.status = "idle";
   await refresh();
-  expect(element(".cc-summary").textContent).toContain(en.gapCount.replace("{{n}}", "1"));
   expect(mutations()).toEqual([]);
 });
 
@@ -344,18 +343,15 @@ it("appends older results once, keeps details available and resets history on re
   expect(mutations()).toEqual([]);
 });
 
-it("shows the first page without a page echo and opens the supported duty guide without activating a check", async () => {
+it("shows the first page without a page echo and returns to Today", async () => {
   delete view.historyPage;
   view.moreHistory = true;
-  view.runHealth = true;
   await render();
   await click(en.all);
   expect(element(".cc-history-pages [role=status]").textContent).toBe(en.daily.history.replace("{{n}}", "1"));
   expect(button(en.scan.previous).disabled).toBe(true);
   await click(en.today);
-  await click(en.seeAll);
-  expect(element(".cc-detail").textContent).toContain(en.dutyAuto.intro);
-  expect(element(".cc-detail").textContent).not.toContain(en.dutyHint);
+  expect(element(".cc-today")).not.toBeNull();
   expect(mutations()).toEqual([]);
 });
 

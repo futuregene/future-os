@@ -1033,36 +1033,39 @@ describe("council decisions and evidence", () => {
     expect(mutations()).toEqual([]);
   });
 
-  it("locks all actions on the same duty until the matching expiry rejection arrives", async () => {
+  it("locks legacy binding cleanup until the matching expiry rejection arrives", async () => {
     local.duties[0]!.state = "paused";
     send = async snapshot => ({ ...snapshot, receipt: { requestId: "other", status: "rejected", detail: "COUNCIL_EXPIRED" } });
     await render();
     await click("Projects");
-    await click("Ongoing care");
-    await act(async () => find(".cc-detail .cc-group .cc-item").click());
-    await click("Resume");
-    await click("Confirm: Resume");
-    expect(button("End").disabled).toBe(true);
+    await openProject(local.projects.find(project => project.id === "store"));
+    await act(async () => [...container.querySelectorAll("summary")].find(item => item.textContent === en.legacyBindings)!.click());
+    const unlink = en.unlink.replace("{{title}}", local.duties[0]!.title);
+    await click(unlink);
+    await click(`Confirm: ${unlink}`);
+    expect(button(unlink).disabled).toBe(true);
     const { input } = mutations()[0]!;
     if (input.op !== "controlDuty")
-      throw new Error("Expected a duty control");
+      throw new Error("Expected a legacy binding control");
     local.receipts.push({ requestId: input.requestId, status: "rejected", detail: "COUNCIL_EXPIRED" });
     await click("Refresh");
-    expect(button("End").disabled).toBe(false);
-    expect(find(".cc-status").textContent).toContain("This duty has expired");
+    expect(button(unlink).disabled).toBe(false);
     await click("Receipts");
-    expect(find(".cc-detail").textContent).toContain("This duty has expired");
+    expect(find(".cc-detail").textContent).toContain(en.expiredRequest);
     expect(mutations()).toHaveLength(1);
   });
 
-  it("requires explicit target confirmation for a duty, and uses real revisions for policy and participation", async () => {
+  it("requires explicit legacy unlink confirmation, and uses real revisions for policy and participation", async () => {
     await render();
-    await act(async () => find(".cc-care .cc-item").click());
-    await click("Pause");
-    expect(mutations()).toEqual([]);
-    await click("Confirm: Pause");
     await click("Projects");
-    await openProject();
+    await openProject(local.projects.find(project => project.id === "store"));
+    await act(async () => [...container.querySelectorAll("summary")].find(item => item.textContent === en.legacyBindings)!.click());
+    const unlink = en.unlink.replace("{{title}}", local.duties[0]!.title);
+    await click(unlink);
+    expect(mutations()).toEqual([]);
+    await click(`Confirm: ${unlink}`);
+    await click("Projects");
+    await openProject(local.projects.find(project => project.id === "issue"));
     await tap(".cc-participation > summary");
     await click("I lead");
     await render(device, true, true);
@@ -1070,7 +1073,7 @@ describe("council decisions and evidence", () => {
     await click("Freeze policy");
     await click("Confirm: Freeze policy");
     expect(mutations()).toMatchObject([
-      { input: { op: "controlDuty", action: "pause", id: "duty-0", revision: 2 } },
+      { input: { op: "controlDuty", action: "end", id: "duty-0", revision: 2 } },
       { input: { op: "participation", id: "issue", participation: "lead", revision: 2 } },
       { input: { op: "savePolicy", policy: { frozen: true, revision: 1 } } },
     ]);
@@ -1219,9 +1222,6 @@ describe("results and secondary activity", () => {
     await click(en.exceptions);
     expect(find("h2.cc-heading + .cc-group").textContent).toContain(en.state.failed);
     await escape();
-    await click(en.seeAll);
-    expect(find(".cc-detail").textContent).toContain(en.noDuties);
-    await click(en.back);
     const running = { ...local.sessions[0]!, id: "run", status: "running" } as const;
     local.sessions.push(running, { ...running, id: "" }, { ...running, id: "ask", status: "approval" });
     await click(en.refresh);
@@ -2027,42 +2027,6 @@ describe("projects, delivered work and care", () => {
     expect(mutations()[1]!.input).toMatchObject({ op: "forgetMemory", projectId: "issue", id: "decision-1", revision: 1 });
   });
 
-  it("drafts a check with explicit source, interval and expiry; reviews the incident and edits without activating", async () => {
-    const expires = "2035-01-01T13:45";
-    local.incidents = [{ id: "i", dutyId: "duty-0", openedAtMs: Date.now() - 9000, closedAtMs: Date.now(), evidence: "Measured again" }];
-    await render();
-    await click("Checks needing attention: 1");
-    await tap(".cc-detail > .cc-item");
-    expect(button("Save draft").disabled).toBe(true);
-    await change(".cc-detail input", "Printing costs");
-    await change(".cc-detail label select", "cover");
-    await change(".cc-detail label:nth-of-type(3) input", "v3");
-    await change(note, "Compare quotes");
-    await change(".cc-detail input[type=number]", "45");
-    await change(".cc-detail input[type=datetime-local]", expires);
-    await click("Save draft");
-    expect(mutations()[0]!.input).toMatchObject({ op: "saveDuty", duty: { projectId: "issue", title: "Printing costs", sourceId: "cover", target: "v3", check: "Compare quotes", freshnessMs: 2700000, expiresAtMs: Date.parse(expires) } });
-    await tap(".cc-detail .cc-group .cc-item");
-    expect(find(".cc-detail").textContent).toContain("Measured again");
-    await tap(".cc-detail details summary");
-    await change(".cc-detail input[type=datetime-local]", expires);
-    await click("Save draft");
-    expect(mutations()[1]!.input).toMatchObject({ op: "saveDuty", duty: { id: "duty-0", revision: 2 } });
-    expect(mutations()).toHaveLength(2);
-  });
-
-  it("separates a new duty from ordinary dispatch in the global composer", async () => {
-    await render();
-    await change(text, "Keep an eye on issues");
-    expect(button(en.submit.duty).disabled).toBe(true);
-    expect(container.textContent).toContain(en.dutyProject);
-    await composeIn(local.projects[0]!);
-    await change(text, "Keep an eye on this issue");
-    await click(en.submit.duty);
-    expect(find<HTMLInputElement>(".cc-detail input").value).toBe("Keep an eye on this issue");
-    expect(mutations()).toEqual([]);
-  });
-
   it("drills through activity and receipts and marks just the selected result as read", async () => {
     await render();
     await openActivity();
@@ -2120,9 +2084,6 @@ describe("board shortcuts and refusal recovery", () => {
     await click("Results: 2");
     expect(find(".cc-results").children.length).toBe(2);
     await click(en.briefs);
-    await click("See all");
-    expect(find(".cc-detail h1").textContent).toBe("Ongoing care");
-    await click("Back");
     await click("Permissions: 1");
     expect(find("h2.cc-heading + .cc-group").textContent).toContain("Permission required");
     await escape();
@@ -2147,17 +2108,10 @@ describe("board shortcuts and refusal recovery", () => {
     expect(find(".cc-group:last-child").children).toHaveLength(1);
   });
 
-  it("reaches care, outputs, notes and individual conversation history from projects", async () => {
-    local.duties[0]!.state = "paused";
+  it("reaches outputs, notes and individual conversation history from projects", async () => {
     await render();
     await click("Projects");
-    await click("Ongoing care");
-    expect(find(".cc-detail .cc-group").textContent).toContain("Paused");
-    await click("Back");
     await openProject();
-    await click("Draft a duty");
-    expect(button("Save draft").disabled).toBe(true);
-    await click("Back");
     await tap(".cc-detail > .cc-item");
     expect(find(".cc-detail h1").textContent).toBe(local.entries[1]!.title);
     await click("Back");
@@ -2243,15 +2197,15 @@ describe("board shortcuts and refusal recovery", () => {
   });
 });
 
-it("prevents project deletion while even one check remains open", async () => {
+it("prevents project deletion while a legacy conversation binding remains open", async () => {
   local.entries = [];
   local.projects[1]!.sessionIds = [];
+  local.duties = [{ ...local.duties[0]!, projectId: local.projects[1]!.id }];
   await render();
   await click("Projects");
   await openProject(local.projects[1]);
   expect(button("Remove project").disabled).toBe(true);
-  for (const duty of local.duties)
-    duty.state = "ended";
+  local.duties[0]!.state = "ended";
   await click("Refresh");
   expect(button("Remove project").disabled).toBe(false);
 });
@@ -2288,19 +2242,6 @@ describe("changing projections", () => {
     expect(find("[role=alert]").textContent).toContain("Changed or already handled");
     expect(openLocal).not.toHaveBeenCalled();
     local.sessions = [];
-    await click("Refresh");
-    expect(find(".cc-detail").textContent).toContain("Changed or already handled");
-    await click("Back");
-    expect(find(".cc-today").textContent).toContain("Checks needing attention: 1");
-    await tap(".cc-care .cc-item");
-    const projects = local.projects;
-    local.projects = [];
-    await click("Refresh");
-    expect(find(".cc-detail > small").textContent).toBe(local.duties[0]!.projectId);
-    expect(find(".cc-detail").textContent).toContain(en.dutyAuto.unavailable);
-    expect(find(".cc-detail .cc-source").disabled).toBe(true);
-    local.projects = projects;
-    local.duties = [];
     await click("Refresh");
     expect(find(".cc-detail").textContent).toContain("Changed or already handled");
     await click("Projects");
@@ -2520,42 +2461,19 @@ describe("rejected changes keep the original scope and draft", () => {
     expect(find(".cc-status").textContent).toContain("Changed or already handled");
   });
 
-  it("shows missing sources before drafting a check and stays on the project if removal was rejected", async () => {
+  it("stays on the project if removal was rejected", async () => {
     send = refuse;
     const project = local.projects[0]!;
     project.sessionIds = [];
     local.entries = [];
+    local.duties = [];
     await render();
     await click("Projects");
     await openProject();
-    await click("Draft a duty");
-    expect(find(".cc-detail").textContent).toContain("Assign a source conversation");
-    expect(button("Save draft").disabled).toBe(true);
-    await click("Back");
     await click("Remove project");
     await click("Confirm: Remove project");
     expect(find(".cc-detail h1").textContent).toBe(project.name);
     expect(mutations()).toMatchObject([{ input: { op: "removeProject", id: project.id, revision: project.revision } }]);
-  });
-
-  it("keeps the interval and deadline required and retains the edited agreement on refusal", async () => {
-    send = refuse;
-    await render();
-    await tap(".cc-care .cc-item");
-    await tap(".cc-detail details summary");
-    const interval = ".cc-detail input[type=number]";
-    const expiry = ".cc-detail input[type=datetime-local]";
-    await change(expiry, "");
-    expect(button("Save draft").disabled).toBe(true);
-    await change(expiry, "2035-01-01T13:45");
-    await change(interval, "");
-    expect(button("Save draft").disabled).toBe(true);
-    await change(interval, "90");
-    await change(note, "keep watching this build");
-    await click("Save draft");
-    expect(mutations()).toMatchObject([{ input: { op: "saveDuty", duty: { id: "duty-0", revision: 2, freshnessMs: 5400000 } } }]);
-    expect(find<HTMLTextAreaElement>(note).value).toBe("keep watching this build");
-    expect(find<HTMLInputElement>(interval).value).toBe("90");
   });
 
   it("surfaces a missing work scope instead of silently broadening memory, and keeps a refused edit", async () => {
@@ -2584,14 +2502,11 @@ describe("rejected changes keep the original scope and draft", () => {
 });
 
 describe("scoped work and responsibility", () => {
-  it("shows the project description and open incident when paused, without permitting a restart", async () => {
+  it("shows the project description and pause state without permitting a restart", async () => {
     const project = local.projects[1]!;
     project.paused = true;
     project.goal = "";
     project.description = "Improve order search";
-    const duty = local.duties[0]!;
-    duty.state = "paused";
-    local.incidents = [{ id: "fault", dutyId: duty.id, openedAtMs: Date.now(), evidence: "Timeout during search" }];
     await render();
     await click("Projects");
     const card = projectRow(project);
@@ -2599,12 +2514,7 @@ describe("scoped work and responsibility", () => {
     expect(card.textContent).toContain(project.name);
     await act(async () => card.click());
     expect(find(".cc-detail").textContent).toContain(project.description);
-    expect(button("Draft a duty").disabled).toBe(true);
-    await tap(".cc-detail .cc-group .cc-item");
-    expect(find(".cc-detail").textContent).toContain("Open incident");
-    expect(find(".cc-detail").textContent).toContain("Timeout during search");
-    expect(button("Resume").disabled).toBe(true);
-    expect(button("End").disabled).toBe(false);
+    expect(find(".cc-detail").textContent).toContain(en.state.paused);
     expect(mutations()).toEqual([]);
   });
 
@@ -2859,18 +2769,6 @@ describe("time and freshness boundaries", () => {
     expect(find(".cc-brief h1").textContent).toBe(local.sessions[1]!.question!.title);
     expect(find(".cc-brief").textContent).toContain("Decide by");
     expect(button("Return to Today").disabled).toBe(false);
-    expect(mutations()).toHaveLength(0);
-  });
-
-  it("does not mistake a blank duty expiry for a valid date without a sync timestamp", async () => {
-    await act(async () => root.render(<UndatedCouncil />));
-    await tap(".cc-care .cc-item");
-    await tap(".cc-detail details summary");
-    const expiry = ".cc-detail input[type=datetime-local]";
-    await change(expiry, "2035-01-01T13:45");
-    expect(button("Save draft").disabled).toBe(false);
-    await change(expiry, "");
-    expect(button("Save draft").disabled).toBe(true);
     expect(mutations()).toHaveLength(0);
   });
 
@@ -3766,24 +3664,25 @@ describe("automatic composer", () => {
     expect(suggestions()).toHaveLength(1);
   });
 
-  it("only opens a draft for a suggested duty and never enables monitoring", async () => {
+  it("ignores a legacy duty suggestion from an older host and dispatches normally", async () => {
     enable(local, { intent: "duty", projectId: "issue", reason: "name" });
     await render();
     await change(text, "Follow changes in the next issue");
     await click(en.submit.delegate);
-    expect(find<HTMLInputElement>(".cc-detail input").value).toBe("Follow changes in the next issue");
+    expect(find(".cc-advice").textContent).toContain(en.intentUncertain);
     expect(mutations()).toEqual([]);
+    await click(en.intentAdjust);
+    await click(en.submit.delegate);
+    expect(mutations()).toMatchObject([{ input: { op: "submit", intent: "delegate", projectId: undefined, text: "Follow changes in the next issue" } }]);
+    expect(suggestions()).toHaveLength(1);
   });
 
-  it("keeps the text when a duty lacks a clear project", async () => {
-    enable(local, { intent: "duty" });
+  it("treats monitoring wording as ordinary dispatch after retiring the care workflow", async () => {
     await render();
     await change(text, "Keep an eye on the print queue");
-    await click(en.submit.duty);
-    expect(container.querySelector(projectPicker)).toBeNull();
-    expect(find(".cc-advice").textContent).toContain(en.dutyProject);
-    expect(find<HTMLTextAreaElement>(text).value).toBe("Keep an eye on the print queue");
-    expect(mutations()).toEqual([]);
+    expect(find(".cc-compose .cc-primary").textContent).toBe(en.submit.delegate);
+    await click(en.submit.delegate);
+    expect(mutations()).toMatchObject([{ input: { op: "submit", intent: "delegate", projectId: undefined, text: "Keep an eye on the print queue" } }]);
   });
 
   it.each(["error", "session", "stale", "ambiguous"])("asks for clarification after %s without guessing or retrying", async (reason) => {

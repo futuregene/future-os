@@ -15,7 +15,6 @@ import { Composer } from "./Composer";
 import { CouncilIcon } from "./CouncilIcon";
 import { RecentDecisions } from "./DecisionHistory";
 import { Generating } from "./Discovery";
-import { DutyDetail, DutyForm, DutyList } from "./Duties";
 import { EntryDetail, Receipts } from "./Entries";
 import { owner } from "./navigation";
 import { runningSessions } from "./orbitState";
@@ -62,7 +61,7 @@ interface Props {
 function DetailPage({ desk, detail }: { desk: Desk; detail: Exclude<Detail, { kind: "review" }> }) {
   const { t } = useTranslation("council");
   const { board } = desk;
-  const { entries, duties, projects, sessions } = board.snapshot;
+  const { entries, projects, sessions } = board.snapshot;
   const unavailable = <p>{t("conflict")}</p>;
   switch (detail.kind) {
     case "session": {
@@ -73,19 +72,6 @@ function DetailPage({ desk, detail }: { desk: Desk; detail: Exclude<Detail, { ki
       const item = projects.find(p => p.id === detail.id);
       return item ? <ProjectDetail desk={desk} project={item} /> : unavailable;
     }
-    case "duty": {
-      const item = duties.find(d => d.id === detail.id);
-      return item ? <DutyDetail desk={desk} duty={item} /> : unavailable;
-    }
-    case "draft": return <DutyForm desk={desk} projectId={detail.projectId} title={detail.title} />;
-    case "duties": return (
-      <>
-        <h1>{t("duties")}</h1>
-        <p>{t(board.snapshot.runHealth ? "dutyAuto.intro" : "dutyHint")}</p>
-        <DutyList desk={desk} duties={duties} />
-        {projects.map(p => <Row key={p.id} title={p.name} note={t("intent.duty")} onClick={() => desk.go({ kind: "draft", projectId: p.id, title: "" })} />)}
-      </>
-    );
     case "activity": return <ActivityList desk={desk} />;
     case "decisions": return <RecentDecisions desk={desk} />;
     case "receipts": return <Receipts desk={desk} />;

@@ -203,13 +203,13 @@ it("keeps each legacy duty request locked by ID across restarts and revision cha
   host.receipts = [{ requestId: "old-0", status: "rejected", detail: "COUNCIL_EXPIRED" }];
   await restart();
   expect(council.locked(end)).toBe(false);
-  expect(council.notice).toBe("dutyExpired");
+  expect(council.notice).toBe("expiredRequest");
   ipc.mockRejectedValueOnce(new Error("COUNCIL_EXPIRED"));
   await act(async () => {
     await council.mutate(resume);
   });
   expect(council.locked(end)).toBe(false);
-  expect(council.notice).toBe("dutyExpired");
+  expect(council.notice).toBe("expiredRequest");
   ipc.mockRejectedValueOnce(new Error("COUNCIL_EXPIRED_UNKNOWN"));
   await act(async () => {
     await council.mutate(resume);
@@ -289,19 +289,16 @@ it("restores an unsent answer only to its pairing and question, without persisti
   expect(reopen(keyA).pending.size).toBe(0);
 });
 
-it("a saved duty can clear only its own draft, not another with the same edited title", async () => {
+it("drops retired duty editor drafts and turns a legacy composer duty draft into a note", async () => {
   const storage = await storageKey("alpha", "", host.scopeId);
   const book = new Book(host.scopeId, storage, vi.fn());
-  const a = JSON.stringify(["duty", "project", null, null, "A"]);
-  const b = JSON.stringify(["duty", "project", null, null, "B"]);
-  const fields = { title: "Watch", sourceId: "s", target: "prod", check: "probe", freshnessMs: 60_000, expiresAtMs: 500_000 };
-  book.drafts.set(a, { ...fields, target: "test" });
-  book.drafts.set(b, fields);
-  book.reserve({ op: "saveDuty", duty: { projectId: "project", ...fields } }, "duty-id");
-  book.reconcile([{ requestId: "duty-id", status: "saved" }]);
+  const duty = JSON.stringify(["duty", "project", null, null, "Watch"]);
+  const composer = JSON.stringify(["composer", "project"]);
+  book.drafts.set(duty, { title: "Watch", sourceId: "s", target: "prod", check: "probe", freshnessMs: 60_000, expiresAtMs: 500_000 });
+  book.drafts.set(composer, { intent: "duty", text: "Keep an eye on print", involvement: "delegate", phase: "implement", accept: "", model: "", refs: [] });
   const reopened = new Book(host.scopeId, storage, vi.fn());
-  expect(reopened.drafts.get(a)).toMatchObject({ target: "test" });
-  expect(reopened.drafts.get(b)).toBeUndefined();
+  expect(reopened.drafts.has(duty)).toBe(false);
+  expect(reopened.drafts.get(composer)).toMatchObject({ intent: "idea", text: "Keep an eye on print" });
 });
 
 it("refuses dispatch without a durable reservation and does not replace corrupt data", async () => {
@@ -487,7 +484,7 @@ it("does not start a second poll while the first host read is pending", async ()
   }
 });
 
-it("protects both identical duty drafts across logout when a reservation cannot identify one editor", async () => {
+it("drops legacy duty editor drafts across restart without touching ordinary unsent work", async () => {
   const storage = await storageKey("alpha", "", host.scopeId);
   const book = new Book(host.scopeId, storage, vi.fn());
   const keys = ["Watch A", "Watch B"].map(title => JSON.stringify(["duty", "issue", null, null, title]));
@@ -495,15 +492,9 @@ it("protects both identical duty drafts across logout when a reservation cannot 
   for (const editor of keys)
     book.drafts.set(editor, fields);
   book.drafts.set(key, { ...initial, text: "ordinary unsent work" });
-  expect(book.reserve({ op: "saveDuty", duty: { projectId: "issue", ...fields } }, "ambiguous")).toMatchObject({ draftKey: undefined });
   book.clearUnsent();
   const reopened = new Book(host.scopeId, storage, vi.fn());
-  expect(reopened.receiptPage()).toEqual({ receiptIds: ["ambiguous"] });
   expect(reopened.drafts.has(key)).toBe(false);
-  for (const editor of keys)
-    expect(reopened.drafts.get(editor)).toEqual(fields);
-  reopened.reconcile([{ requestId: "ambiguous", status: "rejected" }]);
-  reopened.clearUnsent();
   for (const editor of keys)
     expect(reopened.drafts.has(editor)).toBe(false);
 });

@@ -138,6 +138,13 @@ export class Book {
     for (const [key, draft] of journal.drafts) {
       if (typeof key !== "string" || this.records.has(key) || typeof draft?.version !== "string" || !draft.version || !validDraft(key, draft.value))
         throw new Error("invalid_draft");
+      // Retired duty editors have no UI. A legacy composer draft stays a note,
+      // never making an unexpected run under a mode the user can no longer see.
+      if (key.startsWith("[\"duty\","))
+        continue;
+      const value = draft.value as { intent?: string };
+      if (key.startsWith("[\"composer\",") && value.intent === "duty")
+        draft.value = { ...value, intent: "idea" };
       this.records.set(key, draft);
     }
     const seen = new Set<string>();

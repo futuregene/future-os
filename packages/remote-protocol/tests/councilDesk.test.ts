@@ -33,7 +33,8 @@ describe('Council desk shortcuts', () => {
   it('does not require users to choose a mode before writing', () => {
     expect(councilLocalIntent('只记录这个想法：把封面换成风景')).toBe('idea');
     expect(councilLocalIntent('先聊方案，不要修改文件')).toBe('explore');
-    expect(councilLocalIntent('Keep an eye on build health')).toBe('duty');
+    expect(councilLocalIntent('Keep an eye on build health')).toBe('delegate');
+    expect(councilLocalIntent('长期照看这个项目')).toBe('delegate');
     expect(councilLocalIntent('帮我写一份露营清单')).toBe('delegate');
   });
   it('does not carry authority or an old project suggestion over a scope or permission change', () => {
@@ -46,6 +47,7 @@ describe('Council desk shortcuts', () => {
       { suggestion: { ...choice, intent: undefined } }, { suggestion: { ...choice, decider: false } }]) {
       expect(councilAutoIntent(view, { ...reply, ...change }, 'Print')).toBeUndefined();
     }
+    expect(councilAutoIntent(view, { ...reply, suggestion: { ...choice, intent: 'duty' } }, 'Print')).toBeUndefined();
     expect(councilAutoIntent(view, reply, '只讨论')).toBeUndefined();
     expect(councilAutoIntent(view, reply, 'Print', 'b')).toBeUndefined();
     expect(councilAutoIntent(view, undefined, 'Print')).toBeUndefined();

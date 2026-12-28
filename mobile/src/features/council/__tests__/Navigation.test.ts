@@ -401,10 +401,10 @@ test("long lists reveal more items and activity avoids duplicating a running wor
   await press("Receipts"); expect(messages()).toContain("No receipts");
 });
 
-test("home speaks only about confirmed events, inactive duties and the selected project", async () => {
+test("home speaks only about confirmed events, snoozes and the selected project", async () => {
   setResponse({ ...response, sessions: [] });
-  await mount(screen()); expect(messages()).toContain("1 result ›");
-  setResponse({ ...response, entries: [] }); await more("refresh"); expect(messages()).toContain("1 duty · check 1");
+  await mount(screen()); expect(messages()).toContain("Latest results"); expect(messages()).not.toContain("duty");
+  setResponse({ ...response, entries: [] }); await more("refresh"); expect(messages()).toContain("Nothing needs your decision right now."); expect(messages()).not.toContain("duty");
   const { sessions } = councilScene(false);
   setResponse({ ...response, sessions, attention: [{ sessionId: "cover", questionId: "cover-1", untilMs: Date.now() + 1000 }] });
   await more("refresh"); expect(messages()).toContain("Snoozed 1 ›");
@@ -448,17 +448,13 @@ test("status probes discard late responses and settings do not attribute a confi
   expect(messages()).toContain("Cannot verify host");
 });
 
-test("hardware back leaves the current route once; a paused project with a missing source cannot restart a duty", async () => {
+test("hardware back leaves the current route once and then exits the paused workspace", async () => {
   const back = jest.spyOn(BackHandler, "addEventListener");
   const go = () => act(() => { back.mock.calls.at(-1)![1]({ type: "hardwareBackPress", timeStamp: 10 }); });
   response.agentAvailable = false;
   response.projects[0]!.paused = true;
-  const duty = response.duties[0]!;
-  Object.assign(duty, { lastCheckMs: 1234, sourceId: "gone", coverage: "fresh", health: "healthy" });
-  response.duties.push({ ...duty, id: "paused", title: "Paused duty", state: "paused" });
-  await mount(screen()); expect(messages()).toContain("The assistant is offline. New work and replies are paused."); await more("duties");
-  await openCard("Preflight check"); expect(messages()).toContain("gone"); go();
-  await openCard("Paused duty"); expect(action("Resume").props.disabled).toBe(true); go(); go();
+  await mount(screen()); expect(messages()).toContain("The assistant is offline. New work and replies are paused.");
+  await tab(1); await openCard("Trail journal"); go();
   expect(props.onBack).not.toHaveBeenCalled(); go(); expect(props.onBack).toHaveBeenCalledTimes(1);
   expect(mutations()).toEqual([]);
 });

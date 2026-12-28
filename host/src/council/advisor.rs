@@ -212,8 +212,8 @@ pub(super) async fn automatic(
         return Ok(());
     }
     let mut questions = vec![decider::Question {
-        instruction: "What does the user want now? Distinguish discussion from implementation. Do not choose execution for planning, advice, a note or a standing duty. Abstain on mixed or unclear requests.".to_string(),
-        options: ["Complete a concrete task now, within the existing permissions", "Discuss, compare or plan only; no changes", "Save an idea or note without starting work", "Draft a recurring duty to be confirmed later"].map(str::to_owned).into(),
+        instruction: "What does the user want now? Distinguish discussion from implementation. Do not choose execution for planning, advice or a note. Abstain on mixed or unclear requests.".to_string(),
+        options: ["Complete a concrete task now, within the existing permissions", "Discuss, compare or plan only; no changes", "Save an idea or note without starting work"].map(str::to_owned).into(),
     }];
     // A name mentioned in the request is evidence, not a destination. Ask
     // about all projects unless the composer is already inside one.
@@ -276,7 +276,7 @@ pub(super) async fn automatic(
     else {
         return Ok(());
     };
-    let modes = ["delegate", "explore", "idea", "duty"];
+    let modes = ["delegate", "explore", "idea"];
     let Some(intent) = answer[0].and_then(|index| modes.get(index)) else {
         return Ok(());
     };
