@@ -1006,7 +1006,33 @@ async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
     }
     // From here the write is committed. A stale read is never evidence of a
     // rejection: keep the device's original ID for explicit reconciliation.
-    let result = snapshot(&who, local, String::new(), Some(receipt), Vec::new(), 0).await;
+    // The monitor can forward this same update while the response snapshot is
+    // in flight, bumping the page epoch. A local reader has no epoch-qualified
+    // cache to fence, so retry the consistency snapshot instead of reporting
+    // the committed write as COUNCIL_UNKNOWN. Paired readers keep the
+    // committed-but-unknown response and reconcile under their original ID.
+    let mut result = Ok(Value::Null);
+    for attempt in 0..4 {
+        result = snapshot(
+            &who,
+            local,
+            String::new(),
+            Some(receipt.clone()),
+            Vec::new(),
+            0,
+        )
+        .await;
+        let retry = local
+            && matches!(
+                result.as_ref().err().map(String::as_str),
+                Some("COUNCIL_STALE" | "COUNCIL_STORAGE")
+            )
+            && attempt < 3;
+        if !retry {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     if let Some(turn) = turn {
         chat::launch(who, turn, result.as_ref().ok());
     }

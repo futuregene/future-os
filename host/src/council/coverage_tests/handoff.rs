@@ -7,7 +7,7 @@ use tokio::sync::oneshot;
 /// 52044653514: the failing test body took 17.3 s and hit a 5 s wait; the same
 /// lane has measured 20-24 s for one store setup, see `runtime.rs`). Keep this
 /// well above that variance; a genuinely missing RPC still fails the test.
-const RPC_WAIT: Duration = Duration::from_secs(60);
+pub(super) const RPC_WAIT: Duration = Duration::from_secs(60);
 
 pub(super) fn submit(id: &str) -> Value {
     json!({"op":"submit","requestId":id,"sessionId":"s","phase":"plan","intent":"explore","text":"Compare search options","accept":"Preserve order"})
