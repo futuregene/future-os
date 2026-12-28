@@ -2,7 +2,8 @@ import { useMemo, useState, type ReactNode } from "react";
 import { ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { Archive, PackageOpen, ScrollText } from "lucide-react-native";
 import { councilOutcomes, councilProjectIdeas, councilProjectList, type CouncilEntry, type CouncilProject } from "@future-os/remote-protocol";
-import { IdeaList, Suggestions, type useDiscovery } from "./Discovery";
+import { Suggestions, type useDiscovery } from "./Discovery";
+import { IdeaList } from "./IdeaList";
 import { Examples, type ExampleState } from "./GettingStarted";
 import { SelectionSheet } from "../../components/SelectionSheet";
 import { Action, Card, Content, Disclosure, Field, Pick, labels, time, useFleetOutline, useInk, useStyles, useWords } from "./ui";
@@ -151,8 +152,7 @@ export function Board({ c, push, tab, scan, reader, covered, setTab, examplesHid
       sorted={order => councilProjectList(data, order).map(project => ({ key: project.id, project, open: () => push({ page: "project", projectId: project.id }) }))} />
     {data.discovery && <Suggestions c={c} scan={scan} />}
     {!!ideas.length && <View testID="council-project-ideas" style={s.group}>
-      <Text style={s.title}>{w("建议创建的项目", "Suggested projects")}</Text>
-      <Text style={s.hint}>{w("按标题和文件夹整理。确认后才会创建，不移动原会话。", "Grouped by title and folder. Confirm to create a project. History stays in place.")}</Text>
+      <Text style={s.title}>{w("项目建议", "Project suggestions")} · {ideas.length}</Text>
       <IdeaList c={c} groups={ideas} />
     </View>}
     {!!unassigned.length && <Disclosure label={`${w("未归属的会话", "Unassigned conversations")} · ${unassigned.length}`}>

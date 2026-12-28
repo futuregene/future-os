@@ -5,7 +5,7 @@ import { FolderPlus, ShieldAlert } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { formatDateTime } from "../../lib/date";
-import { DiscoverySummary, ProjectIdeas } from "./Discovery";
+import { ProjectIdeas } from "./Discovery";
 import { DutyList } from "./Duties";
 import { HistoryPager } from "./HistoryPager";
 import { Memory } from "./Memory";
@@ -98,7 +98,6 @@ export function Projects({ desk }: { desk: Desk }) {
           {projects.map(project => <ProjectCard key={project.id} project={project} desk={desk} />)}
         </div>
       )}
-      {desk.discovery && <DiscoverySummary discovery={desk.discovery} />}
       <ProjectIdeas desk={desk} />
       <FilingSuggestions desk={desk} />
       {!!unassigned.length && (
@@ -202,7 +201,7 @@ export function ProjectDetail({ desk, project }: { desk: Desk; project: CouncilP
           <Confirm
             key={JSON.stringify([revision, snapshot.decider.revision, desk.discovery.data.generation])}
             label={t("manual.find")}
-            detail={[board.host, name, t("manual.replace"), snapshot.decider.enabled && t("decider.history")].filter(Boolean).join(" · ")}
+            detail={[board.host, name, t(snapshot.decider.enabled ? "scan.notice" : "manual.replace")].join(" · ")}
             disabled={paused || desk.discovery.disabled}
             onConfirm={() => desk.discovery!.run({ action: "restart", projectId: id, projectRevision: revision })}
           />

@@ -1,6 +1,6 @@
 import type { CouncilMemory, CouncilPhase, CouncilProject } from "@future-os/remote-protocol";
 import { useState } from "react";
-import { deciderHistory, useCouncilConfirm } from "./Decider";
+import { scanNotice, useCouncilConfirm } from "./Decider";
 import { Text, View } from "react-native";
 import { Action, Card, Content, Disclosure, Field, Pick, confirmAction, labels, time, useStyles, useWords } from "./ui";
 import { isResult, projectFor, questions, type ScreenProps } from "./routes";
@@ -82,9 +82,7 @@ function FindRelated({ c, project, find }: Pick<ScreenProps, "c"> & { project: C
   const disabled = !find || project.paused || c.locked || !c.data.agentAvailable;
   const ask = useCouncilConfirm(c, disabled);
   function confirm() {
-    const message = [project.name,
-      w("只查找未归档、未归属的会话。将替换上次建议。确认加入前不会改动会话归属。", "Search unarchived, unassigned conversations only. This replaces previous suggestions. Nothing moves or joins the project until you confirm."),
-      c.data.decider?.enabled ? deciderHistory(w) : w("在工作电脑上查找。", "The search runs on your work computer.")];
+    const message = [project.name, c.data.decider?.enabled ? scanNotice(w) : w("将替换上次建议。", "This replaces previous suggestions.")];
     ask(label, message.join("\n"), () => find!(project));
   }
   return <View style={s.inset}>

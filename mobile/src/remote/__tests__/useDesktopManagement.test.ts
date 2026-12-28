@@ -42,7 +42,7 @@ test("Council pins the machine, pages reads and never retries an uncertain answe
 test.each(["start", "restart"] as const)("a paid discovery %s is sent once even on timeout; polls still use paged reads", async action => {
   const h = mount();
   try {
-    const scan = { op: "discoverProjects", scopeId: "scope", action, generation: "", flashRevision: 7 } as const;
+    const scan = { op: "discoverProjects", scopeId: "scope", action, generation: "", discoveryRevision: 7 } as const;
     h.request.mockRejectedValueOnce(new Error("timeout"));
     await expect(h.api.councilRequest("default", scan)).rejects.toThrow("timeout");
     expect(h.request).toHaveBeenCalledWith({ type: "council_request", councilRequest: scan }, "settings", 60_000);

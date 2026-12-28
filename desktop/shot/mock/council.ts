@@ -332,7 +332,8 @@ export function councilShot(input: CouncilRequest, host = "local"): CouncilSnaps
       state.autoOrganize = false;
     }
     if (flashScan === "1" || flashScan === "ready") {
-      state.flashDiscovery = true;
+      state.defaultDiscovery = true;
+      state.addSuggestedProjects = true;
       state.decider = { enabled: true, revision: 1 };
     }
     if (params.has("suggestions") || state.decider) {
@@ -340,7 +341,7 @@ export function councilShot(input: CouncilRequest, host = "local"): CouncilSnaps
       const session = { id: "map", title: params.get("lang") === "en" ? "Trail map annotations" : "步道地图标注", cwd: "studio", updatedAtMs: state.sessions[0]!.updatedAtMs, status: "idle" as const, submitStamp: "map-v1" };
       state.discovery = {
         state: flashScan === "1" ? "new" : "ready",
-        method: flashScan === "ready" ? "flash" : undefined,
+        method: flashScan === "ready" ? "defaultModel" : undefined,
         generation: "spring",
         total: 1,
         processed: 1,
@@ -354,6 +355,32 @@ export function councilShot(input: CouncilRequest, host = "local"): CouncilSnaps
         pages: 1,
         groups: [{ name: project.name, projectId: project.id, projectRevision: project.revision, generation: "spring", workstreams: project.workstreams!.map(s => s.name), sessions: [session] }],
       };
+    }
+    if (state.addSuggestedProjects) {
+      const en = params.get("lang") === "en";
+      const scan = state.discovery!;
+      const batch = (name: string, size: number, offset = 0) => ({
+        name,
+        generation: scan.generation,
+        sessions: Array.from({ length: size }, (_, i) => {
+          const id = `${name}-${offset + i + 1}`;
+          return { id, title: `${name} · ${en ? "Design review" : "设计评审"} ${offset + i + 1}`, cwd: name, updatedAtMs: state.sessions[0]!.updatedAtMs, status: "idle" as const, submitStamp: `${id}-v1` };
+        }),
+      });
+      scan.groups = [
+        batch("FutureOS", 32),
+        batch(en ? "City walks" : "城市漫游", 16),
+        batch(en ? "Studio website" : "工作室官网", 12),
+        batch("FutureOS", 32, 32),
+        batch(en ? "Reading club" : "读书会", 9),
+        batch("FutureOS", 29, 64),
+        batch(en ? "Field recordings" : "田野录音", 6),
+      ];
+      scan.count = scan.groups.length;
+      scan.minNewSessions = 3;
+      scan.pages = Math.ceil(scan.count / 4);
+      scan.total = scan.processed = scan.groups.reduce((n, group) => n + group.sessions.length, 0);
+      scan.messages = scan.total * 2;
     }
     if (controls)
       controlExample(state, params.get("lang") === "en");
@@ -452,28 +479,38 @@ export function councilShot(input: CouncilRequest, host = "local"): CouncilSnaps
     const { name, description, goal, brief, paused } = input;
     state.projects.unshift({ id: `project-${state.projects.length}`, name, goal, description, brief, paused, sessionIds: [], revision: 1, participation: "decisions", workstreamRevision: 0 });
   }
-  if (input.op === "discoverProjects" && state.flashDiscovery && input.action !== "poll") {
+  if (input.op === "discoverProjects" && state.defaultDiscovery && input.action !== "poll") {
     const scan = state.discovery!;
     scan.state = input.action === "skip" ? "skipped" : "ready";
-    scan.method = input.flashRevision !== undefined && input.flashRevision === state.decider?.revision && state.decider.enabled ? "flash" : undefined;
+    scan.method = input.discoveryRevision !== undefined && input.discoveryRevision === state.decider?.revision && state.decider.enabled ? "defaultModel" : undefined;
   }
   if (input.op === "discoverProjects" && input.action === "restart") {
     const scan = state.discovery!;
     const project = state.projects.find(p => p.id === input.projectId) ?? state.projects[0]!;
     scan.generation = `${scan.generation}-next`;
     scan.targetId = input.projectId;
-    scan.groups = scan.groups.map(group => ({ ...group, generation: scan.generation, name: project.name, projectId: project.id, projectRevision: project.revision, workstreams: project.workstreams?.map(s => s.name) }));
+    scan.groups = scan.groups.map(group => state.addSuggestedProjects && !input.projectId
+      ? { name: group.sessions[0]!.cwd, sessions: group.sessions, generation: scan.generation }
+      : { ...group, generation: scan.generation, name: project.name, projectId: project.id, projectRevision: project.revision, workstreams: project.workstreams?.map(s => s.name) });
   }
-  if (input.op === "createFromSessions" && input.projectId) {
-    const project = state.projects.find(p => p.id === input.projectId)!;
-    const scan = state.discovery!;
-    for (const session of scan.groups[0]!.sessions) {
-      project.sessionIds.push(session.id);
-      state.sessions.push(session);
+  if ((input.op === "createFromSessions" || input.op === "addSuggestedProjects") && state.discovery) {
+    const scan = state.discovery;
+    for (const group of input.op === "createFromSessions" ? [input] : input.groups) {
+      let project = state.projects.find(p => p.id === group.projectId);
+      if (!project) {
+        project = { id: `project-${state.projects.length}`, name: group.name, goal: "", description: "", brief: "", paused: false, sessionIds: [], revision: 0, participation: "decisions", workstreamRevision: 0 };
+        state.projects.unshift(project);
+      }
+      const ids = new Set(group.sessions.map(s => s.id));
+      for (const session of scan.groups.flatMap(g => g.sessions).filter(s => ids.has(s.id))) {
+        project.sessionIds.push(session.id);
+        state.sessions.push(session);
+      }
+      project.revision++;
+      scan.groups = scan.groups.filter(g => !g.sessions.some(s => ids.has(s.id)));
     }
-    project.revision++;
-    scan.count = 0;
-    scan.groups = [];
+    scan.count = scan.groups.length;
+    scan.pages = Math.ceil(scan.count / 4);
   }
   if (input.op === "improvement") {
     const item = state.improvements?.find(i => i.id === input.id && i.revision === input.revision);
@@ -509,6 +546,11 @@ export function councilShot(input: CouncilRequest, host = "local"): CouncilSnaps
       duty.state = input.action === "pause" ? "paused" : input.action === "end" ? "ended" : "active";
   }
   const result = structuredClone(state);
+  if (result.discovery?.state === "ready" && result.addSuggestedProjects) {
+    const scan = result.discovery;
+    scan.page = input.op === "discoverProjects" ? input.page ?? 0 : 0;
+    scan.groups = input.op === "discoverProjects" ? scan.groups.slice(scan.page * 4, scan.page * 4 + 4) : [];
+  }
   if (result.discovery?.state === "new" || result.discovery?.state === "skipped")
     Object.assign(result.discovery, { generation: "", total: 0, processed: 0, messages: 0, count: 0, pages: 0, groups: [] });
   if (next && state.enabled) {

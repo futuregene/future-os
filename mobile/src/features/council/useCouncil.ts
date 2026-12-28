@@ -10,7 +10,7 @@ import { labels, useWords, type Words } from "./ui";
 export function problem(w: Words, code: string, mutation?: CouncilMutation) {
   if (mutation?.op === "submit" && mutation.sessionId && (code === "COUNCIL_STALE" || code === "COUNCIL_CONFLICT"))
     return w("草稿已保留。请核对会话是否有新问题或已换项目，再决定是否发送。", "Your draft is saved. Check for a new question or a change of project before sending again.");
-  if (mutation?.op === "createFromSessions" && /CONFLICT|STALE|NOT_FOUND/.test(code))
+  if ((mutation?.op === "createFromSessions" || mutation?.op === "addSuggestedProjects") && /CONFLICT|STALE|NOT_FOUND/.test(code))
     return w("项目或会话已变更，请重新核对名称和所选会话。", "The project or conversations changed. Check the name and selection again.");
   if (code === "COUNCIL_EXPIRED") return w("这项照看已到期。如需继续，请重新拟定并设置新的到期时间。", "This duty has expired. Revise the draft and set a new expiry to continue.");
   if (/CONFLICT|STALE|REVISION|CHANGED/.test(code)) return w("内容已变更或已处理，请刷新后核对。草稿已保留。", "Changed or already handled. Refresh to compare. Your draft is retained.");
