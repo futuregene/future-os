@@ -2,6 +2,7 @@
 //! subscriber; an owned file guard is opened only after acquiring instance ownership.
 mod file;
 mod format;
+mod panic_line;
 
 use std::{
     collections::HashMap,
@@ -258,6 +259,9 @@ fn open_with_state(
     let sink = Arc::new(sink);
     sinks.insert(component, sink.clone());
     drop(sinks);
+    if component == Component::Agent {
+        panic_line::install(&actual_path, &state);
+    }
     let guard = FileGuard {
         state,
         component,

@@ -1206,6 +1206,66 @@ async fn connect_that_never_answered(address: &str) -> ConnectionError {
     ConnectionError::Transport(error)
 }
 
+/// Build a transport failure with a chosen `io::ErrorKind` through the production
+/// connect classifier, so the local-absence rule is tested without a platform.
+async fn connect_failing_with(address: &str, kind: std::io::ErrorKind) -> ConnectionError {
+    let error = transport::connect_channel_with_connector(
+        Some(address),
+        Duration::from_millis(200),
+        |_| {
+            let result: Result<
+                tonic::transport::Channel,
+                Box<dyn std::error::Error + Send + Sync>,
+            > = Err(Box::new(std::io::Error::new(kind, "nothing listens there")));
+            std::future::ready(result)
+        },
+    )
+    .await
+    .err()
+    .expect("a failing connector cannot produce a channel");
+    ConnectionError::Transport(error)
+}
+
+/// "The local Agent is not running" is only the local endpoint with nothing
+/// listening on it. Reporting a readiness timeout, an IPC timeout or a remote
+/// endpoint as not running would turn a real connection fault into a misleading
+/// hint.
+#[tokio::test]
+async fn local_agent_not_running_is_a_local_endpoint_with_nothing_listening() {
+    let missing = connect_failing_with("auto", std::io::ErrorKind::NotFound).await;
+    assert!(local_agent_not_running("auto", &missing));
+    assert!(local_agent_not_running("", &missing));
+    assert!(
+        !local_agent_not_running("10.0.0.5:50051", &missing),
+        "a remote endpoint stays a remote connection failure"
+    );
+
+    let refused =
+        connect_failing_with("127.0.0.1:50051", std::io::ErrorKind::ConnectionRefused).await;
+    assert!(local_agent_not_running("127.0.0.1:50051", &refused));
+    let timed_out = connect_that_never_answered("127.0.0.1:50051").await;
+    assert!(
+        local_agent_not_running("127.0.0.1:50051", &timed_out),
+        "an empty loopback port is a timeout on Windows and still means no Agent"
+    );
+    let ipc_timeout = connect_that_never_answered("http://127.0.0.1:12345").await;
+    assert!(
+        !local_agent_not_running("auto", &ipc_timeout),
+        "a timeout on local IPC is not a missing endpoint"
+    );
+    assert!(!local_agent_not_running(
+        "auto",
+        &ConnectionError::Unverified("readiness timed out".into())
+    ));
+    assert!(!local_agent_not_running(
+        "127.0.0.1:50051",
+        &ConnectionError::Incompatible {
+            agent_version: Some("0.0.1".into()),
+            reason: "version mismatch".into(),
+        }
+    ));
+}
+
 /// An endpoint this host serves that never answered is this host's to fill, on
 /// every platform. Treating only an immediate refusal as "nothing is there" made
 /// the serving mode unusable on a Windows runner, where the same empty loopback

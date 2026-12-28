@@ -238,9 +238,24 @@ async fn list_sessions(
     parent: Option<&str>,
     out: &Output,
 ) -> Result<(), String> {
-    let client = RunClient::new(&grpc_addr());
-    // Not wrapped in try/catch — errors propagate to main().catch.
-    let data = client.list_sessions().await?;
+    let addr = grpc_addr();
+    let client = RunClient::new(&addr);
+    // Not wrapped in try/catch — errors propagate to main().catch. A local
+    // endpoint with nothing listening is "the Agent is not running", not a
+    // transport failure the user has to decode.
+    let data = client.list_sessions_detailed().await.map_err(|error| {
+        if error.connection.as_ref().is_some_and(|connection| {
+            future_rpc::connection::local_agent_not_running(&addr, connection)
+        }) {
+            format!(
+                "No local Future Agent is running. Start it with `future agent` or open \
+                 FutureOS, then retry; run `future doctor` to check the environment. ({})",
+                error.message
+            )
+        } else {
+            error.message
+        }
+    })?;
     // `const { sessions } = await client.listSessions();`
     let sessions: Vec<Value> = data
         .get("sessions")
@@ -2182,6 +2197,46 @@ mod tests {
         // Not wrapped in HANDLED_EXIT — the transport error propagates.
         let err = session(Some("list"), &[], &out).await.unwrap_err();
         assert_ne!(err, crate::HANDLED_EXIT);
+    }
+
+    /// A local endpoint nothing listens on says the Agent is not running and
+    /// how to start it, instead of surfacing only the raw transport error.
+    #[tokio::test]
+    async fn list_sessions_reports_local_agent_not_running() {
+        let _guard = crate::test_env::lock_env().await;
+        let _env = crate::test_env::EnvGuard::set(&[(
+            "FUTURE_AGENT_GRPC_ADDR",
+            std::ffi::OsString::from("auto"),
+        )])
+        .with_temp_home();
+        let (out, _cap) = Output::memory();
+        let err = session(Some("list"), &[], &out).await.unwrap_err();
+        assert!(
+            err.contains("No local Future Agent is running"),
+            "the message must name the missing local Agent: {err}"
+        );
+        assert!(err.contains("future agent"), "{err}");
+        assert!(err.contains("future doctor"), "{err}");
+        assert_ne!(err, crate::HANDLED_EXIT);
+    }
+
+    /// A genuine Agent error is not rewritten as "not running": only a local
+    /// endpoint with nothing listening gets that explanation.
+    #[tokio::test]
+    async fn list_sessions_keeps_real_agent_errors_separate() {
+        let _guard = crate::test_env::lock_env().await;
+        let mut agent = crate::test_server::MockAgent::default();
+        agent
+            .fail_with
+            .insert("list_sessions".to_string(), "database is busy".to_string());
+        let (_agent, _env) = mock_env(agent).await;
+        let (out, _cap) = Output::memory();
+        let err = session(Some("list"), &[], &out).await.unwrap_err();
+        assert_eq!(err, "database is busy");
+        assert!(
+            !err.contains("No local Future Agent is running"),
+            "a command failure must not be reported as a missing Agent: {err}"
+        );
     }
 
     /// A session whose recorded prompt settings exist reports them; the default
