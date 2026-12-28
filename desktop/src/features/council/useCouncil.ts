@@ -74,7 +74,9 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
   const prior = page ? position?.results : undefined;
   const snapshot = useMemo(() => current?.snapshot && councilResultWindow(current.snapshot, prior), [current?.snapshot, prior]);
   const setPage = (n: number, appendResults = false) => setPosition({
-    project, page: n, book: current?.book,
+    project,
+    page: n,
+    book: current?.book,
     results: appendResults && snapshot ? councilResultHistory(snapshot) : undefined,
   });
   const epochRef = useRef(0);

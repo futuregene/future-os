@@ -45,11 +45,11 @@ export function Results({ desk, active }: { desk: Desk; active: boolean }) {
   const replies = excerpts.filter(matches);
   const available = previews.filter(matches);
   const { snapshot, page, setPage, problem, busy, memoryProject } = desk.board;
-  const end = useRef<HTMLDivElement>(null);
+  const endRef = useRef<HTMLDivElement>(null);
   const pending = (snapshot.historyPage ?? 0) !== page;
   const more = !!snapshot.moreHistory && !!(results.length || available.length || replies.length);
   useEffect(() => {
-    const marker = end.current;
+    const marker = endRef.current;
     if (!marker || !active || !more || pending || busy || problem || memoryProject || typeof IntersectionObserver === "undefined")
       return;
     let observing = true;
@@ -109,7 +109,7 @@ export function Results({ desk, active }: { desk: Desk; active: boolean }) {
           </div>
         </section>
       )}
-      {more && <div ref={end} data-results-end="" role="status">{pending && !problem && t("checking")}</div>}
+      {more && <div ref={endRef} data-results-end="" role="status">{pending && !problem && t("checking")}</div>}
     </section>
   );
 }
