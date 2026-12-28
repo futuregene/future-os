@@ -4,6 +4,15 @@ use tokio::sync::oneshot;
 
 #[tokio::test]
 async fn same_send_answers_or_starts_once_and_keeps_real_worker_and_quote_boundaries() {
+    exercise_handoff(false).await;
+}
+
+#[tokio::test]
+async fn multi_milestone_work_creates_and_reuses_one_project_on_replay() {
+    exercise_handoff(true).await;
+}
+
+async fn exercise_handoff(ongoing: bool) {
     let _home = TestHome::new("chat-unified");
     let (server, mock, who) = start().await;
     let reply = call(
@@ -24,11 +33,22 @@ async fn same_send_answers_or_starts_once_and_keeps_real_worker_and_quote_bounda
     let rows = settled(&who, field(&first["receipt"], "entryId").unwrap()).await;
     assert_eq!(rows[1]["text"], "Keep the legend. A private alternative.");
     assert!(mock.requests_of("new_session").is_empty());
-    let mut task = input("work", "Prepare the cover as a PDF. Do not publish it.");
+    let mut task = input(
+        "work",
+        if ongoing {
+            "Build a news aggregator in phases: deduplicate feeds, add a dashboard and maintain it. Do not deploy."
+        } else {
+            "Compare 30 Hacker News stories with their sources, group by theme and prepare a single digest. Do not publish it."
+        },
+    );
     task["quotes"] = json!([{"id":rows[1]["id"],"revision":1,"excerpt":"Keep the legend."}]);
     answer(
         &server,
-        r#"{"start":{"instruction":"Prepare the cover","project":0}}"#,
+        if ongoing {
+            r#"{"start":{"instruction":"Build a news aggregator","project":0,"mode":"project"}}"#
+        } else {
+            r#"{"start":{"instruction":"Compare 30 Hacker News stories","project":0,"mode":"once"}}"#
+        },
     );
     mock.default_data(
         "set_sandbox_policy",
@@ -77,10 +97,19 @@ async fn same_send_answers_or_starts_once_and_keeps_real_worker_and_quote_bounda
     let messages = settled(&who, id).await;
     assert_eq!(messages.len(), 3, "{messages:?}");
     assert_eq!(messages[2]["state"], "sent");
-    assert_eq!(messages[2]["cards"][0]["kind"], "work");
+    assert!(messages[2].get("cards").is_none());
+    assert_eq!(prompt.message.contains("One-time delivery"), !ongoing);
+    assert_eq!(prompt.message.contains("Project background"), ongoing);
+    assert!(prompt.message.contains("```html"));
     assert_eq!(messages[2]["quotes"], task["quotes"]);
     let again = call(&who, task.clone()).await.unwrap();
     assert_eq!(again["receipt"], view["receipt"]);
+    let membership = ledger::membership(&open(&who.path).unwrap()).unwrap();
+    let projects = items(&membership, "projects").unwrap();
+    assert_eq!(projects.len(), usize::from(ongoing));
+    if ongoing {
+        assert!(in_project(&projects[0], "fresh").unwrap());
+    }
     assert_eq!(mock.requests_of("prompt").len(), 1);
     assert_eq!(mock.requests_of("new_session").len(), 1);
     assert_eq!(posts(&server).len(), 2);
@@ -158,7 +187,7 @@ async fn old_clients_stay_conversational_and_ambiguous_or_changed_targets_never_
     let (_, turn) = send(&who, input).await.unwrap();
     let mut turn = turn.unwrap();
     turn.input["cards"] = Value::Array(context::cards(Some(&board), None));
-    let origin = Handoff::new(std::sync::Arc::new(turn), 1);
+    let origin = Handoff::new(std::sync::Arc::new(turn), 1, bot::Mode::Once);
     let mut db = open(&who.path).unwrap();
     let mut req = origin.request().unwrap();
     mutate(&mut db, |tx| origin.resolve(tx, &mut req)).unwrap();

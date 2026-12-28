@@ -984,6 +984,21 @@ fn symlinked_home_cannot_supply_the_agent_or_app_store() {
 }
 
 #[test]
+fn digest_title_and_exact_preview_agree() {
+    let _home = TestHome::new("proof-digest");
+    let page = "<html><head><title>Hacker News · 30 条精选</title></head><body>新闻</body></html>";
+    let db = with_reply(
+        &format!("[file](./digest.html)\n```html\n{page}\n```"),
+        false,
+    );
+    let work = row(&db);
+    assert_eq!(work["artifacts"][0]["title"], "Hacker News · 30 条精选");
+    let proof = preview(&db, &request(&work, 0)).unwrap();
+    assert_eq!(proof["title"], work["artifacts"][0]["title"]);
+    assert_eq!(proof["content"], page);
+}
+
+#[test]
 fn a_fenced_html_report_is_the_only_result_candidate_and_keeps_its_bytes() {
     let page = format!(
         "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><style>body{{font:16px sans-serif}}</style></head><body><h1>军机处</h1><p>{}</p></body></html>",

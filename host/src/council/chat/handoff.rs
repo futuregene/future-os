@@ -41,11 +41,16 @@ pub(super) fn discussion_only(text: &str) -> bool {
 pub(in crate::council) struct Handoff {
     turn: Arc<Turn>,
     index: usize,
+    mode: bot::Mode,
 }
 
 impl Handoff {
-    pub(super) fn new(turn: Arc<Turn>, index: usize) -> Self {
-        Self { turn, index }
+    pub(super) fn new(turn: Arc<Turn>, index: usize, mode: bot::Mode) -> Self {
+        Self { turn, index, mode }
+    }
+
+    pub(in crate::council) fn standalone(&self) -> bool {
+        self.mode == bot::Mode::Once
     }
 
     pub(in crate::council) fn request(&self) -> Result<Value> {
@@ -156,21 +161,23 @@ pub(super) fn project(db: &Connection, row: &mut Value) -> Result<()> {
     if row["role"] != "user" || !field(row, "id")?.starts_with("chat:") {
         return Ok(());
     }
-    let found = db.prepare_cached("SELECT r.status,e.id,e.title FROM council_chat_delegations d
+    let found = db.prepare_cached("SELECT CASE WHEN e.status='failed' THEN 'failed' ELSE r.status END,e.id,e.title FROM council_chat_delegations d
         JOIN council_receipts r ON r.request_id=d.request
         LEFT JOIN council_entries e ON e.id=r.entry_id AND e.request_id=r.request_id AND e.kind='work'
-           AND (e.session_id IS NULL OR EXISTS(SELECT 1 FROM council_memberships m WHERE m.session_id=e.session_id AND m.project_id=e.project_id))
+           AND (e.session_id IS NULL OR (SELECT project_id FROM council_memberships WHERE session_id=e.session_id) IS e.project_id)
         WHERE d.message=? AND NOT EXISTS(SELECT 1 FROM council_chat_messages WHERE reply_to=d.message)").map_err(storage)?
         .query_row([field(row,"id")?],|r|Ok((r.get::<_,String>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,Option<String>>(2)?))).optional().map_err(storage)?;
     if let Some((status, id, title)) = found {
         row["state"] = match status.as_str() {
             "accepted" => "sent",
-            "rejected" => "failed",
+            "failed" | "rejected" => "failed",
             "pending" => "pending",
             _ => "unknown",
         }
         .into();
-        if let (Some(id), Some(title)) = (id, title) {
+        if let ("failed" | "rejected" | "unknown", Some(id), Some(title)) =
+            (status.as_str(), id, title)
+        {
             row["cards"] = json!([{"kind":"work","id":id,"title":title}]);
         }
     }

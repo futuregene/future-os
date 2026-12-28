@@ -255,7 +255,7 @@ impl<'a> Filter<'a> {
             "SELECT * FROM council_chat_visible
             WHERE (at_ms,seq) {comparison} (?1,?2)
               AND (?3 IS NULL OR project_id=?3)
-              AND (original_message IS NULL OR ?3 IS NOT NULL OR ?7=id OR state='failed')
+              AND (original_message IS NULL OR ?3 IS NOT NULL OR ?7=id)
               AND (?4 IS NULL OR instr(lower(body),lower(?4))>0)
               AND (?5 IS NULL OR date(at_ms/1000.0,'unixepoch','localtime')=?5)
             ORDER BY at_ms {order},seq {order} LIMIT ?6"

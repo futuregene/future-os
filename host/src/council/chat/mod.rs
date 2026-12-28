@@ -221,13 +221,13 @@ pub(super) fn launch(who: Account, mut turn: Turn, view: Option<&Value>) {
             })),
         )
         .await;
-        if let Ok(Ok(bot::Outcome::Start(index))) = &result {
+        if let Ok(Ok(bot::Outcome::Start(index, mode))) = &result {
             // Admission links the worker atomically. Never retry an unknown
             // dispatch or turn an admission failure into an ordinary reply.
             if guard(&who, turn.clone()).await.is_ok() {
                 match Box::pin(dispatch::from_chat(
                     &who,
-                    Handoff::new(turn.clone(), *index),
+                    Handoff::new(turn.clone(), *index, *mode),
                 ))
                 .await
                 {
@@ -280,7 +280,7 @@ fn page(db: &Connection, req: &Value, view: &Value) -> Result<Value> {
     page["automatic"] = true.into();
     for message in page["messages"].as_array_mut().ok_or(STORAGE)? {
         handoff::project(db, message)?;
-        if let Some(cards) = message["cards"].as_array_mut() {
+        if let Some(cards) = message.get_mut("cards").and_then(Value::as_array_mut) {
             for card in cards.iter_mut().filter(|card| card["kind"] == "delegate") {
                 let work = db.query_row("SELECT r.entry_id FROM council_chat_delegations d JOIN council_receipts r ON r.request_id=d.request WHERE d.message=? AND r.status<>'rejected'",[field(card,"id")?], |r|r.get::<_,String>(0)).optional().map_err(storage)?;
                 if let Some(work) = work {

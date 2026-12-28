@@ -189,6 +189,17 @@ pub(super) fn project(db: &Connection, view: &Value, message: &Message) -> Resul
             }
         }
     }
+    // Automatic sends already have a user turn. Return just the deliverable
+    // on its reply; preserve any pending decision and explicit history links.
+    if kind == "result"
+        && message
+            .reply
+            .as_deref()
+            .is_some_and(|id| id.starts_with("chat:"))
+    {
+        cards.retain(|card| card["kind"] != "session");
+        return Ok(cards);
+    }
     if let Some(pid) = &message.project {
         if let Some(card) = project_card(db, pid)? {
             cards.push(card);

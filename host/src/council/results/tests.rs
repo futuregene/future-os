@@ -34,7 +34,8 @@ fn setup(db: &mut Connection) -> Value {
 fn submit(db: &mut Connection, project: &Value, request: &str) -> String {
     let run = billing::identity(SOURCE, SESSION, request);
     mutate(db, |tx| {
-        let req = json!({"requestId":request,"op":"submit","phase":"review","intent":"delegate","sessionId":SESSION,"projectId":project,"text":"Review the report","accept":"Check the totals","nowMs":CLOCK});
+        let mut req = json!({"requestId":request,"op":"submit","phase":"review","intent":"delegate","sessionId":SESSION,"projectId":project,"text":"Review the report","accept":"Check the totals","nowMs":CLOCK});
+        if project.is_null() {req.as_object_mut().unwrap().remove("projectId");}
         ledger::reserve(tx,&req)?;
         let mut receipt = ledger::apply(tx,&req)?;
         watch::handoff(tx,receipt["entryId"].as_str().unwrap(),"review",CLOCK)?;
@@ -80,6 +81,39 @@ fn answer(run: &str, text: &str) -> Value {
     json!({"kind":"assistant","role":"assistant","id":"assistant","createdAtMs":CLOCK,
         "runId":run,"run":{"status":"completed"},"usage":{"outputTokens":2},
         "blocks":[{"kind":"reasoning","text":"private"},{"kind":"text","text":text}]})
+}
+
+#[tokio::test]
+async fn standalone_digest_with_a_file_link_survives_failed_prior_work_without_rebinding_it() {
+    let _home = TestHome::new("results-standalone");
+    let mock = mock_agent();
+    let mut db = open(Path::new(":memory:"));
+    apply(&mut db, json!({"op":"enable","enabled":true}));
+    let at = now();
+    let failed = submit(&mut db, &Value::Null, "first");
+    let first = batch(&mut db, at).pop().unwrap();
+    finish(&mut db, &first, Observation::Failure(FAILED), at);
+    let run = submit(&mut db, &Value::Null, "retry");
+    mock.push_typed_data(&format!("get_state#{run}"), terminal(&run, "completed"));
+    let html = format!(
+        "[file](./digest.html)\n```html\n<title>Digest</title>{}\n```",
+        "<article>item</article>".repeat(30)
+    );
+    mock.push_typed_data("get_session_entries",json!({"entries":[answer(&run,&html),answer("unrelated","Other report")],"nextOffset":4,"total":6,"hasMore":true}));
+    let (work, observed) = poll(batch(&mut db, at + POLL_MS)).await.pop().unwrap();
+    finish(&mut db, &work, observed, at + POLL_MS);
+    let rows = entries(&db);
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    assert!(rows
+        .iter()
+        .any(|r| r["status"] == "failed" && r["runId"] == failed));
+    let result = rows.iter().find(|r| r["kind"] == "result").unwrap();
+    assert_eq!(result["runId"], run);
+    assert_eq!(result["sourceId"], work.id);
+    assert!(result["projectId"].is_null());
+    assert!(!result.to_string().contains("digest.html"));
+    assert!(!result.to_string().contains("Other report"));
+    crate::council::sign_out().await;
 }
 
 #[tokio::test]

@@ -77,8 +77,16 @@ fn start_requires_an_explicit_capability_and_exact_current_instruction() {
     input["automatic"] = true.into();
     assert!(matches!(
         interpret(&start.to_string(), &input),
-        Ok(Outcome::Start(0))
+        Ok(Outcome::Start(0, Mode::Once))
     ));
+    let mut ongoing = start.clone();
+    ongoing["start"]["mode"] = "project".into();
+    assert!(matches!(
+        interpret(&ongoing.to_string(), &input),
+        Ok(Outcome::Start(0, Mode::Project))
+    ));
+    ongoing["start"]["mode"] = "unknown".into();
+    assert!(interpret(&ongoing.to_string(), &input).is_err());
     for invalid in [
         json!({"start":{"instruction":"保留图例","project":0}}),
         json!({"start":{"instruction":"改成双栏","project":2}}),
