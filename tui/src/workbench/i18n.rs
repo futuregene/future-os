@@ -335,6 +335,7 @@ pub enum Key {
     ModeAutoDesc,
     ModeOffDesc,
     RailHintStep,
+    RailHintChildren,
     RailHintPage,
     RailHintTabs,
     // ── the files panel (its own overlay, not a rail tab) ──────────
@@ -893,6 +894,7 @@ fn pair(key: Key) -> (&'static str, &'static str) {
         // the painter drops whole parts from the tail rather than cutting one
         // in half (see `screen::rail_hint`).
         RailHintStep => ("shift+↑↓ 选择", "shift+↑↓ select"),
+        RailHintChildren => ("enter 展开/收起", "enter toggle"),
         RailHintPage => ("shift+pg↑↓ 翻页", "shift+pg↑↓ page"),
         RailHintTabs => ("ctrl+1/2 页签 · shift+←→ 轮换", "ctrl+1/2 tabs · shift+←→ cycles"),
         FilesHint => (
@@ -1627,7 +1629,7 @@ mod tests {
     /// Every key, in the order [`pair`] lists them. Kept beside the match so a
     /// new key is an obvious addition in two places rather than a silent gap in
     /// the tests above.
-    const ALL_KEYS: [Key; 405] = {
+    const ALL_KEYS: [Key; 406] = {
         use Key::*;
         [
             TabTodo,
@@ -1698,6 +1700,7 @@ mod tests {
             ModeAutoDesc,
             ModeOffDesc,
             RailHintStep,
+            RailHintChildren,
             RailHintPage,
             RailHintTabs,
             FilesHint,
