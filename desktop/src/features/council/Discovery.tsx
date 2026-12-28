@@ -2,7 +2,7 @@ import type { CouncilDiscovery, CouncilMutation } from "@future-os/remote-protoc
 import type { ReactNode } from "react";
 import type { Desk } from "./navigation";
 import type { Discovery } from "./useDiscovery";
-import { councilCreateProject, councilProjectIdeas } from "@future-os/remote-protocol";
+import { councilCreateProject } from "@future-os/remote-protocol";
 import { ChevronDown, FolderPlus, RefreshCw } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -213,12 +213,11 @@ function AddAll({ desk, rows }: { desk: Desk; rows: Review[] }) {
   );
 }
 
-export function ProjectIdeas({ desk }: { desk: Desk }) {
+export function ProjectIdeas({ desk, ideas }: { desk: Desk; ideas: Idea[] }) {
   const { t } = useTranslation("council");
   const { discovery } = desk;
   const [open, setOpen] = useState("");
   const [drafts, setDrafts] = useState(() => new Map<string, Draft>());
-  const ideas: Idea[] = discovery ? discovery.data.groups : councilProjectIdeas(desk.board.snapshot);
   const rows = ideas.map(idea => review(desk, idea, drafts));
   return (
     <>

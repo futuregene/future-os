@@ -1,5 +1,6 @@
 .cc .cc-project-sort { color: var(--cc-mid); margin-inline-start: .45rem; }
 .cc .cc-project-sort select { cursor: pointer; padding-block: .35rem; }
+.cc-ideas-toggle { color: var(--cc-mid); font-size: .8125rem; }
 .cc .cc-project-list { display: block; padding-inline: 1rem; }
 .cc .cc-project-list > .cc-project-card {
   display: flex;
