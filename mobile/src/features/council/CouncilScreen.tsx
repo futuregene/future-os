@@ -140,7 +140,7 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
   const state = useCouncil(desktopId, scopeId, gate.desktopOnline && gate.readable && !gate.failed, remote.councilRequest, projectId, gate.refresh, base);
   if (!paged && state.data?.moreHistory !== undefined) setPaged(true);
   const source = useSource({ desktopId, remote, fleetPairId: label ? gate.pairId : undefined, onOpenSession, renderChat, refresh: state.refresh, brief: route?.page === "focus" });
-  const scan = useDiscovery({ desktopId, board: initial ? undefined : state.data, synced: state.synced, request: remote.councilRequest, refresh: state.refresh, setTab,
+  const scan = useDiscovery({ desktopId, board: initial ? undefined : state.data, synced: state.synced, request: remote.councilRequest, refresh: state.refresh, live: state.live, setTab,
     visible: !route && !source.active && state.online && state.fresh && !state.loading && !state.busy, projects: tab === "projects" });
   // A focused scan must start on the exact board the user confirmed. A
   // navigation-triggered global refresh would invalidate it before dispatch.

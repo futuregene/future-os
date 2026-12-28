@@ -11,14 +11,14 @@ export function useCouncilConfirm(c: Controller, disabled: boolean) {
   const w = useWords();
   const confirmation = useRef(0);
   useLayoutEffect(() => () => { confirmation.current++; }, [disabled]);
-  return (title: string, detail: string, proceed: () => void) => {
+  return (title: string, detail: string, proceed: () => void, label?: string) => {
     if (disabled) return;
     const ticket = ++confirmation.current;
     confirmAction(w, title, `${c.host}\n${detail}`, () => {
       if (ticket !== confirmation.current || !c.live()) return;
       confirmation.current++;
       proceed();
-    });
+    }, label);
   };
 }
 

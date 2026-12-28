@@ -198,6 +198,14 @@
     "automatic": "Automatic filing is on. Council can add future conversations that clearly match this project."
   },
   "scan": {
+    "flashAsk": "Find projects in past conversations?",
+    "flashNotice": "To find projects across your history, Future makes one paid call to DeepSeek Flash using account credits. It sends sanitized workspace short names, titles and excerpts from your first messages (up to two per conversation).",
+    "flashOnly": "Only suggestions change. Nothing is filed until you confirm.",
+    "flashStart": "Find projects with Flash",
+    "flashRestart": "Rescan all projects with Flash",
+    "flashResult": "Scanned with DeepSeek Flash.",
+    "flashFallback": "DeepSeek Flash was unavailable or returned an invalid result. Council used local analysis instead and won’t retry automatically.",
+    "flashLocal": "Not enough usable information for DeepSeek Flash. Council scanned locally without calling the model.",
     "ask": "Search history with Decider?",
     "start": "Search history",
     "all": "Rescan for all projects",

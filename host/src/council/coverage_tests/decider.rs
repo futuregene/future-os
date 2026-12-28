@@ -247,6 +247,55 @@ async fn offline_search_survives_a_memory_record_and_wont_offer_an_ambiguous_des
 }
 
 #[tokio::test]
+async fn flash_discovery_requires_one_explicit_current_global_request() {
+    let _home = TestHome::new("flash-discovery");
+    let (server, mock, scope, who, p) = setup().await;
+    mock.default_data("get_session_entries", entries("Update the spring maps"));
+    let request =
+        json!({"op":"discoverProjects","action":"start","generation":"","flashRevision":2});
+    assert_eq!(send(&scope, request.clone()).await.unwrap_err(), CONFLICT);
+    allow(&scope).await;
+    for bad in [
+        json!({"action":"poll"}),
+        json!({"action":"skip"}),
+        json!({"page":1}),
+        json!({"flashRevision":null}),
+        json!({"action":"restart","projectId":p["id"],"projectRevision":1}),
+    ] {
+        let mut invalid = request.clone();
+        invalid
+            .as_object_mut()
+            .unwrap()
+            .extend(bad.as_object().unwrap().clone());
+        assert!(send(&scope, invalid).await.is_err());
+    }
+    let endpoint = "/api/v1/chat/completions";
+    let answer = json!({"projects":[["Atlas","maps"]],"by_id":{"1":1}});
+    server.push(endpoint,200,json!({"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":answer.to_string()}}]}));
+    send(&scope, request.clone()).await.unwrap();
+    let result = wait(&scope).await;
+    assert_eq!(result["method"], "flash", "{result}");
+    assert_eq!(result["groups"][0]["projectId"], p["id"]);
+    assert_eq!(result["groups"][0]["sessions"][0]["id"], "s");
+    send(&scope, request).await.unwrap();
+    assert_eq!(wait(&scope).await["generation"], result["generation"]);
+    assert!(calls(&server).is_empty());
+    let posts: Vec<_> = server
+        .requests()
+        .into_iter()
+        .filter(|(_, path, _)| path == endpoint)
+        .collect();
+    assert_eq!(posts.len(), 1);
+    assert!(!posts[0].2.contains("private brief"));
+    assert!(mock.requests_of("prompt").is_empty());
+    assert_eq!(
+        ledger::membership(&open(&who.path).unwrap()).unwrap()["projects"][0]["sessionIds"],
+        json!([])
+    );
+    sign_out().await;
+}
+
+#[tokio::test]
 async fn unavailable_classifier_preserves_new_review_candidates_not_automatic_writes() {
     let _home = TestHome::new("council-discovery-offline");
     let (server, mock, scope, who, p) = setup().await;

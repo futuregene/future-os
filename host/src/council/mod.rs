@@ -271,6 +271,7 @@ fn history_view(
     reader::portraits(&tx, &mut view)?;
     view["runHealth"] = true.into();
     view["autoIntent"] = true.into();
+    view["flashDiscovery"] = true.into();
     view["organizeLocalOnly"] = discovery::organize::local_only(&tx)?.into();
     view["filingSuggestions"] =
         Value::Array(discovery::organize::visible_suggestions(&tx, &sessions)?);

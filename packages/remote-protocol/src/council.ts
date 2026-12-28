@@ -228,6 +228,8 @@ export interface CouncilImprovement {
   state: 'suggested' | 'active' | 'withdrawn';
 }
 export interface CouncilDiscovery {
+  /** A single explicitly requested global scan. No implicit retry or background grant. */
+  method?: 'flash' | 'localFallback' | 'local';
   /** Unassigned conversations with usable user text and an assignable revision. */
   eligible?: number;
   minNewSessions?: number;
@@ -284,6 +286,8 @@ export interface CouncilBriefReview {
   feedback?: 'good' | 'bad';
 }
 export interface CouncilSnapshot {
+  /** Supports a per-scan Flash request. This does not itself authorize a call. */
+  flashDiscovery?: true;
   /** Openable roots of live runs, deduplicated by the serving host. Empty is authoritative. */
   runningSessionIds?: string[];
   /** Independent from the inbox: a failed live probe cannot certify an idle machine. */
@@ -376,7 +380,7 @@ export type CouncilMutation =
   | { op: 'savePolicy'; policy: CouncilPolicy }
   | { op: 'trialControl'; id: string; revision: number; action: 'shadow' | 'start' | 'promote' | 'reject' | 'revoke' };
 export type CouncilRequest = { op: 'status' } | { op: 'snapshot'; scopeId: string; projectId?: string; receiptIds?: string[]; historyPage?: number; ifSnapshot?: string }
-  | { op: 'discoverProjects'; scopeId: string; projectId?: string; projectRevision?: number; action: 'start' | 'poll' | 'restart' | 'skip'; generation: string; page?: number }
+  | { op: 'discoverProjects'; scopeId: string; flashRevision?: number; projectId?: string; projectRevision?: number; action: 'start' | 'poll' | 'restart' | 'skip'; generation: string; page?: number }
   | { op: 'preview'; scopeId: string; id: string; revision: number; artifactId: string }
   | { op: 'suggest'; automatic?: true; deciderRevision?: number; scopeId: string; text: string; phase: CouncilPhase; intent: 'explore' | 'delegate'; projectId?: string; references?: CouncilReference[] }
   | (CouncilMutation & { requestId: string; scopeId: string });
