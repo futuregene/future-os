@@ -22,6 +22,7 @@ export function useDiscovery(council: Council, visible: boolean, projects: boole
   const { snapshot, writable, settings, inspect } = council;
   const [data, setData] = useState<CouncilDiscovery | undefined>(() => snapshot?.discovery && { ...snapshot.discovery, groups: [] });
   const [loaded, setLoaded] = useState<CouncilSnapshot>();
+  const [showResults, setShowResults] = useState(false);
   const [command, setCommand] = useState<Command>();
   const [paidPending, setPaidPending] = useState(false);
   const [sequence, setSequence] = useState(0);
@@ -36,8 +37,10 @@ export function useDiscovery(council: Council, visible: boolean, projects: boole
     };
   }, []);
   useLayoutEffect(() => {
-    if (!projects)
+    if (!projects) {
       setLoaded(undefined);
+      setShowResults(false);
+    }
   }, [projects]);
 
   const decider = !!snapshot?.decider?.enabled;
@@ -96,8 +99,11 @@ export function useDiscovery(council: Council, visible: boolean, projects: boole
       setLoaded(snapshot);
       if (next.state === "skipped")
         navigate("today");
-      else if ((generating || paid) && next.state === "ready")
+      else if ((generating || paid) && next.state === "ready") {
+        // Open the results on return from a scan, not on ordinary tab visits.
+        setShowResults(true);
         navigate("projects");
+      }
     }
     catch (error) {
       // A refresh invalidates inspect. Read again for ordinary requests, but
@@ -113,6 +119,9 @@ export function useDiscovery(council: Council, visible: boolean, projects: boole
           navigate("projects");
       }
       setCommand(undefined);
+      // Keep the retry visible if a rescan returns to the project list on failure.
+      if (request.action === "restart")
+        setShowResults(true);
       // Never retry a lost targeted restart as the old job's global command.
       // Retain the intended destination until a poll verifies it or we leave.
       setFailed(true);
@@ -168,6 +177,7 @@ export function useDiscovery(council: Council, visible: boolean, projects: boole
     decider,
     consent,
     generating,
+    showResults,
     failed,
     paidScan,
     paidPending,

@@ -1,8 +1,8 @@
 import type { CouncilProject, CouncilSession } from "@future-os/remote-protocol";
 import type { Desk } from "./navigation";
-import { councilProjectList } from "@future-os/remote-protocol";
-import { FolderPlus, ShieldAlert } from "lucide-react";
-import { useState } from "react";
+import { councilProjectIdeas, councilProjectList } from "@future-os/remote-protocol";
+import { ChevronDown, ChevronUp, FolderPlus, ShieldAlert } from "lucide-react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { formatDateTime } from "../../lib/date";
 import { ProjectIdeas } from "./Discovery";
@@ -70,6 +70,13 @@ export function Projects({ desk }: { desk: Desk }) {
   const [order, setOrder] = useState<"recent" | "name" | "size">("recent");
   const { sessions, decider } = desk.board.snapshot;
   const projects = councilProjectList(desk.board.snapshot, order);
+  const ideas = desk.discovery?.data.groups ?? councilProjectIdeas(desk.board.snapshot);
+  const [expanded, setExpanded] = useState(!!projects.length && !!desk.discovery?.showResults);
+  const panel = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (expanded)
+      panel.current?.scrollIntoView?.({ block: "nearest" });
+  }, [expanded]);
   const unassigned = sessions.filter(item => !owner(desk.board, item.id));
   return (
     <>
@@ -83,7 +90,15 @@ export function Projects({ desk }: { desk: Desk }) {
             </select>
           </label>
         )}
-        <button type="button" className="cc-sub cc-end" onClick={() => desk.go({ kind: "duties" })}>{t("duties")}</button>
+        <div className="cc-row cc-end">
+          {!!projects.length && (desk.discovery || !!ideas.length) && (
+            <button type="button" className="cc-ideas-toggle" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+              {t("start.ideas")}
+              {expanded ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+            </button>
+          )}
+          <button type="button" className="cc-sub" onClick={() => desk.go({ kind: "duties" })}>{t("duties")}</button>
+        </div>
         {decider && !creating && (
           <button type="button" className="cc-new-project cc-primary" disabled={!desk.board.writable} onClick={() => setCreating(true)}>
             <FolderPlus size={17} />
@@ -98,7 +113,11 @@ export function Projects({ desk }: { desk: Desk }) {
           {projects.map(project => <ProjectCard key={project.id} project={project} desk={desk} />)}
         </div>
       )}
-      <ProjectIdeas desk={desk} />
+      {(!projects.length || expanded) && (
+        <div ref={panel}>
+          <ProjectIdeas desk={desk} ideas={ideas} />
+        </div>
+      )}
       <FilingSuggestions desk={desk} />
       {!!unassigned.length && (
         <details className="cc-unassigned">

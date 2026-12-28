@@ -2950,6 +2950,7 @@ describe("a quiet Council", () => {
     send = async (snapshot, req) => ({ ...snapshot, receipt: { requestId: req.requestId, status: "unknown" } });
     await render();
     await click("Projects");
+    await click(en.start.ideas);
     await tap(".cc-idea-toggle");
     const name = ".cc-idea input:not([type=checkbox])";
     await change(name, " Remote-only project ");
@@ -4105,6 +4106,29 @@ describe("history discovery", () => {
   const confirmFind = `Confirm: ${en.manual.find}`;
   const nameInput = ".cc-create-project [name=name]";
 
+  it("promotes session ideas only until the first project exists", async () => {
+    const first = local.projects[0]!;
+    local.projects = [];
+    local.discovery = scan("ready", { count: 1, pages: 1, groups: [group("Guide")] });
+    await openProjects();
+    expect(find(".cc-ideas").textContent).toContain("Guide");
+    expect(container.querySelector(".cc-heading [aria-expanded]")).toBeNull();
+    local.projects = [first];
+    await click(en.refresh);
+    const toggle = button(en.start.ideas);
+    expect(toggle.closest(".cc-heading")).not.toBeNull();
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(container.querySelector(".cc-discovery, .cc-ideas")).toBeNull();
+    const requests = scans().length;
+    await click(en.start.ideas);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(find(".cc-ideas").textContent).toContain("Guide");
+    await click(en.start.ideas);
+    expect(container.querySelector(".cc-discovery, .cc-ideas")).toBeNull();
+    expect(find(".cc-projects").textContent).toContain(first.name);
+    expect(scans()).toHaveLength(requests);
+  });
+
   it("sorts the project list locally by activity, name or size without changing which project opens", async () => {
     const [large, small] = local.projects;
     large!.name = "Atlas";
@@ -4118,6 +4142,8 @@ describe("history discovery", () => {
     expect(names()).toEqual(["Zinnia", "Atlas", "Map"]);
     expect(find<HTMLSelectElement>(sort).value).toBe("recent");
     expect(find(".cc-project-sort").textContent).toContain("Sort by");
+    expect(container.querySelector(".cc-ideas")).toBeNull();
+    await click(en.start.ideas);
     expect(find(".cc-projects").compareDocumentPosition(find(".cc-ideas")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     await change(sort, "name");
     expect(names()).toEqual(["Atlas", "Map", "Zinnia"]);
@@ -4135,6 +4161,7 @@ describe("history discovery", () => {
   it("shows only the empty result, not the host's scan counters or selection rules", async () => {
     local.discovery = scan("ready", { failed: 0, total: 7, eligible: 2, minNewSessions: 3 });
     await openProjects();
+    await click(en.start.ideas);
     const summary = find(".cc-discovery");
     expect(summary.textContent).toContain(en.scan.empty);
     expect(summary.textContent).not.toMatch(/\d|sampled|excluded|usable/i);
@@ -4145,6 +4172,7 @@ describe("history discovery", () => {
   it("distinguishes unreadable sessions from samples, without guessing eligibility or a minimum for older hosts", async () => {
     local.discovery = scan("ready");
     await openProjects();
+    await click(en.start.ideas);
     expect(find(".cc-discovery .cc-warn").textContent).toBe(en.scan.incomplete);
     expect(find(".cc-discovery").textContent).not.toMatch(/usable|at least 3/);
   });
@@ -4152,6 +4180,7 @@ describe("history discovery", () => {
   it.each([undefined, "issue"])("does not label a stale page as empty: %s", async (targetId) => {
     local.discovery = scan("ready", { stale: 1, targetId, failed: 0, count: 1, minNewSessions: 3 });
     await openProjects();
+    await click(en.start.ideas);
     const summary = find(".cc-discovery").textContent;
     expect(summary).toContain(en.scan.stale);
     for (const term of [en.scan.none, en.scan.empty, "at least 3"])
@@ -4166,6 +4195,7 @@ describe("history discovery", () => {
     const append = { ...group(project.name), projectId: project.id, projectRevision: project.revision, generation: "g1" };
     local.discovery = scan("ready", { count: 2, pages: 1, minNewSessions: 3, groups: [first, append] });
     await openProjects();
+    await click(en.start.ideas);
     const toggle = ".cc-idea-toggle";
     expect(container.querySelector(".cc-idea input")).toBeNull();
     expect(find(toggle).textContent).toContain("3");
@@ -4203,6 +4233,7 @@ describe("history discovery", () => {
     idea.sessions.push({ ...idea.sessions[0]!, status: "idle" as const, submitStamp: "different" });
     remote.discovery = scan("ready", { count: 1, pages: 1, groups: [idea] });
     await openProjects(remote);
+    await click(en.start.ideas);
     expect(find(".cc-idea").textContent).toContain(en.scan.changed);
     await tap(".cc-idea-toggle");
     expect(button("Create project (1)").disabled).toBe(true);
@@ -4406,6 +4437,7 @@ describe("history discovery", () => {
       local = councilShot({ op: "snapshot", scopeId: `shot-${shotHost}` }, shotHost);
       discover = async (_, input) => councilShot(input, shotHost);
       await openProjects();
+      await click(en.start.ideas);
     }
     finally {
       window.history.replaceState({}, "", original);
@@ -4467,6 +4499,7 @@ describe("history discovery", () => {
     const append = { ...group(project.name), projectId: project.id, projectRevision: project.revision, generation: "g1" };
     remote.discovery = scan("ready", { minNewSessions: 3, count: 2, pages: 1, groups: [idea, append] });
     await openProjects(remote);
+    await click(en.start.ideas);
     expect(container.textContent).not.toContain(en.scan.addAll);
     remote.addSuggestedProjects = true;
     await click(en.refresh);
@@ -4521,6 +4554,7 @@ describe("history discovery", () => {
       return { ...view, discovery: { ...remote.discovery!, groups: [{ ...group("Private project"), generation: "g1" }] } };
     };
     await openProjects(remote);
+    await click(en.start.ideas);
     expect(scans()).toHaveLength(2);
     expect(container.textContent).not.toContain("Private project");
     await change(host, "");
@@ -4539,6 +4573,7 @@ describe("history discovery", () => {
       { name: "Atlas", sessions: [source] },
     ] });
     await openProjects();
+    await click(en.start.ideas);
     expect(find(".cc-discovery h2").textContent).toBe("Suggested projects (1)");
     expect(container.textContent).not.toContain(en.scan.addAll);
     await tap(".cc-idea-toggle");
@@ -4593,6 +4628,7 @@ describe("history discovery", () => {
     remote.decider = { enabled: true, revision: 3 };
     remote.discovery = scan("ready");
     await openProjects(remote);
+    await click(en.start.ideas);
     const confirm = `Confirm: ${en.scan.restart}`;
     await click(en.scan.restart);
     expect(find(".cc-discovery").textContent).toContain(en.scan.paidNotice);
@@ -4665,6 +4701,7 @@ describe("history discovery", () => {
     local.decider = { enabled: true, revision: 2 };
     local.discovery = scan("ready");
     await openProjects();
+    await click(en.start.ideas);
     await click(en.scan.restart);
     discover = async () => {
       throw new Error("COUNCIL_STALE");
@@ -4745,6 +4782,7 @@ describe("history discovery", () => {
     local.decider = { enabled: false, revision: 0 };
     local.discovery = scan("ready", { targetId: "gone" });
     await openProjects();
+    await click(en.start.ideas);
     expect(find(".cc-discovery").textContent).toContain(en.scan.none);
   });
 
@@ -4760,6 +4798,7 @@ describe("history discovery", () => {
     localStorage.setItem(councilTourKey, "1");
     await render();
     await click("Projects");
+    await click(en.start.ideas);
     const project = local.projects[0]!;
     const label = `Add to ${project.name} (1)`;
     await tap(".cc-idea-toggle");
@@ -4779,6 +4818,7 @@ describe("history discovery", () => {
     localStorage.setItem(councilTourKey, "1");
     await render();
     await click("Projects");
+    await click(en.start.ideas);
     const label = `Add to ${project.name} (1)`;
     await tap(".cc-idea-toggle");
     await click(label);
@@ -4806,6 +4846,7 @@ describe("history discovery", () => {
     localStorage.setItem(councilTourKey, "1");
     await render();
     await click("Projects");
+    await click(en.start.ideas);
     await tap(".cc-idea-toggle");
     await change(".cc-idea input", "Travel");
     await click("Create project (1)");
@@ -4927,6 +4968,7 @@ describe("history discovery", () => {
     expect(scans().pop()?.input).toMatchObject({ action: "start" });
     await click("Go to Today");
     await click("Projects");
+    await click(en.start.ideas);
     expect(find(".cc-discovery [role=alert]").textContent).toBe(en.scan.error);
     await click("Briefs");
     await advance(2000);
@@ -4955,6 +4997,7 @@ describe("history discovery", () => {
     discover = async () => new Promise(done => resolve = done);
     await render();
     await click("Projects");
+    await click(en.start.ideas);
     await click("Rescan history");
     await click("Go to Today");
     await act(async () => resolve({ ...local, discovery: scan("ready", { groups: [group("Lake")] }) }));
