@@ -109,6 +109,7 @@ pub(super) fn local(docs: Vec<cluster::Document>, target: &str) -> planner::Plan
             name: target.to_string(),
             ids,
         });
+        super::directions::compact(&mut plan);
     }
     plan
 }
