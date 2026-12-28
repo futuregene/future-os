@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { CouncilPolicy, CouncilSession, CouncilSnapshot } from '../src/council';
 import { councilEstimate } from '../src/council';
-import { councilCreateProject, councilExamples, councilPhaseModel, councilPolicyValid, councilProjectIdeas, councilSetPhaseModel } from '../src/councilStart';
+import { councilCreateProject, councilExamples, councilPhaseModel, councilPolicyValid, councilProjectIdeas, councilSessionStamp, councilSetPhaseModel } from '../src/councilStart';
 
 const policy: CouncilPolicy = { revision: 4, mode: 'fixed', profiles: [], coordinatorModel: '', learning: 'off', frozen: false };
 const session: CouncilSession = { id: 's', submitStamp: 'version', title: 'Spring: Cover', cwd: '/work/press', status: 'completed', updatedAtMs: 1 };
@@ -40,6 +40,16 @@ describe('Council first visit', () => {
     expect(councilProjectIdeas({ ...base, sessions, projects: [{ name: 'spring', sessionIds: ['owned'], id: 'p', revision: 1, brief: '', goal: '', description: '', participation: 'lead', paused: false }] }).map(i => i.name)).toEqual(['Book', 'Field notes']);
     expect(councilProjectIdeas({ ...base, sessions: Array.from({ length: 10 }, (_, i) => ({ ...session, id: String(i) })) })[0]!.sessions).toHaveLength(8);
     expect(councilProjectIdeas(base)).toEqual([]);
+  });
+
+  it('organizes and creates from an assignment-only revision', () => {
+    const assigned: CouncilSession = { ...session, submitStamp: undefined, assignStamp: 'assign' };
+    const busy: CouncilSession = { ...session, id: 'busy', submitStamp: undefined, assignStamp: undefined };
+    const ideas = councilProjectIdeas({ ...base, sessions: [assigned, busy] });
+    expect(ideas.map(i => i.name)).toEqual(['Spring']);
+    expect(councilCreateProject('My issue', ideas[0]!.sessions)).toEqual({ op: 'createFromSessions', name: 'My issue', sessions: [{ id: 's', stamp: 'assign' }] });
+    expect(councilSessionStamp(assigned)).toBe('assign');
+    expect(councilSessionStamp({ ...assigned, submitStamp: 'submit' })).toBe('submit');
   });
 
   it('keeps other roles, restrictions and revision intact and rejects unavailable or empty choices', () => {

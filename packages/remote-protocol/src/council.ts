@@ -42,6 +42,8 @@ export interface CouncilSession {
   id: string;
   /** Host-bound expectation for new work in this exact conversation, never an authorization. */
   submitStamp?: string;
+  /** Host-bound expectation for recording project membership, valid when new work is not permitted. */
+  assignStamp?: string;
   title: string;
   cwd: string;
   updatedAtMs: number;
@@ -76,7 +78,7 @@ export interface CouncilProject {
   participation: CouncilParticipation;
   paused: boolean;
 }
-export interface CouncilArtifact { id: string; title: string }
+export interface CouncilArtifact { id: string; title: string; mime?: 'text/plain' | 'text/html' | 'image/png' | 'image/jpeg' }
 export interface CouncilPreview extends CouncilArtifact {
   workId: string;
   revision: number;

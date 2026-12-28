@@ -214,7 +214,7 @@ pub(super) fn apply(tx: &Transaction<'_>, req: &Value, probed: &[Value]) -> Resu
             // Recompute the exact snapshot stamp, including the membership epoch.
             // A move away and back must invalidate even an otherwise idle session.
             binding::project(tx, std::slice::from_mut(&mut row))?;
-            if row["submitStamp"] != stamp {
+            if row["submitStamp"] != stamp && row["assignStamp"] != stamp {
                 return Err("COUNCIL_STALE".into());
             }
             check_duty(&duties, id)?;

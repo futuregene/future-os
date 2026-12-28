@@ -73,12 +73,12 @@ async fn complete_walk_keeps_only_visible_text_and_verification_reads_one_tail()
     let row = read("s").await.unwrap().unwrap();
     assert_eq!(row.turns, ["Project Orion"]);
     assert_eq!(row.messages, 1);
-    assert!(row.stamp.is_some() && !row.partial);
+    assert!(row.stamp.is_some() && row.assign.is_some() && !row.partial);
     mock.push_data("get_session_entries", rows(vec![], 11, 11));
     mock.push_typed_data("get_session_entries", rows(vec![last], 11, 11));
     assert_eq!(
         verify("s").await.unwrap(),
-        Some((row.title, row.stamp, row.version))
+        Some((row.title, row.stamp, row.assign, row.version))
     );
     let calls = mock.requests_of("get_session_entries");
     assert_eq!(
@@ -238,12 +238,22 @@ async fn active_waiting_and_unknown_permission_chats_are_passive_not_omitted() {
         let passive = read("s").await.unwrap().unwrap();
         assert_eq!(passive.turns, ["An active goal"]);
         assert!(passive.stamp.is_none());
+        // An idle conversation outside the send boundary remains assignable.
+        assert_eq!(passive.assign.is_some(), field == "permissionLevel");
         let n = mock.requests_of("get_session_entries").len();
         assert_eq!(
             verify("s").await.unwrap(),
-            Some((row.title.clone(), None, row.version.clone()))
+            Some((
+                row.title.clone(),
+                None,
+                passive.assign.clone(),
+                row.version.clone()
+            ))
         );
-        assert_eq!(mock.requests_of("get_session_entries").len(), n);
+        assert_eq!(
+            mock.requests_of("get_session_entries").len(),
+            n + 2 * usize::from(passive.assign.is_some())
+        );
     }
 }
 
@@ -284,7 +294,7 @@ async fn never_publish_removed_foreign_or_replaced_histories() {
     mock.push_data("get_state", current());
     mock.push_data("get_state", restarted);
     assert_eq!(read("s").await.err().as_deref(), Some(STALE));
-    let version = verify("s").await.unwrap().unwrap().2;
+    let version = verify("s").await.unwrap().unwrap().3;
     for key in ["databaseId", "restoreGeneration", "revision"] {
         let mut changed = presence();
         if key == "revision" {
@@ -297,7 +307,7 @@ async fn never_publish_removed_foreign_or_replaced_histories() {
         assert_eq!(read("s").await.err().as_deref(), Some(STALE));
         mock.push_data("get_session_presence", changed.clone());
         mock.push_data("get_session_presence", changed);
-        assert_ne!(verify("s").await.unwrap().unwrap().2, version);
+        assert_ne!(verify("s").await.unwrap().unwrap().3, version);
     }
     mock.push_data("get_session_presence", presence());
     mock.push_data("get_session_presence", missing);
@@ -662,6 +672,6 @@ async fn empty_session_has_a_stable_version_and_the_raw_gateway_stamp() {
     );
     assert_eq!(
         verify("s").await.unwrap(),
-        Some((row.title, row.stamp, row.version))
+        Some((row.title, row.stamp, row.assign, row.version))
     );
 }

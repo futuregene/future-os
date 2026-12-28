@@ -508,7 +508,9 @@ struct Inventory {
 
 impl Inventory {
     fn add(&mut self, id: &str, row: history::Read) {
-        if row.stamp.is_none() {
+        // An assignment revision is fenced to an idle, complete row even when
+        // no new prompt may be sent (e.g. unrestricted historical sessions).
+        if row.assign.is_none() {
             return;
         }
         let (doc, more) = planner::Input::overview(id.to_owned(), &row);
@@ -598,7 +600,7 @@ impl Inventory {
                             .await
                             .map_err(|_| STORAGE)??
                             .ok_or("COUNCIL_STALE")?;
-                        if row.stamp.is_none() || versions.get(&doc.id) != Some(&row.version) {
+                        if row.assign.is_none() || versions.get(&doc.id) != Some(&row.version) {
                             return Err("COUNCIL_STALE".into());
                         }
                         doc.turns = row.turns;
@@ -798,13 +800,16 @@ fn page(db: &Connection, offset: usize) -> Result<(Job, Vec<Suggestion>)> {
 async fn verify(group: Suggestion) -> Option<(String, Vec<Value>)> {
     let mut sessions = Vec::new();
     for (id, expected) in group.members {
-        let (title, stamp, version) = history::verify(&id).await.ok()??;
+        let (title, stamp, assign, version) = history::verify(&id).await.ok()??;
         if version != expected {
             return None;
         }
         let mut row = json!({"id":id,"title":title,"cwd":"","updatedAtMs":0,"status":"unknown"});
         if let Some(stamp) = stamp {
             row["submitStamp"] = stamp.into();
+        }
+        if let Some(stamp) = assign {
+            row["assignStamp"] = stamp.into();
         }
         sessions.push(row);
     }
@@ -887,7 +892,7 @@ pub(super) async fn request(who: Account, req: Value, local: bool) -> Result<Val
                     continue;
                 };
                 members.retain(|s| {
-                    s["submitStamp"].is_string()
+                    (s["submitStamp"].is_string() || s["assignStamp"].is_string())
                         && !owned.contains(s["id"].as_str().unwrap_or_default())
                 });
                 if members.is_empty() {

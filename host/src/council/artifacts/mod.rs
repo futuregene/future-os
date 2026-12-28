@@ -235,7 +235,7 @@ pub(super) fn project(db: &Connection, view: &mut Value) -> Result<()> {
         let items: Vec<_> = output
             .candidates(&work)
             .into_iter()
-            .map(|a| json!({"id":a.id,"title":a.title}))
+            .map(|a| json!({"id":a.id,"title":a.title,"mime":a.mime}))
             .collect();
         if !items.is_empty() {
             row["artifacts"] = Value::Array(items);

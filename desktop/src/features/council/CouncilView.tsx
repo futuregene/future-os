@@ -79,7 +79,7 @@ function DetailPage({ desk, detail }: { desk: Desk; detail: Exclude<Detail, { ki
     case "activity": return <ActivityList desk={desk} />;
     case "decisions": return <RecentDecisions desk={desk} />;
     case "receipts": return <Receipts desk={desk} />;
-    case "entry": return <EntryDetail desk={desk} entry={detail.entry} artifactId={detail.artifactId} />;
+    case "entry": return <EntryDetail desk={desk} entry={detail.entry} artifactId={detail.artifactId} projectOutput={detail.projectOutput} />;
     case "memory": {
       const memory = board.snapshot.memories.find(item => item.id === detail.card.id);
       return memory && cardPage(board, detail.card)

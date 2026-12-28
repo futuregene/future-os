@@ -193,6 +193,7 @@ export function Generating({ scan }: { scan: Scan }) {
   </Content>;
 }
 
+
 export function Suggestions({ c, scan }: { c: Controller; scan: Scan }) {
   const s = useStyles(); const w = useWords();
   const { results, run, busy, enabled, failed } = scan;

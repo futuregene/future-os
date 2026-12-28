@@ -165,7 +165,7 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
           return;
         const settled = book.reconcile(snapshot.receipts);
         if (settled)
-          setNotice(receiptNotice(settled));
+          setNotice(settled.status === "saved" ? undefined : receiptNotice(settled));
         setProjection({ ...base, snapshot, briefKeys: snapshot.briefKeys, memoryProject, at: Date.now() });
       }
       setFailure(undefined);
@@ -265,7 +265,7 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
       setProjection({ ...current, enabled: result.enabled, automationDefaults: result.automationDefaults, briefKeys: result.briefKeys, snapshot: result.enabled ? result : undefined, memoryProject: undefined, at: Date.now() });
       if (!receipt)
         throw new Error("COUNCIL_NO_RECEIPT");
-      setNotice(change.op === "chat" && receipt.status === "saved" ? undefined : message(receiptNotice(receipt)));
+      setNotice(receipt.status === "saved" ? undefined : message(receiptNotice(receipt)));
       // A successful caller may reset its editor or navigate away. A later
       // edit owns this slot now; the receipt still belongs on the board.
       return unchanged ? receipt : undefined;

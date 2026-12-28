@@ -18,7 +18,8 @@ use super::attachments::Batch;
 use crate::agent_client::{connect_agent, AgentClient};
 use crate::{agent_bridge, agent_commands as cmd, store};
 use future_agent::rpc::council::{
-    bounded, reply_text, revision, tool_free_model, ANSWER_V2, READ_ONLY_V2, SUBMIT_V2,
+    assignment_revision, bounded, reply_text, revision, tool_free_model, ANSWER_V2, READ_ONLY_V2,
+    SUBMIT_V2,
 };
 use future_rpc::decode;
 use future_rpc::payloads::{
@@ -272,6 +273,12 @@ async fn project_with_template(
     {
         value["submitStamp"] = stamp.into();
     }
+    if let Some(stamp) = source
+        .revision
+        .and_then(|rev| assignment_revision(&source.database, &source.generation, rev, &current))
+    {
+        value["assignStamp"] = stamp.into();
+    }
     if let Some(run) = &current.active_run {
         value["runId"] = json!(run.run_id);
     }
@@ -291,7 +298,10 @@ async fn project_with_template(
                 value["status"] = json!("idle");
                 return Ok(Some(value));
             }
-            Err(_) => return Ok(Some(value)),
+            Err(_) => {
+                value.as_object_mut().unwrap().remove("assignStamp");
+                return Ok(Some(value));
+            }
         };
         if let Some(run) = &entry.run_id {
             value["runId"] = json!(run);
@@ -310,6 +320,7 @@ async fn project_with_template(
             // continuation or project import, just as it does at admission.
             if future_agent::prompt::reply_offers_choice(&text) {
                 value.as_object_mut().unwrap().remove("submitStamp");
+                value.as_object_mut().unwrap().remove("assignStamp");
             }
             if let Some(q) = question(source, &current, &entry, &text) {
                 *format = super::reviewer::template(&text);
@@ -320,6 +331,12 @@ async fn project_with_template(
                 value["summary"] = json!(text.trim().chars().take(320).collect::<String>());
             }
         }
+    }
+    if !matches!(
+        value["status"].as_str(),
+        Some("idle" | "completed" | "failed")
+    ) {
+        value.as_object_mut().unwrap().remove("assignStamp");
     }
     Ok(Some(value))
 }
