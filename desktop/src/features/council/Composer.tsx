@@ -237,7 +237,18 @@ function Input({ desk, target, draftKey, expanded, open, select, entry, projectL
       {(uncertain || fileConflict || (intent === "duty" && !project && !check)) && (
         <div className="cc-compose-options cc-row cc-advice" role="status">
           <span className="cc-grow">{t(fileConflict ? "fileConflict" : intent === "duty" ? "dutyProject" : "intentUncertain")}</span>
-          {uncertain && <button type="button" className="cc-link" onClick={() => { update({ ...draft }); editorRef.current?.focus(); }}>{t("intentAdjust")}</button>}
+          {uncertain && (
+            <button
+              type="button"
+              className="cc-link"
+              onClick={() => {
+                update({ ...draft });
+                editorRef.current?.focus();
+              }}
+            >
+              {t("intentAdjust")}
+            </button>
+          )}
         </div>
       )}
       {attachments.tray}
