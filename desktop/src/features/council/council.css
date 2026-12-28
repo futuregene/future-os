@@ -77,8 +77,8 @@
 .cc .cc-mark-all { color: var(--cc-action); font-size: .8125rem; }
 .cc .cc-history-pages { justify-content: center; margin-block: .5rem 1rem; gap: .4rem 1rem; font-size: .8125rem; }
 .cc .cc-history-pages button { flex: none; color: var(--cc-action); }
-.cc .cc-activity, .cc .cc-automatic { color: var(--cc-mid); font-size: .8125rem; }
-.cc .cc-activity:hover, .cc-automatic summary:where(:hover) { color: var(--cc-action); }
+.cc .cc-automatic { color: var(--cc-mid); font-size: .8125rem; }
+.cc-automatic summary:where(:hover) { color: var(--cc-action); }
 .cc-automatic details { border-top: 1px solid var(--cc-line); padding-block: .35rem; }
 .cc-handled article { display: grid; gap: .25rem; padding-top: .6rem; }
 .cc-handled .cc-row { gap: .2rem .6rem; }

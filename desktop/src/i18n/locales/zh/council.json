@@ -318,9 +318,7 @@
   "orbit": {
     "tab": "运行中",
     "details": "查看记录与操作",
-    "empty": "暂时没有正在运行的工作。",
-    "pause": "暂停动画",
-    "play": "继续播放动画"
+    "empty": "暂时没有正在运行的工作。"
   },
   "activityUnknown": "数量未知",
   "exceptions": "有工作失败或状态待核对",

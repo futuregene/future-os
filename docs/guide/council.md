@@ -33,7 +33,7 @@ In the conversation list, choose **All desktops → Council**. With multiple pai
 Try “Compare these two quotes including shipping, but don’t order yet.” The assistant can do the math within existing permissions without asking which quote to read first. A new permission or a material trade-off between price and timing is your call.
 
 - **Briefs** shows completed work, recent results and choices that need you. Creative invitations are optional. You don’t need to inspect each conversation. Work still running is not here; it lives in **Running**.
-- **Running** only says how many things are in progress. It draws a slowly orbiting set of planets, one per live task; you don’t need to read status or progress. Open **Details and receipts** only when you want them, or click a planet to open its conversation. Animation runs only in the foreground and can be paused; with reduced motion it becomes a static list.
+- **Running** shows the number of active conversations in the center. Select a planet to inspect its conversation. For activity and controls, click the center on desktop or tap **Details and receipts** on mobile. On desktop, hovering over a planet or moving keyboard focus into the orbit pauses the animation. The planets stay still when reduced motion is on.
 - **Projects** brings work, materials and decisions for one goal together.
 - **Results** keeps deliveries, versions, evidence and previews available even after you read them. Reply excerpts and previews without a delivery are separate. They need no mandatory sign-off and are not proof that a check passed. The combined phone view covers loaded records from connected computers. Open the original computer to page back further.
 
@@ -50,7 +50,7 @@ The phone’s **waiting** number counts pending questions in the latest hint, no
 2. Try any estimate. Changing a print run can change which printer costs less. Check the source and assumptions; changing the quantity doesn’t choose a printer or place an order. Add the quantity to your note if it matters.
 3. Choose, add a note if needed, check the recipient and submit. Or snooze the question. Handle tool approvals separately in the source conversation.
 
-To see what the assistant decided for you, open Running and choose Details and receipts. **Sent means handed off, not finished.** The inbox checks active work first and revisits older conversations in batches. Updates can lag. For missing items, refresh, page through **All** or the project, or open the source. Search and filters cover loaded records only. Older hosts may mark a whole list seen or lack paging.
+To see what the assistant decided for you, check the activity records under **Running**. **Sent means handed off, not finished.** The inbox checks active work first and revisits older conversations in batches. Updates can lag. For missing items, refresh, page through **All** or the project, or open the source. Search and filters cover loaded records only. Older hosts may mark a whole list seen or lack paging.
 
 ## Start work and find it again
 

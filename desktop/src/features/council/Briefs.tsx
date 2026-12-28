@@ -152,17 +152,6 @@ function activityIssues(desk: Desk, questionCount: number) {
   return { exception, approvals: sessions.filter(item => item.status === "approval") };
 }
 
-export function ActivityAlerts({ desk, issues = activityIssues(desk, questionsFor(desk).length) }: { desk: Desk; issues?: ReturnType<typeof activityIssues> }) {
-  const { t } = useTranslation("council");
-  const { approvals, exception } = issues;
-  return (
-    <>
-      {!!approvals.length && <button type="button" onClick={() => desk.go({ kind: "activity" })}>{t("approvalCount", { n: approvals.length })}</button>}
-      {exception && <button type="button" className="cc-warn" onClick={() => desk.go({ kind: "activity" })}>{t("exceptions")}</button>}
-    </>
-  );
-}
-
 interface ListProps {
   desk: Desk;
   navigate: (tab: Tab) => void;
@@ -184,8 +173,7 @@ export function Today({ desk, navigate, reading }: ListProps) {
   const deliveries = outcomes.deliveries.filter(entry => readable.includes(entry));
   const excerpts = outcomes.excerpts.filter(entry => readable.includes(entry));
   const running = sessions.some(item => item.status === "running");
-  const issues = activityIssues(desk, allQuestions.length);
-  const { approvals, exception } = issues;
+  const { approvals, exception } = activityIssues(desk, allQuestions.length);
   const cards = questions.map(item => ({ item, tone: questionTone(board, item) }));
   const queued = cards.filter(card => card.tone === "queued");
   const manual = cards.filter(card => card.tone !== "queued");
@@ -214,7 +202,8 @@ export function Today({ desk, navigate, reading }: ListProps) {
           {!!decisions.length && <button type="button" onClick={() => go({ kind: "review", questions: decisions })}>{t("decisionCount", { n: decisions.length })}</button>}
           {!!invites.length && <button type="button" onClick={() => go({ kind: "review", questions: invites })}>{t("inviteCount", { n: invites.length })}</button>}
           {!!deliveries.length && <button type="button" className="cc-result-count" onClick={() => navigate("results")}>{t("outputCount", { n: deliveries.length })}</button>}
-          <ActivityAlerts desk={desk} issues={issues} />
+          {!!approvals.length && <button type="button" onClick={() => go({ kind: "activity" })}>{t("approvalCount", { n: approvals.length })}</button>}
+          {exception && <button type="button" className="cc-warn" onClick={() => go({ kind: "activity" })}>{t("exceptions")}</button>}
           {!!gaps.length && <button type="button" className="cc-warn" onClick={() => go({ kind: "duties" })}>{t("gapCount", { n: gaps.length })}</button>}
           {!!deferred && <button type="button" onClick={() => navigate("all")}>{t("deferred", { n: deferred })}</button>}
           {quiet && <span>{t("quietHint")}</span>}

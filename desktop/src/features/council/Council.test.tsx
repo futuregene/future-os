@@ -91,7 +91,7 @@ function projectRow(project = local.projects[0]!) {
 const openProject = (project?: CouncilSnapshot["projects"][number]) => act(async () => projectRow(project).click());
 async function openActivity() {
   await tap("nav [data-tip=activity]");
-  await tap(".cc-orbit .cc-activity");
+  await tap(".cc-orbit-core button");
 }
 const mutations = () => requests.filter(({ input }) => "requestId" in input);
 const host = ".cc-host select";
@@ -1227,9 +1227,9 @@ describe("results and secondary activity", () => {
     await tap("nav [data-tip=activity]");
     expect(find(".cc-orbit-core b").textContent).toBe("1");
     find(".cc-scroll").scrollTop = 52;
-    const opener = find(".cc-orbit .cc-activity");
+    const opener = find(".cc-orbit-core button");
     opener.focus();
-    await tap(".cc-orbit .cc-activity");
+    await tap(".cc-orbit-core button");
     await click(en.back);
     expect(document.activeElement).toBe(opener);
     expect(find(".cc-scroll").scrollTop).toBe(52);
