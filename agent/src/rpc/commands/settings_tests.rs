@@ -286,6 +286,43 @@ fn session_computer_use_requires_both_global_and_session_switches() {
 }
 
 #[test]
+fn multi_agent_mode_survives_reload_and_only_steers_enabled_parent_runs() {
+    let _home = TestHome::new();
+    let state = make_app_state();
+    save_via(
+        &state,
+        "default",
+        "mock",
+        vec![crate::session::SessionEntry::session_info(
+            serde_json::json!({"cwd": state.welcome_cwd, "model": "mock"}),
+            "mock".to_string(),
+            "low".to_string(),
+        )],
+    );
+    let session = state.get_session("default").unwrap();
+    let active = || {
+        session
+            .read()
+            .current_system_prompt()
+            .contains("# Multi-agent collaboration")
+    };
+    assert!(!active());
+    let mut set = make_cmd("set_session_multi_agent");
+    set.enabled = true;
+    let result = parse_response(&handle_command_internal(&state, set.clone()));
+    assert_eq!(result["data"]["enabled"], true, "{result}");
+    session.write().multi_agent_enabled = false;
+    session.write().switch_session("default").unwrap();
+    assert!(active());
+    session.write().parent_session_id = "parent".into();
+    assert!(!active());
+    session.write().parent_session_id.clear();
+    set.enabled = false;
+    handle_command_internal(&state, set);
+    assert!(!active());
+}
+
+#[test]
 fn session_computer_use_persists_and_restores_with_the_conversation() {
     let _home = TestHome::new();
     let state = make_app_state();
