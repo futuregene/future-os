@@ -73,6 +73,7 @@ it("keeps the completion bell with this machine's own preferences", async () => 
     // navigation switches share this page and sit above the alerts section.
     const rows = [...page.container.querySelectorAll("[role=switch]")];
     expect(rows.map(row => row.getAttribute("aria-label"))).toEqual([
+      "Show Council",
       "Show Models",
       "Show Skills",
       "Show Scheduled tasks",

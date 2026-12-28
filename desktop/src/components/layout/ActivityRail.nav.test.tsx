@@ -292,6 +292,30 @@ describe("activity rail nav configuration", () => {
     { id: "skills", visible: false },
   ];
 
+  it.each([true, false])("moves Council with its badge and hides both without disabling Council (expanded: %s)", (expanded) => {
+    const entries = [...configured, { id: "council", visible: true }];
+    localStorage.setItem("future.activityRail.nav", JSON.stringify(entries));
+    const p = props([], { expanded, councilEnabled: true, councilNewBriefs: true });
+    const view = mount(<ActivityRail {...p} />);
+    const models = expanded ? buttonByText(view.container, "Models") : view.container.querySelector("button[aria-label='Models']");
+    const badge = () => view.container.querySelector("[data-testid=council-new-briefs]");
+    const council = badge()!.closest("button")!;
+    expect(models!.compareDocumentPosition(council) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    act(() => council.click());
+    expect(p.onChange).toHaveBeenCalledWith("council");
+    view.rerender(<ActivityRail {...p} councilEnabled={false} />);
+    expect(badge()).toBeNull();
+    view.rerender(<ActivityRail {...p} />);
+    expect(badge()).not.toBeNull();
+    localStorage.setItem("future.activityRail.nav", JSON.stringify([...configured, { id: "council", visible: false }]));
+    act(() => {
+      window.dispatchEvent(new StorageEvent("storage", { key: "future.activityRail.nav" }));
+    });
+    expect(badge()).toBeNull();
+    expect(view.container.querySelector(".cc-cover")).toBeNull();
+    view.unmount();
+  });
+
   it("draws only the entries switched on, in the stored order, with New Chat still first", () => {
     localStorage.setItem("future.activityRail.nav", JSON.stringify(configured));
     const view = mount(<ActivityRail {...props([thread("root")])} appsEnabled />);

@@ -631,6 +631,7 @@
     "description": "Choose which feature entries appear in the top-left navigation and in what order. New Chat always stays visible in the first position.",
     "fixed": "Fixed",
     "fixedDescription": "Always visible and kept in the first position",
+    "councilRequires": "Shown when Council is enabled. Hiding this shortcut keeps Council on.",
     "appsRequires": "Shown only while Local apps are enabled in Settings",
     "visible": "Show {{name}}",
     "moveUp": "Move {{name}} up",
