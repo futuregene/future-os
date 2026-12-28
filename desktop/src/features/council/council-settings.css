@@ -3,7 +3,7 @@
 .cc-settings .cc-coordinator,
 .cc-settings section.cc-review-settings,
 .cc-permissions > section { padding-top: .65rem; border-top: 1px solid var(--cc-line); }
-.cc-settings .cc-permissions, .cc-permissions > section.cc-stack { gap: .75rem; }
+.cc-settings .cc-permissions, .cc-permissions > section.cc-stack, .cc-settings .cc-activation { gap: .75rem; }
 .cc-permissions h3 + small { margin-top: .25rem; }
 .cc-permissions > section > .cc-row { flex-wrap: nowrap; }
 .cc-settings .cc-coordinator strong { font-size: 1rem; font-weight: 650; }
@@ -18,7 +18,7 @@
 .cc-settings .cc-review-shadow { color: var(--cc-action); }
 .cc-policy, .cc-review-settings { container-type: inline-size; }
 .cc .cc-review-settings .cc-stack { gap: .65rem; }
-.cc .cc-model-grid .cc-review-learn { display: flex; flex-wrap: nowrap; }
+.cc .cc-review-form .cc-review-learn { display: flex; flex-wrap: nowrap; }
 .cc-review-learn input { flex-shrink: 0; }
 .cc-review-history { border-top: 1px solid var(--cc-line); }
 .cc-review-history article { margin-top: .65rem; }

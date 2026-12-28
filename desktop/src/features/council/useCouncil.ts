@@ -18,6 +18,7 @@ interface Projection {
   target: string;
   scopeId: string;
   enabled: boolean;
+  automationDefaults?: true;
   briefKeys?: string[];
   snapshot?: CouncilSnapshot;
   memoryProject?: string;
@@ -144,7 +145,7 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
       }
       if (!enabled)
         book.clearUnsent();
-      const base = { account, target, scopeId, enabled, book, briefKeys: status.briefKeys };
+      const base = { account, target, scopeId, enabled, book, automationDefaults: status.automationDefaults, briefKeys: status.briefKeys };
       if (current?.scopeId !== scopeId || !enabled || !active)
         setProjection(base);
       if (enabled && active) {
@@ -252,7 +253,7 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
       book.reconcile(receipts);
       if (!result.enabled)
         book.clearUnsent();
-      setProjection({ ...current, enabled: result.enabled, briefKeys: result.briefKeys, snapshot: result.enabled ? result : undefined, memoryProject: undefined, at: Date.now() });
+      setProjection({ ...current, enabled: result.enabled, automationDefaults: result.automationDefaults, briefKeys: result.briefKeys, snapshot: result.enabled ? result : undefined, memoryProject: undefined, at: Date.now() });
       if (!receipt)
         throw new Error("COUNCIL_NO_RECEIPT");
       setNotice(message(receiptNotice(receipt)));
@@ -331,6 +332,7 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
     settings,
     setSettings,
     enabled: !!current?.enabled,
+    automationDefaults: !current?.enabled && current?.automationDefaults === true,
     snapshot,
     at: current?.at,
     locked,

@@ -2,7 +2,8 @@ import type { CouncilReviewPolicy } from "@future-os/remote-protocol";
 import { Switch } from "react-native";
 import { act } from "react-test-renderer";
 import { AppAlert } from "../../../components/appAlerts";
-import { action, api, dialogs, field, input, messages, mockRemote, mount, mutations, pick, press, response, setLanguage, setResponse, settings, tree } from "./harness";
+import { councilShotRequest } from "../../../../shot/mock/council";
+import { action, api, dialogs, field, flush, messages, mockRemote, mount, mutations, press, response, setLanguage, setResponse, settings, tree } from "./harness";
 
 const recommended = "future/gpt-6.3-astra";
 const execute = "Auto-reply and execute";
@@ -25,6 +26,42 @@ function setup(patch: Partial<CouncilReviewPolicy> = {}) {
   response.organizeLocalOnly = true;
 }
 
+it("offers a single explicit automation grant on first activation and never adds it to off or re-enable", async () => {
+  setResponse({ ...response, enabled: false, automationDefaults: true });
+  await mount(settings());
+  expect(control("Enable Council")).toBeUndefined();
+  expect(api.mock.calls).toEqual([["mac", { op: "status" }]]);
+  for (const fact of ["Studio", "current and future projects", "Decider", "background", "Future", "cleaned workspace names", "titles", "request excerpts", "project details", "questions", "options", "task", "acceptance criteria", "account credits", "extra", "5 paid reviews", "existing tool permissions"]) expect(messages()).toContain(fact);
+  const enable = action("Enable Council with automation").props;
+  expect(enable.primary).toBe(true);
+  setResponse({ ...response, enabled: true, automationDefaults: undefined });
+  await act(async () => { enable.onPress(); enable.onPress(); });
+  expect(mutations()).toEqual([{ op: "enable", enabled: true, automationDefaults: true, requestId: expect.any(String), scopeId: "shot" }]);
+  setResponse({ ...response, enabled: false }); await toggle("Enable Council", false);
+  expect(action("Enable Council with automation")).toBeUndefined();
+  await act(async () => enable.onPress());
+  await toggle("Enable Council", true);
+  expect(mutations().slice(1)).toEqual([false, true].map(enabled => ({ op: "enable", enabled, requestId: expect.any(String), scopeId: "shot" })));
+});
+
+it("discloses defaults in Chinese and local-only activation sends no model permission", async () => {
+  setLanguage("zh"); setResponse({ ...response, enabled: false, automationDefaults: true }); await mount(settings());
+  for (const fact of ["Studio", "当前和未来", "后台", "Decider", "清理后", "账号额度", "另行计费", "每天最多 5 次"]) expect(messages()).toContain(fact);
+  expect(mutations()).toEqual([]);
+  await press("仅启用本地整理");
+  expect(mutations()).toEqual([{ op: "enable", enabled: true, requestId: expect.any(String), scopeId: "shot" }]);
+});
+
+it("loads the enabled permissions from the host, never from a status hint", async () => {
+  api.mockImplementation(councilShotRequest(false, "?automation=first")); await mount(settings());
+  expect(action("Enable with local filing only")).toBeDefined();
+  api.mockImplementation(councilShotRequest(false, "?automation=on")); await press("Refresh"); await flush();
+  expect(action("Enable with local filing only")).toBeUndefined();
+  for (const label of [execute, organize, "Decider"]) expect(control(label)).toMatchObject({ value: true, disabled: false });
+  expect(messages()).toContain("All current and future projects"); expect(messages()).toContain("1/5 paid reviews today");
+  expect(messages()).not.toContain(scope); expect(mutations()).toEqual([]);
+});
+
 it("shows only startup and revocable permissions, never configuration or history, without writing on open", async () => {
   setup();
   response.briefReviews = [{ id: "prior", projectId: "atlas", status: "sent", model: recommended, sessionId: "s", questionId: "q", title: "Layout", updatedAtMs: 100 }];
@@ -33,7 +70,9 @@ it("shows only startup and revocable permissions, never configuration or history
   await mount(settings());
   expect(tree.root.findAllByType(Switch).map(node => node.props.accessibilityLabel)).toEqual(["Enable Council", "Open Council on startup", execute, organize, "Decider"]);
   for (const text of ["Advanced", "Coordinator model", "Review model", "Recent reviews", "Review details", "Suggest only", "Model results", manage, recommended]) expect(messages()).not.toContain(text);
-  expect(field(limit)).toBeUndefined();
+  expect(field(limit)).toBeUndefined(); expect(messages()).not.toContain(scope);
+  expect(control("Review all projects")).toBeUndefined();
+  expect(action("Allow models for automatic filing")).toBeUndefined();
   expect(messages()).toContain("4 paid reviews a day");
   expect(messages()).toContain("account credits");
   expect(api.mock.calls.map(([, req]) => req.op)).toEqual(["status", "snapshot"]);
@@ -50,15 +89,12 @@ it("requires explicit single-use consent to the suggested reviewer, host, scope,
   expect(mutations()).toEqual([{ op: "setReviewPolicy", requestId: expect.any(String), scopeId: "shot", mode: "execute", global: true, projectId: "", revision: 8, model: recommended, dailyLimit: 4, learn: false, semantic: false }]);
 });
 
-it("lets the user limit the grant to one project; edits and a changed host cancel old consent", async () => {
-  const confirm = dialogs(); setup(); response.models = ["future/decider", "future/other"];
-  await mount(settings()); await toggle(execute, true); await press(scope);
-  await toggle("Review all projects", false); await confirm();
-  expect(control(execute)!.disabled).toBe(true);
-  expect(messages()).toContain("Choose an active project");
-  await pick("Review project · Choose", "atlas"); await toggle(execute, true);
-  await input(limit, "31"); await confirm(); expect(control(execute)!.disabled).toBe(true);
-  await input(limit, "2"); await toggle(execute, true);
+it("keeps project and budget restrictions read-only; a changed host cancels old consent", async () => {
+  const confirm = dialogs(); setup({ projectId: "atlas", dailyLimit: 2 }); response.models = ["future/decider", "future/other"];
+  await mount(settings());
+  expect(messages()).toContain("Trail journal"); expect(messages()).not.toContain(scope);
+  expect(control("Review all projects")).toBeUndefined(); expect(field(limit)).toBeUndefined();
+  await toggle(execute, true);
   setResponse({ ...response, policy: { ...response.policy, revision: 9 } });
   await press("Refresh"); await confirm(); expect(mutations()).toEqual([]);
   await toggle(execute, true); expect(alert()[1]).toContain("2 paid reviews"); await confirm("Studio · Trail journal · future/other");
@@ -69,8 +105,9 @@ it("preserves saved draft scope and reviewer; withdrawing advice and learning ne
   const confirm = dialogs(); setup({ mode: "draft", model: "future/other", projectId: "atlas", learn: true, semantic: true }); await mount(settings());
   expect(control(execute)!.value).toBe(false);
   for (const fact of ["Suggest only", "Trail journal", "clears saved preferences", "Advice and comparison", "account credits"]) expect(messages()).toContain(fact);
-  await press(scope); expect(control("Review all projects")!.value).toBe(false);
-  await toggle("Learn preferences", false); await toggle("Suggest answers to non-standard questions", false);
+  expect(messages()).not.toContain(scope); expect(control("Review all projects")).toBeUndefined();
+  await toggle(execute, true); await toggle("Learn preferences", false); await confirm(); expect(mutations()).toEqual([]);
+  await toggle("Suggest answers to non-standard questions", false);
   await press("Save review settings");
   for (const fact of ["Studio · Trail journal · future/other", "clears saved preferences", "stops pending reviews", "Suggestions only"]) expect(alert()[1]).toContain(fact);
   expect(mutations()).toEqual([]); await confirm();
@@ -92,7 +129,7 @@ it("never switches paid reviewers when a saved one disappears or prevents an imm
 
 it("keeps the execution kill switch usable with an unavailable reviewer, even without global support", async () => {
   setup({ mode: "execute", supportsGlobal: false, projectId: "atlas", learn: true, model: "future/gone" });
-  await mount(settings()); await press(scope);
+  await mount(settings()); expect(messages()).not.toContain(scope);
   expect(control("Review all projects")).toBeUndefined(); expect(messages()).toContain("clears saved preferences");
   expect(control(execute)).toMatchObject({ disabled: false, value: true });
   await toggle(execute, false); expect(mutations()[0]).toMatchObject({ mode: "off", learn: false });
@@ -108,11 +145,28 @@ it("separates Decider intent consent from local filing and never implicitly scan
   await toggle("Decider", true); setResponse({ ...response, decider: { revision: 7, enabled: true } }); await confirm(); await confirm();
   await toggle("Decider", false);
   await toggle(organize, false); setResponse({ ...response, autoOrganize: false }); await press("Refresh"); await toggle(organize, true);
+  expect(mutations()).toHaveLength(3);
+  for (const fact of ["background", "local model", "Decider", "account credits", "project names"]) expect(alert()[1]).toContain(fact);
+  await confirm(); await confirm();
   expect(mutations()).toEqual([
     expect.objectContaining({ op: "setDecider", scopeId: "shot", enabled: true, revision: 6 }),
     expect.objectContaining({ op: "setDecider", scopeId: "shot", enabled: false, revision: 7 }),
-    expect.objectContaining({ op: "setAutoOrganize", enabled: false }), expect.objectContaining({ op: "resumeLocalFiling" }),
+    expect.objectContaining({ op: "setAutoOrganize", enabled: false }), expect.objectContaining({ op: "setAutoOrganize", enabled: true }),
   ]);
+});
+
+it("requires a new consent for background Decider use and preserves existing filing grants", async () => {
+  const confirm = dialogs(); setup(); response.organizeLocalOnly = false; await mount(settings());
+  expect(action("Use local matching without models")).toBeUndefined();
+  await toggle("Decider", true); expect(alert()[1]).toContain("background");
+  expect(mutations()).toEqual([]); await confirm("account credits");
+  expect(mutations()).toEqual([expect.objectContaining({ op: "setDecider", enabled: true })]);
+});
+
+it.each([{ projectId: "missing" }, { dailyLimit: 31 }])("won’t expand invalid saved restrictions: %o", async patch => {
+  dialogs(); setup(patch); await mount(settings()); expect(control(execute)!.disabled).toBe(true);
+  expect(messages()).not.toContain(scope); await toggle(execute, true);
+  expect(AppAlert.alert).not.toHaveBeenCalled(); expect(mutations()).toEqual([]);
 });
 
 it("requires explicit model consent when a host lacks the local-only filing command", async () => {

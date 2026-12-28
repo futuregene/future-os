@@ -132,7 +132,9 @@ function nextExample(scene: CouncilSnapshot) {
 export function councilShotRequest(zh: boolean, search = globalThis.window?.location?.search) {
   const scene = councilScene(zh);
   const params = new URLSearchParams(search);
-  const ready = params.get("councilDiscovery") === "1";
+  const discoveryScene = params.get("councilDiscovery");
+  const ready = discoveryScene === "1";
+  const automation = params.get("automation");
   if (params.get("review") === "1") {
     const model = "future/gpt-6.3-astra";
     const session = scene.sessions[0]!;
@@ -201,6 +203,20 @@ export function councilShotRequest(zh: boolean, search = globalThis.window?.loca
   if (next) nextExample(scene);
   scene.improvements = [{ id: "proof-review", revision: 3, projectId: "atlas", phase: "review", kind: "verification", sampleCount: 8, problemCount: 3, state: "suggested" }];
   scene.policy.learning = "propose";
+  if (automation === "on") {
+    const model = "future/gpt-6.3-astra";
+    scene.autoIntent = true;
+    scene.autoOrganize = true;
+    scene.organizeLocalOnly = false;
+    scene.decider = { enabled: true, revision: 1 };
+    scene.models = [model];
+    scene.reviewPolicy = { revision: 1, mode: "execute", supportsGlobal: true, global: true, projectId: "", model, dailyLimit: 5, today: 1, examples: 0, learn: false };
+    scene.policy.learning = "observe";
+  }
+  if (discoveryScene === "empty" || discoveryScene === "failed") {
+    scene.discovery = { state: "ready", generation: "sample", total: 8, processed: 8, messages: 36, eligible: 2,
+      failed: discoveryScene === "failed" ? 1 : 0, partial: 3, excluded: 1, count: 0, page: 0, pages: 0, stale: 0, groups: [], minNewSessions: 3 };
+  }
   const proof = scene.entries[0]!;
   const versions = [
     { id: "a".repeat(64), title: zh ? "第三版 · 春刊扉页" : "R3 · Frontispiece", content: zh ? "山行 · 春\n\n雾散后，山路才露出第一道弯。" : "Spring on the trail\n\nAs the mist lifts, the first bend appears." },
@@ -213,6 +229,7 @@ export function councilShotRequest(zh: boolean, search = globalThis.window?.loca
   proof.artifactId = versions[0]!.id; proof.artifactDigest = versions[0]!.digest;
   return async (_desktopId: string, request: CouncilRequest): Promise<CouncilSnapshot> => {
     if (request.op === "status") return { ...scene, projects: [], sessions: [], entries: [], duties: [], reviewPolicy: undefined, briefReviews: undefined,
+      ...(automation === "first" && { enabled: false, automationDefaults: true }),
       ...(next && { modelStats: undefined, historyPage: undefined, moreHistory: undefined, models: [], improvements: [] }) };
     if (request.scopeId !== scene.scopeId) throw new Error("COUNCIL_SCOPE");
     if (request.op === "snapshot" && next && request.historyPage) {
@@ -223,6 +240,7 @@ export function councilShotRequest(zh: boolean, search = globalThis.window?.loca
     }
     if (request.op === "snapshot") return scene;
     if (request.op === "discoverProjects" && scene.discovery && (request.action === "poll" || (scene.decider && request.action === "restart"))) {
+      if (request.action === "poll" && !scene.discovery.count) return scene;
       const project = scene.projects[0]!;
       const discovery = request.action === "restart" ? { ...scene.discovery, generation: "rescan", targetId: request.projectId, state: "ready" as const, count: 1 } : scene.discovery;
       return { ...scene, discovery: { ...discovery, groups: [{ name: project.name, projectId: project.id,

@@ -75,11 +75,13 @@ export function Running({ sources, covered, partial, refresh, details }: Props) 
   const available = sources.filter(source => source.data.agentAvailable);
   for (const source of available) {
     const seen = new Set<string>();
+    const verified = source.data.runningSessionIds && new Set(source.data.runningSessionIds);
     for (const session of source.data.sessions) {
       if (session.status === "approval" || session.status === "failed" || session.status === "unknown" || (session.status === "waiting" && !session.question)) {
         if (!attention.includes(l[session.status])) attention.push(l[session.status]);
       }
-      if (session.status !== "running" || seen.has(session.id)) continue;
+      const running = verified ? verified.has(session.id) : session.status === "running";
+      if (!running || !session.id.trim() || seen.has(session.id)) continue;
       seen.add(session.id);
       count++;
       if (planets.length < capacity) planets.push({ key: JSON.stringify([source.reader, session.id]), host: source.name,
@@ -94,15 +96,16 @@ export function Running({ sources, covered, partial, refresh, details }: Props) 
   const size = Math.min(width - 28, 432, Math.max(288, height * 0.55));
   const radius = size * 0.335;
   const label = w("运行中", "Running");
-  const incomplete = partial || attention.includes(l.unknown);
-  const value = !available.length ? w("暂时无法核对", "Unavailable") : incomplete ? w(`已载入 ${count}`, `Loaded: ${count}`) : String(count);
+  const incomplete = partial || available.some(source => source.data.runningIncomplete) || attention.includes(l.unknown);
+  const unavailable = !available.length || (!count && available.some(source => source.data.runningIncomplete || source.data.readIncomplete));
+  const value = unavailable ? w("暂时无法核对", "Unavailable") : incomplete ? w(`已载入 ${count}`, `Loaded: ${count}`) : String(count);
   return <>
     {!expanded && <View testID="council-orbit" style={[styles.sky, { width: size, height: size }]}>
       <View style={[styles.ring, { borderColor: ink.line, width: radius * 2, height: radius * 2 }]} />
       <View style={[styles.ring, { borderColor: ink.line, width: radius * 1.42, height: radius * 1.42, borderStyle: "dashed" }]} />
       <View accessible accessibilityRole="header" accessibilityLiveRegion="polite" accessibilityLabel={label} accessibilityValue={{ text: value }}
         testID="council-running-count" style={[styles.core, { backgroundColor: ink.wash, borderColor: ink.line }]}>
-        <Text maxFontSizeMultiplier={1.15} style={[s.hero, { fontSize: 26 }]}>{available.length ? count : "—"}</Text>
+        <Text maxFontSizeMultiplier={1.15} style={[s.hero, { fontSize: 26 }]}>{unavailable ? "—" : count}</Text>
         <Text maxFontSizeMultiplier={1.15} style={s.hint}>{label}</Text>
       </View>
       <Animated.View pointerEvents="box-none" style={[StyleSheet.absoluteFill, { transform: [{ rotate: rotate("360deg") }] }]}>
@@ -123,7 +126,7 @@ export function Running({ sources, covered, partial, refresh, details }: Props) 
         })}
       </Animated.View>
     </View>}
-    {!available.length ? <Text style={s.warn}>{w("暂时无法核对运行状态", "Running status unavailable")}</Text>
+    {unavailable ? <Text style={s.warn}>{w("暂时无法核对运行状态", "Running status unavailable")}</Text>
       : incomplete ? <Text style={[s.warn, styles.center]}>{w("仅统计已核对的会话", "Only confirmed conversations are counted")}</Text>
       : !count && <Text style={[s.hint, styles.center]}>{w("当前没有运行中的工作", "Nothing is running right now")}</Text>}
     {!!attention.length && <View testID="council-running-attention" style={[s.wrap, styles.attention]}>

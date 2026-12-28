@@ -114,8 +114,9 @@ export function useDiscovery({ desktopId, board, visible, projects, synced, requ
 
 function Counts({ status }: { status: CouncilDiscovery }) {
   const w = useWords(); const s = useStyles();
-  const { processed, total, messages, partial, failed, excluded } = status;
-  const details = [partial && w(`${partial} 段过长，只读了部分`, `${partial} truncated`), failed && w(`${failed} 段无法读取`, `${failed} unreadable`),
+  const { processed, total, messages, partial, failed, excluded, eligible } = status;
+  const details = [eligible !== undefined && w(`可归入项目的未分配会话 ${eligible} 段`, `${eligible} eligible unassigned`),
+    partial && w(`${partial} 段抽样读取`, `${partial} sampled`), failed && w(`${failed} 段无法读取`, `${failed} unreadable`),
     excluded && w(`${excluded} 段已排除`, `${excluded} excluded`)].filter(Boolean);
   return <View style={{ gap: 4 }}>
     <Text style={s.accent}>{w(`已处理 ${processed} / ${total} 段会话 · ${messages} 条消息`, `${processed} / ${total} conversations · ${messages} messages`)}</Text>
@@ -186,6 +187,26 @@ export function IdeaList({ c, groups, generation, minNewSessions }: { c: Control
   })}</View>;
 }
 
+function ScanSummary({ results }: { results: CouncilDiscovery }) {
+  const s = useStyles(); const w = useWords();
+  const { targetId, groups, minNewSessions, stale, failed } = results;
+  const empty = !groups.length && !stale;
+  return <>
+    {(empty || !!(results.partial || failed || results.excluded)) && <Counts status={results} />}
+    {groups.length > 0 && <Text style={s.hint}>{w("点开核对，确认后才归入项目。原会话保留。", "Open to review. Confirm to file. History stays in place.")}</Text>}
+    {empty && <View testID="council-discovery-empty" style={s.group}>
+      <Text style={s.hint}>{targetId ? w("暂无可加入的相关会话。", "No related conversations to add.") : w("没有找到新的项目。", "No new projects found.")}</Text>
+      {!targetId && minNewSessions !== undefined && minNewSessions > 1 && <Text style={s.hint}>{w(
+        `至少要有 ${minNewSessions} 段相关的未分配会话，才会建议新建项目。`,
+        `New project suggestions need at least ${minNewSessions} related conversations not yet in a project.`)}</Text>}
+    </View>}
+    {failed > 0 && <Text testID="council-discovery-read-failure" style={s.warn}>{targetId
+      ? w("部分会话无法读取。稍后可在项目中再次查找相关会话。", "Some conversations couldn’t be read. Try Find related conversations again in this project later.")
+      : w("部分会话无法读取，稍后可点「重新整理」重试。", "Some conversations couldn’t be read. Choose Rescan to retry later.")}</Text>}
+    {stale > 0 && <Text style={s.warn}>{w(`本页有 ${stale} 组会话已变更或隐藏，请重新整理。`, `${stale} groups on this page changed or were hidden. Rescan to update them.`)}</Text>}
+  </>;
+}
+
 export function Suggestions({ c, scan }: { c: Controller; scan: Scan }) {
   const s = useStyles(); const w = useWords();
   const { results, run, busy, enabled, failed } = scan;
@@ -209,10 +230,7 @@ export function Suggestions({ c, scan }: { c: Controller; scan: Scan }) {
     </>}
     {busy && <Text style={s.hint}>{w("正在获取项目建议…", "Loading suggestions…")}</Text>}
     {results && <>
-      {!!(results.partial || results.failed || results.excluded) && <Counts status={results} />}
-      <Text style={s.hint}>{results.targetId && !results.groups.length ? w("暂无可加入的相关会话。", "No related conversations to add.")
-        : results.count ? w("点开核对，确认后才归入项目。原会话保留。", "Open to review. Confirm to file. History stays in place.") : w("没有找到新的项目。", "No new projects found.")}</Text>
-      {results.stale > 0 && <Text style={s.warn}>{w(`本页有 ${results.stale} 组会话已变更或隐藏，请重新整理。`, `${results.stale} groups on this page changed or were hidden. Rescan to update them.`)}</Text>}
+      <ScanSummary results={results} />
       {results.pages > 1 && <View style={s.wrap}>
         <Action label={w("上一页", "Previous")} disabled={!results.page} onPress={() => void run("poll", results.page - 1)} />
         <Text style={s.hint}>{`${results.page + 1} / ${results.pages}`}</Text>

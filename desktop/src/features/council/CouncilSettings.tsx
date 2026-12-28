@@ -277,8 +277,7 @@ function Filing({ council }: { council: Council }) {
         <div className="cc-grow">
           <h3>{t("autoOrganize")}</h3>
           {!autoIntent && <p>{t("autoOrganizeHint")}</p>}
-          {local && <small>{t("filingLocal")}</small>}
-          {(!autoOrganize && organizeLocalOnly !== undefined) ? <small>{t("filingLocal")}</small> : !local && <small>{t("filingModels")}</small>}
+          <small>{t(local || (!autoIntent && !autoOrganize && organizeLocalOnly !== undefined) ? "filingLocal" : "filingModels")}</small>
           {autoOrganize && !local && decider?.enabled && <small>{t("decider.history")}</small>}
         </div>
         <Switch
@@ -286,7 +285,7 @@ function Filing({ council }: { council: Council }) {
           checked={!!autoOrganize}
           disabled={disabled || confirming}
           onChange={(value) => {
-            if (value && organizeLocalOnly !== undefined)
+            if (value && !autoIntent && organizeLocalOnly !== undefined)
               void council.mutate({ op: "resumeLocalFiling" });
             else if (value && (autoIntent || decider?.enabled))
               setConfirming(true);
@@ -295,12 +294,13 @@ function Filing({ council }: { council: Council }) {
           }}
         />
       </div>
-      {autoOrganize && organizeLocalOnly === false && <button type="button" className="cc-sub" disabled={disabled} onClick={() => void council.mutate({ op: "resumeLocalFiling" })}>{t("restoreLocal")}</button>}
-      {local && !confirming && <button className="cc-sub" type="button" disabled={disabled} onClick={() => setConfirming(true)}>{t("filingAllow")}</button>}
+      {!autoIntent && autoOrganize && organizeLocalOnly === false && <button type="button" className="cc-sub" disabled={disabled} onClick={() => void council.mutate({ op: "resumeLocalFiling" })}>{t("restoreLocal")}</button>}
+      {!autoIntent && local && !confirming && <button className="cc-sub" type="button" disabled={disabled} onClick={() => setConfirming(true)}>{t("filingAllow")}</button>}
       {confirming && (
         <div className="cc-panel cc-pad cc-stack">
           <strong>{t("filingAsk", { host: council.host })}</strong>
           <p>{t("filingConsent")}</p>
+          {decider?.enabled && <small>{t("decider.background")}</small>}
           <div className="cc-row">
             <button type="button" onClick={() => setConfirming(false)}>{t("cancel")}</button>
             <button
@@ -312,7 +312,7 @@ function Filing({ council }: { council: Council }) {
                 void council.mutate(change);
               }}
             >
-              {t("confirm", { label: t("filingAllow") })}
+              {t("confirm", { label: t(autoIntent ? "autoOrganize" : "filingAllow") })}
             </button>
           </div>
         </div>
@@ -324,7 +324,7 @@ function Filing({ council }: { council: Council }) {
 function Decider({ council }: { council: Council }) {
   const { t } = useTranslation("council");
   const [confirming, setConfirming] = useState(false);
-  const { autoIntent, decider } = council.snapshot!;
+  const { autoIntent, decider, autoOrganize, organizeLocalOnly } = council.snapshot!;
   const { enabled, revision } = decider!;
   const change = { op: "setDecider", enabled: !enabled, revision } as const;
   const disabled = !council.writable || council.locked(change);
@@ -347,7 +347,7 @@ function Decider({ council }: { council: Council }) {
           <strong>{t("decider.ask", { host: council.host })}</strong>
           {autoIntent && <p>{t("decider.intent")}</p>}
           <p>{t("decider.consent")}</p>
-          {council.snapshot!.organizeLocalOnly && <small>{t("filingLocal")}</small>}
+          {autoOrganize && <small>{t(organizeLocalOnly ? "filingLocal" : "decider.background")}</small>}
           <div className="cc-row">
             <button type="button" onClick={() => setConfirming(false)}>{t("cancel")}</button>
             <button
@@ -396,6 +396,24 @@ function Permissions({ council }: { council: Council }) {
   );
 }
 
+function Activation({ council }: { council: Council }) {
+  const { t } = useTranslation("council");
+  const enable = { op: "enable", enabled: true } as const;
+  const disabled = !council.writable || council.locked(enable);
+  return (
+    <section className="cc-activation cc-stack cc-panel cc-pad">
+      <h3>{t("activation.title", { host: council.host })}</h3>
+      <p>{t("activation.filing")}</p>
+      <p>{t("activation.review")}</p>
+      <p>{t("activation.cost")}</p>
+      <div className="cc-row">
+        <button type="button" className="cc-primary" disabled={disabled} onClick={() => void council.mutate({ ...enable, automationDefaults: true })}>{t("activation.enable")}</button>
+        <button type="button" className="cc-sub" disabled={disabled} onClick={() => void council.mutate(enable)}>{t("activation.local")}</button>
+      </div>
+    </section>
+  );
+}
+
 export function CouncilSettings({ council }: { council: Council }) {
   const { t } = useTranslation("council");
   const { enabled, setSettings, snapshot } = council;
@@ -410,15 +428,19 @@ export function CouncilSettings({ council }: { council: Council }) {
         <HostPicker council={council} />
         <button type="button" onClick={council.refresh}>{t("refresh")}</button>
       </div>
-      <div className="cc-row">
-        <div className="cc-grow">
-          <h3>{t("enable")}</h3>
-          {!enabled && <p>{t("intro")}</p>}
-          {enabled && <small>{t("disableHint")}</small>}
-          {enabled && !snapshot?.autoIntent && snapshot?.autoOrganize && <small>{t(snapshot.organizeLocalOnly ? "filingLocalStatus" : "filingModelStatus")}</small>}
-        </div>
-        <Switch checked={enabled} label={t("enable")} disabled={!council.writable} onChange={value => void council.mutate({ op: "enable", enabled: value })} />
-      </div>
+      {council.automationDefaults
+        ? <Activation key={key} council={council} />
+        : (
+            <div className="cc-row">
+              <div className="cc-grow">
+                <h3>{t("enable")}</h3>
+                {!enabled && <p>{t("intro")}</p>}
+                {enabled && <small>{t("disableHint")}</small>}
+                {enabled && !snapshot?.autoIntent && snapshot?.autoOrganize && <small>{t(snapshot.organizeLocalOnly ? "filingLocalStatus" : "filingModelStatus")}</small>}
+              </div>
+              <Switch checked={enabled} label={t("enable")} disabled={!council.writable || council.locked({ op: "enable", enabled: !enabled })} onChange={value => void council.mutate({ op: "enable", enabled: value })} />
+            </div>
+          )}
       {enabled && (
         <div className="cc-row">
           <div className="cc-grow">
