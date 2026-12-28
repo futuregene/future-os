@@ -11,6 +11,7 @@ mod attention;
 mod binding;
 mod briefs;
 mod care;
+mod chat;
 mod control;
 #[cfg(test)]
 mod coverage_tests;
@@ -199,6 +200,7 @@ fn open(path: &Path) -> Result<Connection> {
     reader::init(&db)?;
     reviewer::init(&db)?;
     control::init(&db)?;
+    chat::init(&db)?;
     db.set_transaction_behavior(TransactionBehavior::Deferred);
     Ok(db)
 }
@@ -321,6 +323,7 @@ fn history_view(
         };
         merge(&mut view, memories)?;
     }
+    chat::project(&tx, &mut view)?;
     if !local {
         view["_councilPageEpoch"] = page_epoch(&tx)?.into();
     }
@@ -400,6 +403,7 @@ fn apply(tx: &Transaction<'_>, req: &Value, local: bool, probed: &[Value]) -> Re
             reviewer::apply(tx, req)
         }
         "setDecider" => decisions::configure(tx, req),
+        "setChatModel" => chat::configure(tx, req),
         "resumeLocalFiling" => {
             discovery::organize::resume_local(tx)?;
             Ok(json!({"requestId":req["requestId"],"status":"saved"}))
@@ -658,6 +662,10 @@ async fn snapshot(
     view["agentAvailable"] = available.into();
     view["readIncomplete"] = read_incomplete.into();
     view["partial"] = (read_incomplete || page > 0 || view["moreHistory"] == true).into();
+    view["chat"]["models"] = json!(models
+        .iter()
+        .filter(|m| future_agent::rpc::council::tool_free_model(m))
+        .collect::<Vec<_>>());
     view["models"] = json!(models);
     if let Some(receipt) = receipt {
         view["receipt"] = receipt;
@@ -747,6 +755,9 @@ async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
     }
     if !on && op != "enable" {
         return Err(DISABLED.into());
+    }
+    if op == "chatHistory" {
+        return chat::history(&who, req, local).await;
     }
     if op == "preview" {
         // Inspect is a one-shot read, never applied as a board snapshot.
@@ -906,13 +917,21 @@ async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
     } else {
         None
     };
+    let mut turn = None;
     let mut receipt = if let Some(previous) = previous {
         previous
+    } else if op == "chat" {
+        let (receipt, pending) = Box::pin(chat::send(&who, req)).await?;
+        turn = pending;
+        receipt
     } else if op == "controlWork" {
         Box::pin(control::execute(&who, req)).await?
     } else if matches!(op.as_str(), "submit" | "answer") {
         dispatch::execute(&who, req).await?
     } else {
+        if op == "setChatModel" {
+            Box::pin(chat::validate_setting(&req)).await?;
+        }
         if op == "setReviewPolicy" && req["mode"] != "off" {
             let model = field(&req, "model")?;
             Box::pin(gateway::review_model(model)).await?;
@@ -987,9 +1006,11 @@ async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
     }
     // From here the write is committed. A stale read is never evidence of a
     // rejection: keep the device's original ID for explicit reconciliation.
-    snapshot(&who, local, String::new(), Some(receipt), Vec::new(), 0)
-        .await
-        .map_err(|_| "COUNCIL_UNKNOWN".into())
+    let result = snapshot(&who, local, String::new(), Some(receipt), Vec::new(), 0).await;
+    if let Some(turn) = turn {
+        chat::launch(who, turn, result.as_ref().ok());
+    }
+    result.map_err(|_| "COUNCIL_UNKNOWN".into())
 }
 
 pub async fn local(input: Value) -> std::result::Result<Value, crate::Error> {
