@@ -323,6 +323,7 @@ function chatExample(state: CouncilSnapshot, en: boolean) {
   state.models = [...new Set([model, "future/gpt-6.3", ...state.models])];
   state.chat = {
     automatic: true,
+    through: 5,
     model,
     revision: 1,
     more: false,
@@ -440,6 +441,18 @@ export function councilShot(input: CouncilRequest, host = "local"): CouncilSnaps
       chatExample(state, params.get("lang") === "en");
   }
   hosts.set(key, state);
+  if (state.chat && input.op === "clearChat") {
+    state.chat.messages = [];
+    state.chat.more = false;
+  }
+  if (state.chat && input.op === "deleteChatMessage") {
+    state.chat.messages = state.chat.messages.filter(m => m.id !== input.id);
+    for (const m of state.chat.messages) {
+      if (m.replyTo === input.id)
+        delete m.replyTo;
+      m.quotes = m.quotes?.filter(q => q.id !== input.id);
+    }
+  }
   if (state.chat && input.op === "setChatModel") {
     state.chat.model = input.model;
     state.chat.revision++;

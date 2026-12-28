@@ -1,5 +1,8 @@
 .cc .cc-chat-tools { color: var(--cc-mid); font-size: .8125rem; padding-block: .42rem; gap: .25rem 1rem; }
 .cc .cc-chat-filters { padding-bottom: .7rem; font-size: .8125rem; }
+.cc .cc-chat-removal { padding-block: .6rem; font-size: .875rem; overflow-wrap: anywhere; }
+.cc .cc-chat-removal p { color: var(--cc-mid); margin-block: .25rem; }
+.cc .cc-chat-removal .cc-row { justify-content: end; gap: 1rem; }
 .cc .cc-chat-filters input[type="search"] { flex-basis: 12rem; }
 .cc .cc-chat-filters select { max-width: 14rem; }
 .cc .cc-chat-thread { max-width: 850px; }

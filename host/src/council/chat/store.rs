@@ -3,6 +3,8 @@
 //! ties, later replies, and deletion of the boundary row must all be harmless.
 mod cards;
 mod refs;
+mod remove;
+pub(in crate::council) use remove::remove;
 #[cfg(test)]
 mod tests;
 
@@ -136,7 +138,9 @@ impl Message {
             value["projectId"] = json!(id);
         }
         if let Some(id) = &self.reply {
-            value["replyTo"] = json!(id);
+            if lookup(db, id)?.is_some() {
+                value["replyTo"] = json!(id);
+            }
         }
         let quotes = refs::visible(db, self)?;
         if !quotes.is_empty() {
@@ -322,7 +326,8 @@ pub(super) fn page(db: &Connection, req: &Value, view: &Value) -> Result<Value> 
     require_enabled(db)?;
     let (model, revision) = super::settings(db)?;
     let (rows, more) = Filter::parse(req)?.window(db)?;
-    let mut chat = json!({"model":model,"revision":revision,"more":more});
+    let mut chat =
+        json!({"model":model,"revision":revision,"more":more,"through":remove::head(db)?});
     if more {
         chat["before"] = rows.first().ok_or(STORAGE)?.key.1.into();
     }

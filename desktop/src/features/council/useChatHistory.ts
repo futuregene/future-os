@@ -145,5 +145,10 @@ export function useChatHistory(board: Board, chat: CouncilChat, hidden?: boolean
     });
   }
 
-  return { pane: paneRef, scroll, remember, messages, focus, filters, older, jump, search, back, load, lookup, busy, error, away, more: current.more && current.before !== undefined, browsing: !!(focus || page) };
+  function forget() {
+    setKnown(new Map());
+    back(true);
+  }
+
+  return { forget, pane: paneRef, scroll, remember, messages, focus, filters, older, jump, search, back, load, lookup, busy, error, away, more: current.more && current.before !== undefined, browsing: !!(focus || page) };
 }

@@ -318,6 +318,8 @@ export interface CouncilChatMessage {
   state?: 'pending' | 'failed' | 'unknown' | 'sent';
 }
 export interface CouncilChat {
+  /** Last allocated timeline key. Only hosts supporting chat removal advertise it. */
+  through?: number;
   /** This host can route clear work requests from a unified message. */
   automatic?: true;
   /** Only models that can run without tools. Never changes the worker pool. */
@@ -396,6 +398,8 @@ export type CouncilMutation =
   | { op: 'removeFiledProject'; projectId: string; revision: number }
   | { op: 'chat'; automatic?: true; text: string; quotes?: CouncilChatQuote[]; projectId?: string; revision: number }
   | { op: 'setChatModel'; model: string; revision: number }
+  | { op: 'clearChat'; through: number }
+  | { op: 'deleteChatMessage'; id: string; revision: number }
   | ({ op: 'setReviewPolicy' } & Omit<CouncilReviewPolicy, 'today' | 'examples' | 'supportsGlobal' | 'shadow' | 'insights'>)
   | { op: 'reviewFeedback'; id: string; feedback: 'good' | 'bad' }
   | { op: 'stopReview'; id: string }

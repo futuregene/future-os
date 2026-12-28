@@ -12,6 +12,59 @@ async fn multi_milestone_work_creates_and_reuses_one_project_on_replay() {
     exercise_handoff(true).await;
 }
 
+#[tokio::test]
+async fn temporary_question_calls_clock_and_only_publishes_final_text() {
+    let _home = TestHome::new("chat-temporary");
+    let (server, mock, who) = start().await;
+    answer(
+        &server,
+        r#"{"start":{"instruction":"Check local time","mode":"quick","project":0}}"#,
+    );
+    server.push_chat_stream(&[
+        json!({"choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"clock","type":"function","function":{"name":"local_time","arguments":"{}"}}]},"finish_reason":null}]}),
+        json!({"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]})]);
+    server.push_chat_stream(&[
+        json!({"choices":[{"index":0,"delta":{"role":"assistant","content":"Clock checked."},"finish_reason":null}]}),
+        json!({"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]})]);
+    let view=call(&who,json!({"op":"chat","requestId":"time","revision":1,"text":"Check local time","automatic":true})).await.unwrap();
+    let messages = settled(&who, field(&view["receipt"], "entryId").unwrap()).await;
+    let requests = posts(&server);
+    assert_eq!(requests.len(), 3, "{messages:?}");
+    assert!(
+        requests[2]["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["role"] == "tool"
+                && m["tool_call_id"] == "clock"
+                && m["content"]
+                    .as_str()
+                    .is_some_and(|s| chrono::DateTime::parse_from_rfc3339(s).is_ok())),
+        "{}",
+        requests[2]["messages"]
+    );
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[1]["text"], "Clock checked.");
+    assert!(mock.requests_of("new_session").is_empty());
+    sign_out().await;
+}
+
+#[tokio::test]
+async fn clear_fences_a_pending_turn_and_next_question_starts_fresh() {
+    let _home = TestHome::new("chat-reset");
+    let (_server, _mock, who) = start().await;
+    let input = |key: &str| json!({"op":"chat","requestId":key,"revision":1,"text":key});
+    let (_, old) = send(&who, input("old")).await.unwrap();
+    let chat = call(&who, json!({"op":"chatHistory"})).await.unwrap();
+    let clear = json!({"op":"clearChat","requestId":"clear","through":chat["chat"]["through"]});
+    let cleared = call(&who, clear).await.unwrap();
+    assert_eq!(cleared["chat"]["messages"], json!([]));
+    assert!(old.unwrap().check(&open(&who.path).unwrap()).is_err());
+    let (_, fresh) = send(&who, input("fresh")).await.unwrap();
+    assert_eq!(fresh.unwrap().input["recent"], json!([]));
+    sign_out().await;
+}
+
 async fn exercise_handoff(ongoing: bool) {
     let _home = TestHome::new("chat-unified");
     let (server, mock, who) = start().await;

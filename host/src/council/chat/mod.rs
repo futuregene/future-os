@@ -8,8 +8,10 @@ use uuid::Uuid;
 mod bot;
 mod context;
 mod handoff;
+mod quick;
 pub(super) use handoff::Handoff;
 mod store;
+pub(super) use store::remove;
 #[cfg(test)]
 mod tests;
 
@@ -221,7 +223,13 @@ pub(super) fn launch(who: Account, mut turn: Turn, view: Option<&Value>) {
             })),
         )
         .await;
-        if let Ok(Ok(bot::Outcome::Start(index, mode))) = &result {
+        if matches!(result, Ok(Ok(bot::Outcome::Start(_, bot::Mode::Quick)))) {
+            result = tokio::time::timeout(
+                Duration::from_secs(55),
+                Box::pin(quick::answer(&who, turn.clone())),
+            )
+            .await;
+        } else if let Ok(Ok(bot::Outcome::Start(index, mode))) = &result {
             // Admission links the worker atomically. Never retry an unknown
             // dispatch or turn an admission failure into an ordinary reply.
             if guard(&who, turn.clone()).await.is_ok() {
