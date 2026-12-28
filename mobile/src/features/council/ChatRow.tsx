@@ -1,7 +1,7 @@
 import type { CouncilChatCard, CouncilChatMessage, CouncilChatQuote } from "@future-os/remote-protocol";
 import { useState } from "react";
 import { PanResponder, Pressable, Text, TextInput, View } from "react-native";
-import { Bookmark, Check, ChevronRight, Clock, CornerUpLeft, FileText, Folder, MessagesSquare, PackageOpen, Quote, ScrollText, Send } from "lucide-react-native";
+import { Bookmark, Check, ChevronRight, CornerUpLeft, FileText, Folder, MessagesSquare, PackageOpen, Quote, ScrollText, Send } from "lucide-react-native";
 import { Action, useInk, useStyles, useWords } from "./ui";
 
 export function ChatRow({ message, messages, selected, highlighted, host, quote, open, jump }: {
@@ -25,7 +25,7 @@ export function ChatRow({ message, messages, selected, highlighted, host, quote,
     project: [Folder, w("项目", "Project")], session: [MessagesSquare, w("会话", "Conversation")],
     result: [PackageOpen, w("成果", "Result")], brief: [ScrollText, w("奏折", "Brief")],
     memory: [Bookmark, w("记忆", "Memory")], work: [FileText, w("工作", "Work")],
-    duty: [Clock, w("照看", "Duty")], delegate: [Send, w("核对委托", "Review delegation")],
+    delegate: [Send, w("核对委托", "Review delegation")],
   } as const;
   return <View testID={`chat-message-${message.id}`} style={{ alignItems: mine ? "flex-end" : "flex-start" }} {...gesture.panHandlers}>
     <View style={{ maxWidth: "92%", alignItems: mine ? "flex-end" : "flex-start" }}>

@@ -44,8 +44,7 @@
       "project": "Project",
       "session": "Conversation",
       "delegate": "Suggested task",
-      "memory": "Project memory",
-      "duty": "Duty"
+      "memory": "Project memory"
     }
   },
   "steer": {

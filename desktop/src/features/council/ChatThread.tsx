@@ -2,7 +2,7 @@ import type { CouncilChat, CouncilChatCard, CouncilChatMessage, CouncilChatQuote
 import type { Desk } from "./navigation";
 import type { Filters } from "./useChatHistory";
 import type { Board } from "./useCouncil";
-import { ArrowDown, ArrowLeft, BookOpen, BriefcaseBusiness, ChevronRight, FileCheck, Folder, History, ListChecks, MessageCircle, Package, Quote, Reply, Search, X } from "lucide-react";
+import { ArrowDown, ArrowLeft, BookOpen, BriefcaseBusiness, ChevronRight, FileCheck, Folder, History, MessageCircle, Package, Quote, Reply, Search, X } from "lucide-react";
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { formatDateTime, formatTime } from "../../lib/date";
@@ -13,7 +13,7 @@ import { useChatHistory } from "./useChatHistory";
 import { useCouncilDraft } from "./useCouncil";
 import "./chat.css";
 
-const symbols = { brief: FileCheck, result: Package, work: BriefcaseBusiness, project: Folder, session: MessageCircle, delegate: BriefcaseBusiness, memory: BookOpen, duty: ListChecks };
+const symbols = { brief: FileCheck, result: Package, work: BriefcaseBusiness, project: Folder, session: MessageCircle, delegate: BriefcaseBusiness, memory: BookOpen };
 type ChatHistory = ReturnType<typeof useChatHistory>;
 
 function LinkedCard({ desk, card, message, history }: { desk: Desk; card: CouncilChatCard; message: CouncilChatMessage; history: ChatHistory }) {

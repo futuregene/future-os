@@ -291,7 +291,7 @@ export interface CouncilBriefReview {
 /** A reference binds an exact version. An excerpt must be verbatim, never extra instructions. */
 export interface CouncilChatQuote { id: string; revision: number; excerpt?: string }
 export interface CouncilChatCard {
-  kind: 'brief' | 'result' | 'project' | 'session' | 'work' | 'memory' | 'duty' | 'delegate';
+  kind: 'brief' | 'result' | 'project' | 'session' | 'work' | 'memory' | 'delegate';
   id: string;
   title: string;
   revision?: number;
