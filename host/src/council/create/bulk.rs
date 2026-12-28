@@ -180,7 +180,7 @@ async fn targeted_file_only_append_rechecks_permission_and_cannot_change_destina
     let mut state = get_state_payload("s", false);
     state["permissionLevel"] = json!("all");
     mock.default_data("get_state", state.clone());
-    let (_, stamp, _) = gateway::history::verify("s").await.unwrap().unwrap();
+    let (_, stamp, _, _) = gateway::history::verify("s").await.unwrap().unwrap();
     assert!(stamp.as_deref().unwrap().starts_with("file_"));
     let mut append = group(&db, "Oak", &[json!({"id":"s","submitStamp":stamp})]);
     let bypass = request_for(std::slice::from_ref(&append));

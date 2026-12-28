@@ -18,6 +18,7 @@ fn doc(n: usize) -> planner::Input {
             messages: 3,
             partial: false,
             stamp: Some("private-stamp".into()),
+            assign: Some("private-assign".into()),
             version: "v".into(),
         },
     )

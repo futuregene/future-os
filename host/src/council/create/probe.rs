@@ -48,7 +48,7 @@ pub(in crate::council) async fn probe(
             })
             .buffer_unordered(4);
         while let Some((index, verified)) = reads.try_next().await? {
-            if let Some((_, Some(stamp), _)) = verified {
+            if let Some((_, Some(stamp), _, _)) = verified {
                 rows[index]["submitStamp"] = stamp.into();
             }
         }

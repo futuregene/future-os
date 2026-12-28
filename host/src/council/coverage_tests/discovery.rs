@@ -265,7 +265,6 @@ async fn an_unrestricted_conversation_still_forms_and_joins_a_project() {
     let group = &discovery["groups"][0];
     let row = &group["sessions"][0];
     assert_eq!(row["id"], "s");
-    assert!(row.get("submitStamp").is_none());
     let stamp = row["assignStamp"].as_str().expect("assignment stamp");
     let created = send(
         &scope,

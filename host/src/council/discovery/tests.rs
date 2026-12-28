@@ -42,6 +42,7 @@ fn startup_keeps_three_distinct_conversations_from_the_same_work_folder() {
                 messages: 1,
                 partial: i == 1,
                 stamp: (i != 4).then(|| format!("file_{i}")),
+                assign: (i != 4).then(|| format!("assign_{i}")),
                 version: format!("v{i}"),
             },
         );
