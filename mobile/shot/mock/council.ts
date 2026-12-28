@@ -133,7 +133,8 @@ export function councilShotRequest(zh: boolean, search = globalThis.window?.loca
   const scene = councilScene(zh);
   const params = new URLSearchParams(search);
   const discoveryScene = params.get("councilDiscovery");
-  const ready = discoveryScene === "1";
+  const flash = params.get("flashScan");
+  const ready = discoveryScene === "1" || flash === "ready";
   const automation = params.get("automation");
   if (params.get("review") === "1") {
     const model = "future/gpt-6.3-astra";
@@ -171,13 +172,16 @@ export function councilShotRequest(zh: boolean, search = globalThis.window?.loca
       ];
     }
   }
-  if (params.get("decider") === "1") {
-    scene.decider = { enabled: params.get("enabled") === "1", revision: 1 };
+  if (flash === "1" || flash === "ready") scene.flashDiscovery = true;
+  if (params.get("decider") === "1" || scene.flashDiscovery) {
+    scene.decider = { enabled: scene.flashDiscovery || params.get("enabled") === "1", revision: 1 };
     scene.autoOrganize = false;
   }
   if (ready || scene.decider) {
-    scene.discovery = { state: ready ? "ready" : "skipped", generation: "sample", total: 1, processed: 1, messages: 2,
-      failed: 0, partial: 0, excluded: 0, count: ready ? 1 : 0, page: 0, pages: 1, stale: 0, groups: [] };
+    const first = flash === "1";
+    scene.discovery = { state: first ? "new" : ready ? "ready" : "skipped", generation: first ? "" : "sample",
+      total: first ? 0 : 1, processed: first ? 0 : 1, messages: first ? 0 : 2, ...(flash === "ready" && { method: "flash" }),
+      failed: 0, partial: 0, excluded: 0, count: ready ? 1 : 0, page: 0, pages: first ? 0 : 1, stale: 0, groups: [] };
   }
   if (params.get("controls") === "1") {
     const now = scene.sessions[1]!.updatedAtMs;
@@ -239,10 +243,13 @@ export function councilShotRequest(zh: boolean, search = globalThis.window?.loca
       }] };
     }
     if (request.op === "snapshot") return scene;
-    if (request.op === "discoverProjects" && scene.discovery && (request.action === "poll" || (scene.decider && request.action === "restart"))) {
+    if (request.op === "discoverProjects" && scene.discovery && (request.action === "poll" || (scene.decider && request.action === "restart") || scene.flashDiscovery)) {
+      if (request.action === "skip") return { ...scene, discovery: { ...scene.discovery, state: "skipped", count: 0, method: undefined } };
       if (request.action === "poll" && !scene.discovery.count) return scene;
       const project = scene.projects[0]!;
-      const discovery = request.action === "restart" ? { ...scene.discovery, generation: "rescan", targetId: request.projectId, state: "ready" as const, count: 1 } : scene.discovery;
+      const paid = scene.flashDiscovery && !request.projectId && request.flashRevision === scene.decider?.revision;
+      const discovery = request.action === "poll" ? scene.discovery : { ...scene.discovery, generation: "rescan", targetId: request.projectId,
+        state: "ready" as const, count: 1, pages: 1, total: 1, processed: 1, messages: 2, method: paid ? "flash" as const : undefined };
       return { ...scene, discovery: { ...discovery, groups: [{ name: project.name, projectId: project.id,
         projectRevision: project.revision, generation: discovery.generation, workstreams: [zh ? "印刷" : "Print"],
         sessions: [{ id: "paper", cwd: "Editorial", status: "idle", title: zh ? "春刊纸张选择" : "Spring paper stock",

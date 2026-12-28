@@ -152,8 +152,8 @@ export function Pick({ title, value, options, onSelect, disabled, onOpenChange }
       closeLabel={w("关闭", "Close")} emptyLabel={w("暂无可用选项", "No available options")} searchPlaceholder={options.length > 7 ? w("搜索", "Search") : undefined} />}
   </View>;
 }
-export function confirmAction(w: Words, title: string, target: string, onPress: () => void) {
-  AppAlert.alert(title, target, [{ text: w("取消", "Cancel"), style: "cancel" }, { text: w("确认", "Confirm"), onPress }]);
+export function confirmAction(w: Words, title: string, target: string, onPress: () => void, label = w("确认", "Confirm")) {
+  AppAlert.alert(title, target, [{ text: w("取消", "Cancel"), style: "cancel" }, { text: label, onPress }]);
 }
 export const time = (ms: number) => new Date(ms).toLocaleString();
 export const labels = (w: Words) => ({

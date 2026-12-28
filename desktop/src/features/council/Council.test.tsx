@@ -4339,7 +4339,7 @@ describe("history discovery", () => {
     expect(find(".cc-generating").querySelector(".cc-landscape")).toBeNull();
     discover = async view => ({ ...view, discovery: scan("ready") });
     await click(en.scan.start);
-    expect(scans()[0]!.input).toMatchObject({ action: "start" });
+    expect(scans()[0]!.input).toStrictEqual({ op: "discoverProjects", scopeId: local.scopeId, action: "start", generation: "" });
     await openProject();
     await click(en.manual.find);
     let resolve!: (view: CouncilSnapshot) => void;
@@ -4359,6 +4359,197 @@ describe("history discovery", () => {
     await click(`Confirm: ${en.scan.all}`);
     expect(scans().pop()?.input).toEqual({ op: "discoverProjects", scopeId: local.scopeId, action: "restart", generation: "g2" });
     expect(find(".cc-discovery").textContent).toContain(en.scan.empty);
+  });
+
+  it.each(["en", "zh"])("opens the %s Flash shot at first use or ready for a rescan", async (lang) => {
+    const original = window.location.href;
+    try {
+      await i18n.changeLanguage(lang);
+      window.history.replaceState({}, "", `?council=1&lang=${lang}&flashScan=1`);
+      const shotHost = `flash-${lang}`;
+      const request = { op: "snapshot", scopeId: `shot-${shotHost}` } as const;
+      local = councilShot(request, shotHost);
+      discover = async (_, input) => councilShot(input, shotHost);
+      await render();
+      const notice = i18n.t("council:scan.flashNotice");
+      expect(find(".cc-generating").textContent).toContain(notice);
+      expect(find(".cc-generating").textContent).toContain(i18n.t("council:scan.flashOnly"));
+      expect(notice).toContain("DeepSeek Flash");
+      expect(notice).toMatch(/credits|积分/);
+      expect(scans()).toHaveLength(0);
+      await tap(".cc-generating .cc-primary");
+      expect(find(".cc-discovery").textContent).toContain(i18n.t("council:scan.flashResult"));
+      window.history.replaceState({}, "", `?council=1&lang=${lang}&flashScan=ready`);
+      local = councilShot(request, shotHost);
+      expect(local.discovery).toMatchObject({ state: "ready", method: "flash", count: 1 });
+      await tap(".cc-discovery .cc-sub");
+      expect(find(".cc-discovery").textContent).toContain(notice);
+      await tap(".cc-discovery .cc-primary");
+      expect(scans().map(r => r.input)).toMatchObject([{ action: "start", flashRevision: 1 }, { action: "restart", flashRevision: 1 }]);
+    }
+    finally {
+      window.history.replaceState({}, "", original);
+      await act(async () => {
+        await i18n.changeLanguage("en");
+      });
+    }
+  });
+
+  it("keeps the legacy automatic start when Flash is supported but Decider is off", async () => {
+    local.flashDiscovery = true;
+    local.decider = { enabled: false, revision: 4 };
+    local.discovery = scan("new");
+    discover = async view => ({ ...view, discovery: scan("ready") });
+    await render();
+    expect(scans()).toStrictEqual([{ target: "local", input: { op: "discoverProjects", scopeId: local.scopeId, action: "start", generation: "" } }]);
+    expect(find(".cc-discovery").textContent).not.toContain("Flash");
+  });
+
+  it("sends one disclosed Flash start, never a grant on polls, pages or lost-page retries", async () => {
+    local.flashDiscovery = true;
+    local.decider = { enabled: true, revision: 4 };
+    local.discovery = scan("new");
+    await render();
+    await advance(3000);
+    expect(scans()).toEqual([]);
+    expect(find(".cc-generating").textContent).toContain(en.scan.flashNotice);
+    expect(container.textContent).not.toContain(en.decider.history);
+    discover = async (view, input) => ({ ...view, discovery: input.action === "start" ? scan("running") : scan("ready", { method: "flash", pages: 2, count: 2, groups: [group("Maps")] }) });
+    await click(en.scan.flashStart);
+    await advance(1000);
+    expect(find(".cc-discovery").textContent).toContain(en.scan.flashResult);
+    discover = async () => {
+      throw new Error("lost");
+    };
+    await click(en.scan.next);
+    await advance(3000);
+    expect(scans()).toHaveLength(3);
+    discover = async view => ({ ...view, discovery: scan("ready", { method: "flash" }) });
+    await click(en.scan.retry);
+    expect(scans().map(r => r.input)).toStrictEqual([
+      { op: "discoverProjects", scopeId: local.scopeId, action: "start", generation: "", flashRevision: 4 },
+      ...[0, 1, 0].map(page => ({ op: "discoverProjects", scopeId: local.scopeId, action: "poll", generation: "g1", page })),
+    ]);
+    expect(mutations()).toEqual([]);
+  });
+
+  it("invalidates Flash confirmation on revision, access or capability changes and discloses local fallback", async () => {
+    remote.flashDiscovery = true;
+    remote.decider = { enabled: true, revision: 3 };
+    remote.discovery = scan("ready");
+    await openProjects(remote);
+    const confirm = `Confirm: ${en.scan.flashRestart}`;
+    await click(en.scan.flashRestart);
+    expect(find(".cc-discovery").textContent).toContain(en.scan.flashNotice);
+    expect(find(".cc-discovery").textContent).toContain(en.manual.replace);
+    remote.decider.revision++;
+    await click(en.refresh);
+    expect(container.textContent).not.toContain(confirm);
+    await click(en.scan.flashRestart);
+    await render({ ...device, control: "standby" });
+    await render();
+    expect(container.textContent).not.toContain(confirm);
+    await click(en.scan.flashRestart);
+    delete remote.flashDiscovery;
+    await click(en.refresh);
+    expect(container.textContent).not.toContain(en.scan.flashNotice);
+    await click(en.scan.all);
+    remote.flashDiscovery = true;
+    await click(en.refresh);
+    expect(container.textContent).not.toContain(`Confirm: ${en.scan.all}`);
+    await click(en.scan.flashRestart);
+    expect(scans().every(({ input }) => "action" in input && input.action === "poll" && !("flashRevision" in input))).toBe(true);
+    discover = async view => ({ ...view, discovery: scan("ready", { generation: "g2", method: "localFallback" }) });
+    await click(confirm);
+    expect(scans().pop()).toStrictEqual({ target: "remote", input: { op: "discoverProjects", scopeId: remote.scopeId, action: "restart", generation: "g1", flashRevision: 4 } });
+    expect(find(".cc-discovery").textContent).toContain(en.scan.flashFallback);
+    await advance(16000);
+    expect(scans().filter(r => "flashRevision" in r.input)).toHaveLength(1);
+    await click(en.scan.flashRestart);
+    remote.decider = { enabled: false, revision: 5 };
+    await click(en.refresh);
+    expect(container.textContent).not.toContain(en.scan.flashNotice);
+    await click(en.scan.restart);
+    expect(scans().pop()?.input).toStrictEqual({ op: "discoverProjects", scopeId: remote.scopeId, action: "restart", generation: "g2" });
+  });
+
+  it("requires fresh disclosure after a lost Flash start or error, including after a stale reply", async () => {
+    local.flashDiscovery = true;
+    local.decider = { enabled: true, revision: 7 };
+    local.discovery = scan("new");
+    await render();
+    let resolve!: (value: CouncilSnapshot) => void;
+    discover = () => new Promise(done => resolve = done);
+    await click(en.scan.flashStart);
+    local.decider.revision++;
+    await click(en.refresh);
+    await act(async () => resolve({ ...local, discovery: scan("ready", { method: "flash" }) }));
+    await advance(3000);
+    expect(scans()).toHaveLength(1);
+    expect(find(".cc-generating h1").textContent).toBe(en.scan.error);
+    expect(find(".cc-generating").textContent).toContain(en.scan.flashNotice);
+    discover = async () => {
+      throw new Error("lost");
+    };
+    await click(en.scan.flashStart);
+    await advance(3000);
+    expect(scans()).toHaveLength(2);
+    expect(scans()[1]?.input).toMatchObject({ action: "start", flashRevision: 8 });
+    expect(find(".cc-generating").textContent).toContain(en.scan.flashNotice);
+    discover = async view => ({ ...view, discovery: scan("error") });
+    await click(en.scan.flashStart);
+    expect(find(".cc-generating").textContent).toContain(en.scan.flashNotice);
+    discover = async view => ({ ...view, discovery: scan("ready", { method: "local" }) });
+    await click(en.scan.flashRestart);
+    expect(scans()[3]?.input).toMatchObject({ action: "restart", flashRevision: 8 });
+    expect(find(".cc-discovery").textContent).toContain(en.scan.flashLocal);
+    expect(container.textContent).not.toContain(en.scan.flashFallback);
+  });
+
+  it("checks the last page instead of replaying an unacknowledged paid rescan", async () => {
+    local.flashDiscovery = true;
+    local.decider = { enabled: true, revision: 2 };
+    local.discovery = scan("ready");
+    await openProjects();
+    await click(en.scan.flashRestart);
+    discover = async () => {
+      throw new Error("COUNCIL_STALE");
+    };
+    await click(`Confirm: ${en.scan.flashRestart}`);
+    await advance(5000);
+    expect(find(".cc-discovery [role=alert]").textContent).toBe(en.scan.error);
+    expect(scans()).toHaveLength(2);
+    discover = async view => ({ ...view, discovery: scan("ready", { method: "localFallback", generation: "g2" }) });
+    await click(en.scan.retry);
+    expect(scans().map(r => r.input)).toStrictEqual([
+      { op: "discoverProjects", scopeId: local.scopeId, action: "poll", generation: "g1", page: 0 },
+      { op: "discoverProjects", scopeId: local.scopeId, action: "restart", generation: "g1", flashRevision: 2 },
+      { op: "discoverProjects", scopeId: local.scopeId, action: "poll", generation: "g1", page: 0 },
+    ]);
+    expect(find(".cc-discovery").textContent).toContain(en.scan.flashFallback);
+  });
+
+  it("never authorizes Flash on skip, targeted search or its retry", async () => {
+    localStorage.setItem(councilTourKey, "1");
+    local.flashDiscovery = true;
+    local.decider = { enabled: true, revision: 1 };
+    local.discovery = scan("new");
+    await render();
+    discover = async view => ({ ...view, discovery: scan("skipped") });
+    await click("Skip");
+    await click(en.projects);
+    await openProject();
+    await click(en.manual.find);
+    expect(find(".cc-related").textContent).toContain(en.decider.history);
+    expect(find(".cc-related").textContent).not.toContain("Flash");
+    discover = async view => ({ ...view, discovery: scan("error", { targetId: "issue" }) });
+    await click(confirmFind);
+    expect(find(".cc-generating").textContent).not.toContain("Flash");
+    await click(en.scan.retry);
+    expect(scans().map(r => r.input)).toStrictEqual([
+      { op: "discoverProjects", scopeId: local.scopeId, action: "skip", generation: "" },
+      ...Array.from({ length: 2 }, () => ({ op: "discoverProjects", scopeId: local.scopeId, action: "restart", generation: "g1", projectId: "issue", projectRevision: 2 })),
+    ]);
   });
 
   it("retries a failed targeted job only with a live project, and never widens a skip to a restart", async () => {

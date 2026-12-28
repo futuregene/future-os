@@ -198,6 +198,14 @@
     "automatic": "已开启自动整理。今后明确属于这个项目的会话可以自动加入。"
   },
   "scan": {
+    "flashAsk": "从历史会话中发现项目？",
+    "flashNotice": "本次将通过 Future 调用一次 DeepSeek Flash，消耗账号积分。为从全部历史会话中发现项目，会发送脱敏后的工作区简称、会话标题和每个会话中你最早发的消息摘录（最多两条）。",
+    "flashOnly": "本次只更新建议，确认后才会把会话归入项目。",
+    "flashStart": "用 Flash 发现项目",
+    "flashRestart": "用 Flash 重新查找所有项目",
+    "flashResult": "本次使用了 DeepSeek Flash。",
+    "flashFallback": "DeepSeek Flash 暂不可用或返回的结果无效，已改用本地分析，不会自动重试。",
+    "flashLocal": "可用线索不足，本次仅在本地分析，未调用 DeepSeek Flash。",
     "ask": "用 Decider 查找历史会话？",
     "start": "查找历史会话",
     "all": "重新查找所有项目的会话",

@@ -1,5 +1,5 @@
 import {
-  action, api, dialogs, field, flush, messages, mockRemote, more, mount, mutations, press,
+  action, api, dialogs, field, flush, messages, mockRemote, more, mount, mutations, openCard, press,
   response, screen, setLanguage, setResponse, settings, tab, tree, update,
 } from "./harness";
 import { act } from "react-test-renderer";
@@ -31,6 +31,114 @@ function pending() {
   api.mockReturnValueOnce(new Promise((yes, no) => { resolve = yes; reject = no; }));
   return { resolve, reject };
 }
+
+async function flashDemo(scene: "1" | "ready", zh = false) {
+  const shot = councilShotRequest(zh, `?council=1&flashScan=${scene}`);
+  setResponse(await shot("mac", { op: "snapshot", scopeId: "shot" }));
+  response.decider!.revision = 12;
+  return shot;
+}
+const flashStart = { op: "discoverProjects", scopeId: "shot", action: "start", generation: "", page: 0, flashRevision: 12 };
+const disclosure = ["one paid DeepSeek Flash call via Future", "across your history", "sanitized workspace short names", "chat titles", "excerpts from your first one or two messages", "Only suggestions change"];
+
+test("one disclosed Flash start is not replayed on poll, page or local fallback", async () => {
+  await flashDemo("1"); await mount(screen()); await tick(5000);
+  for (const fact of disclosure) expect(messages()).toContain(fact);
+  expect(messages()).not.toContain("Decider sends"); expect(requests()).toEqual([]);
+  const start = action("Start with Flash").props.onPress;
+  next(scan("running")); await act(async () => { start(); start(); });
+  expect(requests()).toEqual([flashStart]);
+  next({ ...ready, method: "localFallback" }); await tick();
+  expect(messages()).toContain("Flash was unavailable or returned an invalid result");
+  expect(messages()).toContain("local suggestions"); expect(messages()).toContain("won’t retry automatically");
+  next({ ...ready, method: "localFallback", page: 1 }); await press("Next"); await tick(5000);
+  expect(requests()).toEqual([flashStart, ...[0, 1].map(page => ({ op: "discoverProjects", scopeId: "shot", action: "poll", generation: "g1", page }))]);
+});
+
+test("existing suggestions require a fresh, single-use confirmation for Flash rescans", async () => {
+  const shot = await flashDemo("ready"); const confirm = dialogs();
+  await mount(screen()); await tab(1); api.mockImplementationOnce(shot); await flush();
+  expect(messages()).toContain("DeepSeek Flash generated these suggestions");
+  await press("Rescan with Flash");
+  const [title, text, buttons] = jest.mocked(AppAlert.alert).mock.calls.at(-1)!;
+  expect(title).toBe("Rescan with Flash"); expect(buttons![1]!.text).toBe(title);
+  for (const fact of ["replace previous suggestions", ...disclosure]) expect(text).toContain(fact);
+  expect(requests()).toEqual([{ op: "discoverProjects", action: "poll", scopeId: "shot", generation: "sample", page: 0 }]);
+  next(scan("ready", { method: "local" })); await confirm(); await confirm();
+  expect(requests()).toHaveLength(2);
+  expect(requests()[1]).toEqual({ ...flashStart, generation: "sample", action: "restart" });
+  expect(messages()).toContain("Not enough usable evidence"); expect(messages()).toContain("without calling Flash");
+  expect(messages()).not.toContain("invalid result");
+});
+
+test("revoking Decider invalidates a pending Flash approval; subsequent local rescans have no grant", async () => {
+  await flashDemo("ready"); const confirm = dialogs(); await mount(screen()); await tab(1); await flush();
+  await press("Rescan with Flash");
+  setResponse({ ...response, decider: { enabled: false, revision: 13 }, discovery: scan("ready") });
+  await more("refresh"); await confirm(); await flush();
+  expect(requests().every(r => r.action === "poll")).toBe(true);
+  expect(action("Rescan with Flash")).toBeUndefined();
+  await press("Rescan");
+  expect(requests().at(-1)).toEqual({ op: "discoverProjects", scopeId: "shot", action: "restart", generation: "g1", page: 0 });
+});
+
+test.each(["COUNCIL_PERMISSION", "COUNCIL_STALE", "timeout"])("%s after a Flash start rechecks authority without silently retrying", async code => {
+  await flashDemo("1"); await mount(screen()); const oldStart = action("Start with Flash").props.onPress;
+  api.mockRejectedValueOnce(new Error(code));
+  setResponse({ ...response, decider: { enabled: true, revision: 13 } });
+  await press("Start with Flash"); await tick(5000);
+  expect(api.mock.calls.at(-1)![1].op).toBe("snapshot"); expect(requests()).toEqual([flashStart]);
+  expect(messages()).toContain("one paid DeepSeek Flash call"); expect(action("Retry")).toBeUndefined();
+  await act(async () => oldStart()); expect(requests()).toEqual([flashStart]);
+  next(scan("error")); await press("Start with Flash");
+  expect(requests()[1]).toEqual({ ...flashStart, flashRevision: 13 });
+  expect(messages()).toContain("one paid DeepSeek Flash call"); expect(action("Retry")).toBeUndefined();
+  next(scan("ready")); await press("Rescan with Flash");
+  expect(requests()[2]).toEqual({ ...flashStart, action: "restart", generation: "g1", flashRevision: 13 });
+});
+
+test("a lost Flash reply reconciles a running scan with an unpaid poll, never a second start", async () => {
+  await flashDemo("1"); await mount(screen());
+  api.mockRejectedValueOnce(new Error("timeout"));
+  setResponse({ ...response, discovery: scan("running") });
+  await press("Start with Flash"); await tick(5000);
+  expect(requests()).toEqual([flashStart]); expect(action("Start with Flash")).toBeUndefined();
+  next(scan("ready", { method: "flash" })); await press("Retry");
+  expect(requests()).toEqual([flashStart, { op: "discoverProjects", scopeId: "shot", action: "poll", page: 0, generation: "g1" }]);
+});
+
+test("revoked access cancels an open Flash confirmation even if the dialog resolves late", async () => {
+  await flashDemo("ready"); const confirm = dialogs(); await mount(screen()); await tab(1); await flush();
+  await press("Rescan with Flash"); mockRemote.phase = "revoked"; await update(); await confirm(); await flush();
+  expect(requests().map(r => r.action)).toEqual(["poll"]);
+});
+
+test("the Flash capability alone still starts locally when Decider is off", async () => {
+  await flashDemo("1"); response.decider!.enabled = false; await mount(screen());
+  next(scan("running")); await flush();
+  expect(requests()).toEqual([{ op: "discoverProjects", scopeId: "shot", action: "start", page: 0, generation: "" }]);
+  expect(messages()).toContain("organizes suggestions locally"); expect(messages()).not.toContain("Flash");
+});
+
+test("Chinese first-use disclosure allows skipping without a Flash call", async () => {
+  setLanguage("zh"); await flashDemo("1", true); await mount(screen());
+  for (const fact of ["通过 Future 付费调用一次 DeepSeek Flash", "全部会话", "只更新建议", "脱敏后的工作区简称、会话标题", "消息摘录", "最多取前两条"]) expect(messages()).toContain(fact);
+  expect(action("用 Flash 开始整理")).toBeDefined();
+  next(scan("skipped")); await press("跳过"); await flush();
+  expect(requests()).toEqual([{ op: "discoverProjects", scopeId: "shot", action: "skip", generation: "", page: 0 }]);
+});
+
+test("a Flash-capable host keeps targeted find and its retry scoped; only Rescan all offers Flash", async () => {
+  await flashDemo("ready"); const confirm = dialogs(); await mount(screen()); await tab(1); await openCard("Trail journal");
+  await press("Find related conversations");
+  expect(jest.mocked(AppAlert.alert).mock.calls.at(-1)![1]).not.toContain("Flash");
+  next(scan("error", { targetId: "atlas" })); await confirm("Decider sends"); await flush();
+  next(scan("ready", { targetId: "atlas" })); await press("Retry");
+  const scoped = { op: "discoverProjects", scopeId: "shot", action: "restart", projectId: "atlas", projectRevision: 1, page: 0 };
+  expect(requests()).toEqual([{ ...scoped, generation: "sample" }, { ...scoped, generation: "g1" }]);
+  await press("Rescan all with Flash"); next(scan("ready")); await confirm("one paid DeepSeek Flash call");
+  expect(requests()[2]).toEqual({ ...flashStart, action: "restart", generation: "g1" });
+});
 
 test("only Council entry starts history analysis; results precede the guide and do not replace the board", async () => {
   await AsyncStorage.removeItem(councilTourKey);

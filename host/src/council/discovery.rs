@@ -1,8 +1,9 @@
 //! First visit builds a review list, never memberships. All history and analysis
-//! stay local unless the user opts into Future Decider. Only suggested labels and version fences
+//! stay local unless the user opts into Future services. Only suggested labels and version fences
 //! survive a run. Verify visibility again for every page, even after a restart.
 mod classify;
 mod cluster;
+mod flash;
 pub(super) mod matching;
 use super::decisions::{self, JOB};
 pub(super) mod organize;
@@ -87,6 +88,8 @@ pub(super) fn init(db: &Connection) -> Result<()> {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Counts {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    method: Option<String>,
     total: usize,
     processed: usize,
     messages: usize,
@@ -160,14 +163,33 @@ pub(super) fn minimum(db: &Connection, generation: &str) -> Result<usize> {
 fn begin(db: &mut Connection, action: &str, expected: &str) -> Result<Option<String>> {
     begin_for(db, action, expected, None)
 }
+#[cfg(test)]
 fn begin_for(
     db: &mut Connection,
     action: &str,
     expected: &str,
     target: Option<(String, i64)>,
 ) -> Result<Option<String>> {
+    begin_scan(db, action, expected, target, None)
+}
+
+fn begin_scan(
+    db: &mut Connection,
+    action: &str,
+    expected: &str,
+    target: Option<(String, i64)>,
+    flash: Option<i64>,
+) -> Result<Option<String>> {
     mutate(db, |tx| {
         require_enabled(tx)?;
+        if let Some(revision) = flash {
+            if target.is_some()
+                || !matches!(action, "start" | "restart")
+                || super::consent(tx)? != Some(revision)
+            {
+                return Err(super::CONFLICT.into());
+            }
+        }
         let current = Job::load(tx)?;
         // A delayed click from another device cannot cancel or restart a newer scan.
         if current.generation != expected
@@ -196,7 +218,7 @@ fn begin_for(
                 || (action == "restart"
                     && current.target.is_none()
                     && (current.state == "ready" || current.counts.min_new_sessions.is_some())));
-        let counters = if initial {
+        let counters = if initial || flash.is_some() {
             json!({"minNewSessions":INITIAL_MINIMUM})
         } else {
             json!({})
@@ -428,8 +450,13 @@ fn local_plan(docs: Vec<cluster::Document>, known: &HashSet<String>) -> planner:
     planner::Plan { groups, streams }
 }
 
-async fn scan(who: &Account, generation: &str) -> Result<()> {
-    scan_with(who, generation, planner::Planner::configured()?).await
+async fn scan(who: &Account, generation: &str, flash: Option<i64>) -> Result<()> {
+    let model = if flash.is_none() {
+        planner::Planner::configured()?
+    } else {
+        None
+    };
+    collect(who, generation, model, flash).await
 }
 
 struct Review {
@@ -576,7 +603,17 @@ impl Inventory {
     }
 }
 
+#[cfg(test)]
 async fn scan_with(who: &Account, generation: &str, model: Option<planner::Planner>) -> Result<()> {
+    collect(who, generation, model, None).await
+}
+
+async fn collect(
+    who: &Account,
+    generation: &str,
+    model: Option<planner::Planner>,
+    flash: Option<i64>,
+) -> Result<()> {
     let ids = timeout(Duration::from_secs(30), history::ids())
         .await
         .map_err(|_| STORAGE)??;
@@ -637,9 +674,16 @@ async fn scan_with(who: &Account, generation: &str, model: Option<planner::Plann
     if counts.failed > 0 && counts.failed + counts.excluded == counts.total {
         return Err(STORAGE.into());
     }
-    let (plan, versions) = inventory
-        .plan(who, generation, &counts, model, review)
-        .await?;
+    let (plan, versions) = if let Some(revision) = flash {
+        let (plan, method) =
+            flash::discover(who, generation, revision, &inventory.docs, review).await?;
+        counts.method = Some(method.into());
+        (plan, inventory.versions)
+    } else {
+        inventory
+            .plan(who, generation, &counts, model, review)
+            .await?
+    };
     let generation = generation.to_owned();
     database(who, move |db| {
         publish(db, &generation, counts, plan, versions)
@@ -647,8 +691,8 @@ async fn scan_with(who: &Account, generation: &str, model: Option<planner::Plann
     .await
 }
 
-async fn run(who: Account, generation: String) {
-    if scan(&who, &generation).await.is_err() {
+async fn run(who: Account, generation: String, flash: Option<i64>) {
+    if scan(&who, &generation, flash).await.is_err() {
         let _ = database(&who, move |db| {
             db.execute(
                 "UPDATE council_discovery SET state='error' WHERE generation=? AND state='running'",
@@ -708,11 +752,26 @@ pub(super) async fn request(who: Account, req: Value, local: bool) -> Result<Val
             .filter(|i| *i <= u32::MAX as u64)
             .ok_or(INVALID)? as usize,
     };
+    let flash = req
+        .get("flashRevision")
+        .map(|v| {
+            v.as_i64()
+                .filter(|r| {
+                    *r > 0
+                        && matches!(action.as_str(), "start" | "restart")
+                        && target.is_none()
+                        && index == 0
+                })
+                .ok_or(INVALID)
+        })
+        .transpose()?;
     if action != "poll" {
-        if let Some(generation) =
-            database(&who, move |db| begin_for(db, &action, &expected, target)).await?
+        if let Some(generation) = database(&who, move |db| {
+            begin_scan(db, &action, &expected, target, flash)
+        })
+        .await?
         {
-            crate::runtime::spawn(run(who.clone(), generation));
+            crate::runtime::spawn(run(who.clone(), generation, flash));
         }
     }
     let (job, groups) = database(&who, move |db| page(db, index * PAGE)).await?;

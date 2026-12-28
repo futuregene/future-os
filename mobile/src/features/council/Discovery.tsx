@@ -7,18 +7,18 @@ import { ProjectIdea } from "./GettingStarted";
 import { deciderHistory, useCouncilConfirm } from "./Decider";
 import type { Tab } from "./routes";
 import type { Controller } from "./useCouncil";
-import { Action, Card, Content, useInk, useStyles, useWords } from "./ui";
+import { Action, Card, Content, useInk, useStyles, useWords, type Words } from "./ui";
 
 type Command = Extract<CouncilRequest, { op: "discoverProjects" }>["action"];
 type Scan = ReturnType<typeof useDiscovery>;
 type Options = {
   desktopId: string; board?: CouncilSnapshot; visible: boolean; projects: boolean;
-  synced: number; request: RemoteControls["councilRequest"]; refresh(): Promise<void>; setTab(tab: Tab): void;
+  synced: number; request: RemoteControls["councilRequest"]; refresh(): Promise<void>; live(): boolean; setTab(tab: Tab): void;
 };
 
 // Only the foreground Council workspace owns a scan. A page belongs to one
 // checked snapshot: after a refresh even its unchanged groups need new stamps.
-export function useDiscovery({ desktopId, board, visible, projects, synced, request, refresh, setTab }: Options) {
+export function useDiscovery({ desktopId, board, visible, projects, synced, request, refresh, live, setTab }: Options) {
   const [active, setActive] = useState(AppState.currentState === "active");
   const [page, setPage] = useState<{ board: CouncilSnapshot; value: CouncilDiscovery; loaded: boolean }>();
   const [following, follow] = useState<boolean>();
@@ -44,7 +44,7 @@ export function useDiscovery({ desktopId, board, visible, projects, synced, requ
   }, []);
   useLayoutEffect(() => () => { fence.current++; }, [board, enabled, projects]);
 
-  const run = useCallback(async (action: Command, index = 0, project?: CouncilProject) => {
+  const run = useCallback(async (action: Command, index = 0, project?: CouncilProject, flashRevision?: number) => {
     if (!enabled || !board || !status || inFlight.current) return;
     const ticket = fence.current;
     inFlight.current = true;
@@ -52,7 +52,8 @@ export function useDiscovery({ desktopId, board, visible, projects, synced, requ
     if (action === "restart") follow(true);
     try {
       const reply = await request(desktopId, { op: "discoverProjects", action, scopeId: board.scopeId, generation: status.generation, page: index,
-        ...(project && { projectId: project.id, projectRevision: project.revision }) });
+        ...(project && { projectId: project.id, projectRevision: project.revision }),
+        ...(flashRevision !== undefined && { flashRevision }) });
       if (ticket !== fence.current) return;
       if (!reply.signedIn || !reply.enabled || reply.scopeId !== board.scopeId) {
         setFailed(true); void refresh(); return;
@@ -61,7 +62,9 @@ export function useDiscovery({ desktopId, board, visible, projects, synced, requ
       const expected = action === "poll" ? status.targetId : project?.id;
       if (!value || value.state === "new" || (expected && value.targetId !== expected && value.state !== "skipped")
           || (value.targetId && value.groups.some(g => g.projectId !== value.targetId || g.generation !== value.generation))) {
-        setFailed(true); return;
+        setFailed(true);
+        if (flashRevision !== undefined) void refresh();
+        return;
       }
       setPage({ board, value, loaded: value.state === "ready" });
       if (value.state === "skipped") { follow(false); setTab("today"); }
@@ -75,7 +78,8 @@ export function useDiscovery({ desktopId, board, visible, projects, synced, requ
       if (ticket === fence.current) {
         setFailed(true);
         if (project) follow(false);
-        if (project || (error instanceof Error && /COUNCIL_(SCOPE|AUTH|SIGN_IN|DISABLED|FORBIDDEN|ACCESS)/.test(error.message))) void refresh();
+        // Reconcile an uncertain paid request or changed permission with a read, never a replay.
+        if (project || flashRevision !== undefined || (error instanceof Error && /COUNCIL_(SCOPE|AUTH|SIGN_IN|DISABLED|FORBIDDEN|ACCESS|PERMISSION|STALE)/.test(error.message))) void refresh();
       }
     } finally {
       inFlight.current = false;
@@ -105,7 +109,12 @@ export function useDiscovery({ desktopId, board, visible, projects, synced, requ
   }, [enabled, busy, failed, generating, loaded, projects, run, skipping, status, decider, pending]);
 
   const target = board?.projects.find(p => p.id === status?.targetId);
-  return { status, generating, busy, failed, enabled, skipping, decider, target, run, skip: () => skip(true),
+  // Only a disclosed button can opt in. No grant lives in state, a timer or a page.
+  const revision = board?.flashDiscovery === true && board.decider?.enabled ? board.decider.revision : undefined;
+  const flash = revision === undefined ? undefined : (action: "start" | "restart") => {
+    if (!busy && !skipping && live()) void run(action, 0, undefined, revision);
+  };
+  return { status, generating, busy, failed, enabled, skipping, decider, target, flash, run, skip: () => skip(true),
     canFind: active && !busy && !!status && status.state !== "running",
     find: (project: CouncilProject) => setPending({ project, board }),
     leave: () => { follow(false); setTab("today"); },
@@ -124,30 +133,44 @@ function Counts({ status }: { status: CouncilDiscovery }) {
   </View>;
 }
 
+function flashNotice(w: Words) {
+  return w("本次通过 Future 付费调用一次 DeepSeek Flash，在全部会话中查找项目，只更新建议。仅发送脱敏后的工作区简称、会话标题和你的消息摘录（每段会话最多取前两条）。",
+    "This scan makes one paid DeepSeek Flash call via Future to find projects across your history. It sends sanitized workspace short names, chat titles and excerpts from your first one or two messages per chat. Only suggestions change.");
+}
+
 export function Generating({ scan }: { scan: Scan }) {
   const w = useWords(); const s = useStyles(); const ink = useInk();
   const status = scan.status!;
   const { state, total, processed } = status;
   const error = state === "error" || scan.failed;
+  const flash = !status.targetId && (state === "new" || state === "error") ? scan.flash : undefined;
   const prompt = scan.decider && state === "new" && !error;
   const cannotRetry = !!status.targetId && (!scan.target || scan.target.paused);
   return <Content testID="council-generating">
     <View style={s.group}>
-      <Text accessibilityRole="header" style={s.title}>{prompt ? w("整理历史会话？", "Organize conversation history?") : w("正在整理历史会话", "Organizing conversation history")}</Text>
+      <Text accessibilityRole="header" style={s.title}>{prompt || flash ? w("整理历史会话？", "Organize conversation history?") : w("正在整理历史会话", "Organizing conversation history")}</Text>
       {scan.target && <Text style={s.title}>{scan.target.name}</Text>}
       <Text style={s.text}>{w("工作电脑先看工作区、会话标题和你最早说明需求的两条消息，不足两条也可以。需要时再看你后续的消息，不读助手回复。", "Your work computer starts with the workspace, title and up to two of your earliest messages that describe the task. It can read more of your messages if needed, never assistant replies.")}</Text>
       <Card>
-        <Counts status={status} />
-        <View accessibilityRole="progressbar" accessibilityValue={total ? { min: 0, max: total, now: processed } : undefined}
-          style={{ height: 6, borderRadius: 3, backgroundColor: ink.wash }}>
-          <View style={{ flex: 1, width: `${total ? 100 * processed / total : 0}%`, borderRadius: 3, backgroundColor: ink.accent }} />
-        </View>
-        {scan.decider ? <Text style={s.warn}>{deciderHistory(w)}</Text> : <Text style={s.hint}>{w("在工作电脑上整理。", "Your computer organizes suggestions locally.")}</Text>}
+        {(!flash || state !== "new") && <>
+          <Counts status={status} />
+          <View accessibilityRole="progressbar" accessibilityValue={total ? { min: 0, max: total, now: processed } : undefined}
+            style={{ height: 6, borderRadius: 3, backgroundColor: ink.wash }}>
+            <View style={{ flex: 1, width: `${total ? 100 * processed / total : 0}%`, borderRadius: 3, backgroundColor: ink.accent }} />
+          </View>
+        </>}
+        {flash ? <Text testID="council-flash-notice" style={s.warn}>{flashNotice(w)}</Text>
+          : !scan.decider ? <Text style={s.hint}>{w("在工作电脑上整理。", "Your computer organizes suggestions locally.")}</Text>
+          : (!scan.flash || !!status.targetId) && <Text style={s.warn}>{deciderHistory(w)}</Text>}
         <Text style={s.hint}>{w("你确认后才会创建项目或加入会话。已有会话不会换项目。", "You confirm before creating projects or adding conversations. Conversations already in a project stay there.")}</Text>
       </Card>
-      {error && <Text accessibilityRole="alert" style={s.warn}>{scan.failed ? w("暂时无法获取进度，请重试。", "Could not check progress. Please retry.") : w("整理未完成，可以重新开始。", "The scan stopped before it finished.")}</Text>}
-      {prompt && <Action primary label={w("开始整理", "Start scan")} disabled={scan.busy || !scan.enabled} onPress={() => void scan.run("start")} />}
-      {error && <Action primary label={w("重试", "Retry")} disabled={scan.busy || !scan.enabled || cannotRetry}
+      {error && <Text accessibilityRole="alert" style={s.warn}>{flash && scan.failed
+        ? w("未能确认本次整理的状态。再次使用 Flash 需要重新确认。", "Couldn’t verify the scan. Using Flash again requires your confirmation.")
+        : scan.failed ? w("暂时无法获取进度，请重试。", "Could not check progress. Please retry.") : w("整理未完成，可以重新开始。", "The scan stopped before it finished.")}</Text>}
+      {flash && <Action primary testID="council-discovery-start" label={state === "new" ? w("用 Flash 开始整理", "Start with Flash") : w("用 Flash 重新整理", "Rescan with Flash")}
+        disabled={scan.busy || scan.skipping || !scan.enabled} onPress={() => flash(state === "new" ? "start" : "restart")} />}
+      {!flash && prompt && <Action primary label={w("开始整理", "Start scan")} disabled={scan.busy || !scan.enabled} onPress={() => void scan.run("start")} />}
+      {!flash && error && <Action primary label={w("重试", "Retry")} disabled={scan.busy || !scan.enabled || cannotRetry}
         onPress={() => void (state === "error" ? scan.run("restart", 0, scan.target) : scan.run(state === "new" ? "start" : "poll"))} />}
       <Action testID="council-discovery-skip" label={w("跳过", "Skip")} disabled={!scan.enabled || scan.skipping} onPress={scan.skip} />
       {(!scan.enabled || scan.failed) && <Action label={w("先看奏折", "Go to Today")} onPress={scan.leave} />}
@@ -192,6 +215,9 @@ function ScanSummary({ results }: { results: CouncilDiscovery }) {
   const { targetId, groups, minNewSessions, stale, failed } = results;
   const empty = !groups.length && !stale;
   return <>
+    {results.method === "flash" && <Text testID="council-discovery-method" style={s.hint}>{w("本次建议由 DeepSeek Flash 生成。", "DeepSeek Flash generated these suggestions.")}</Text>}
+    {results.method === "localFallback" && <Text testID="council-discovery-method" style={s.warn}>{w("Flash 不可用或返回了无效结果，已改用本地整理。不会自动重试。", "Flash was unavailable or returned an invalid result. Your computer used local suggestions and won’t retry automatically.")}</Text>}
+    {results.method === "local" && <Text testID="council-discovery-method" style={s.hint}>{w("可用线索不足，已在本地整理，未调用 Flash。", "Not enough usable evidence. Your computer scanned locally without calling Flash.")}</Text>}
     {(empty || !!(results.partial || failed || results.excluded)) && <Counts status={results} />}
     {groups.length > 0 && <Text style={s.hint}>{w("点开核对，确认后才归入项目。原会话保留。", "Open to review. Confirm to file. History stays in place.")}</Text>}
     {empty && <View testID="council-discovery-empty" style={s.group}>
@@ -209,13 +235,16 @@ function ScanSummary({ results }: { results: CouncilDiscovery }) {
 
 export function Suggestions({ c, scan }: { c: Controller; scan: Scan }) {
   const s = useStyles(); const w = useWords();
-  const { results, run, busy, enabled, failed } = scan;
-  const rescan = scan.status?.targetId ? w("整理全部", "Rescan all") : w("重新整理", "Rescan");
+  const { results, run, busy, enabled, failed, flash } = scan;
+  const rescan = scan.status?.targetId
+    ? flash ? w("用 Flash 整理全部", "Rescan all with Flash") : w("整理全部", "Rescan all")
+    : flash ? w("用 Flash 重新整理", "Rescan with Flash") : w("重新整理", "Rescan");
   const ask = useCouncilConfirm(c, busy || !enabled);
   function restart() {
     if (!scan.decider && !scan.status?.targetId) { void run("restart"); return; }
     const detail = w("将重新整理所有项目，替换上次的建议。", "Rescan all projects and replace previous suggestions?");
-    ask(rescan, scan.decider ? `${detail}\n${deciderHistory(w)}` : detail, () => void run("restart"));
+    if (flash) ask(rescan, `${detail}\n${flashNotice(w)}`, () => flash("restart"), rescan);
+    else ask(rescan, scan.decider ? `${detail}\n${deciderHistory(w)}` : detail, () => void run("restart"));
   }
   return <View testID="council-project-ideas" style={s.group}>
     <View style={s.row}>
@@ -223,7 +252,7 @@ export function Suggestions({ c, scan }: { c: Controller; scan: Scan }) {
       <Action testID="council-discovery-restart" label={rescan} disabled={busy || !enabled} onPress={restart} />
     </View>
     {scan.target && !results?.groups.length && <Text style={s.accent} numberOfLines={1}>{scan.target.name}</Text>}
-    {scan.decider && <Text style={s.hint}>{w("重新整理会消耗账号额度，并将会话和项目信息片段发给 Future 平台的 Decider。", "Rescanning sends conversation excerpts and project details to Decider on the Future platform and uses account credits.")}</Text>}
+    {scan.decider && !flash && <Text style={s.hint}>{w("重新整理会消耗账号额度，并将会话和项目信息片段发给 Future 平台的 Decider。", "Rescanning sends conversation excerpts and project details to Decider on the Future platform and uses account credits.")}</Text>}
     {failed && <>
       <Text style={s.warn}>{w("未能更新建议。请重新核对项目后再查找。", "Couldn’t update suggestions. Check the project before searching again.")}</Text>
       <Action label={w("重试", "Retry")} disabled={!enabled} onPress={() => void run("poll")} />

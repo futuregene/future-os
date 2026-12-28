@@ -42,19 +42,26 @@ function Retry({ discovery }: { discovery: Discovery }) {
 
 export function Generating({ discovery, host }: { discovery: Discovery; host: string }) {
   const { t } = useTranslation("council");
-  const { data, disabled, run, dismiss, failed } = discovery;
-  const error = failed || (!discovery.pendingTarget && data.state === "error");
+  const { data, disabled, run, dismiss, failed, consent, flash, flashPending } = discovery;
+  const error = failed || (!flashPending && !discovery.pendingTarget && data.state === "error");
+  const offer = flash && (consent || (error && data.state === "error" && !data.targetId && !discovery.pendingTarget));
   return (
     <div className="cc-scroll cc-generating">
       <section className="cc-wrap cc-stack">
-        <small>{[host, discovery.target?.name].filter(Boolean).join(" · ")}</small>
-        <h1 aria-live="polite">{t(error ? "scan.error" : discovery.consent ? "scan.ask" : "scan.title")}</h1>
-        <p>{t("scan.hint")}</p>
-        {discovery.decider && <p>{t("decider.history")}</p>}
-        {!discovery.consent && !discovery.pendingTarget && <Counts discovery={discovery} />}
+        <small>{[host, !flashPending && discovery.target?.name].filter(Boolean).join(" · ")}</small>
+        <h1 aria-live="polite">{t(error ? "scan.error" : offer ? "scan.flashAsk" : consent ? "scan.ask" : "scan.title")}</h1>
+        <p>{t(offer ? "scan.flashNotice" : "scan.hint")}</p>
+        {offer && <p>{t("scan.flashOnly")}</p>}
+        {!flashPending && discovery.decider && (!flash || discovery.pendingTarget || data.targetId) && <p>{t("decider.history")}</p>}
+        {!consent && !flashPending && !discovery.pendingTarget && <Counts discovery={discovery} />}
         <div className="cc-row">
-          {error && <Retry discovery={discovery} />}
-          {!error && discovery.consent && <button type="button" className="cc-primary" disabled={disabled} onClick={() => run({ action: "start" })}>{t("scan.start")}</button>}
+          {offer && (
+            <button type="button" className="cc-primary" disabled={flash.disabled} onClick={() => flash.confirm(consent ? "start" : "restart")}>
+              {t(consent ? "scan.flashStart" : "scan.flashRestart")}
+            </button>
+          )}
+          {!offer && error && <Retry discovery={discovery} />}
+          {!offer && !error && consent && <button type="button" className="cc-primary" disabled={disabled} onClick={() => run({ action: "start" })}>{t("scan.start")}</button>}
           <button type="button" className="cc-sub" disabled={disabled} onClick={() => run({ action: "skip" })}>{t("tour.skip")}</button>
           {(error || disabled) && <button type="button" onClick={dismiss}>{t("scan.continue")}</button>}
         </div>
@@ -75,6 +82,9 @@ function ScanResult({ data }: { data: CouncilDiscovery }) {
   ].filter(Boolean).join(" · ");
   return (
     <>
+      {data.method === "flash" && <small>{t("scan.flashResult")}</small>}
+      {data.method === "localFallback" && <small className="cc-warn" role="status">{t("scan.flashFallback")}</small>}
+      {data.method === "local" && <small>{t("scan.flashLocal")}</small>}
       {!!groups.length && <small>{t(targetId ? "scan.review" : "scan.explain")}</small>}
       {empty && <small>{t(targetId ? "scan.none" : count ? "scan.noPage" : "scan.empty")}</small>}
       {empty && !targetId && !count && minNewSessions !== undefined && minNewSessions > 1 && <small>{t("scan.threshold", { n: minNewSessions })}</small>}
@@ -87,7 +97,7 @@ function ScanResult({ data }: { data: CouncilDiscovery }) {
 
 export function DiscoverySummary({ discovery }: { discovery: Discovery }) {
   const { t } = useTranslation("council");
-  const { data, run, disabled, failed, loading } = discovery;
+  const { data, run, disabled, failed, loading, flash } = discovery;
   const { state, count, page, pages, stale, targetId } = data;
   return (
     <div className="cc-discovery cc-stack">
@@ -99,11 +109,11 @@ export function DiscoverySummary({ discovery }: { discovery: Discovery }) {
         {discovery.decider || targetId
           ? (
               <Confirm
-                key={JSON.stringify([data.generation, discovery.decider])}
-                label={t("scan.all")}
-                disabled={disabled}
-                detail={t("manual.replace")}
-                onConfirm={() => run({ action: "restart" })}
+                key={JSON.stringify([data.generation, discovery.decider, flash?.revision, flash && disabled])}
+                label={t(flash ? "scan.flashRestart" : "scan.all")}
+                disabled={flash?.disabled ?? disabled}
+                detail={flash ? `${t("manual.replace")} ${t("scan.flashNotice")}` : t("manual.replace")}
+                onConfirm={() => flash ? flash.confirm("restart") : run({ action: "restart" })}
               />
             )
           : (
@@ -113,12 +123,12 @@ export function DiscoverySummary({ discovery }: { discovery: Discovery }) {
               </button>
             )}
       </div>
-      {discovery.decider && <small>{t("decider.history")}</small>}
+      {discovery.decider && !flash && <small>{t("decider.history")}</small>}
       {failed || state === "error"
         ? (
             <div className="cc-row">
               <p role="alert">{t("scan.error")}</p>
-              <Retry discovery={discovery} />
+              {(!flash || targetId || (state !== "new" && state !== "error")) && <Retry discovery={discovery} />}
             </div>
           )
         : state !== "ready"

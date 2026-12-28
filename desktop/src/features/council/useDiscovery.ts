@@ -22,6 +22,7 @@ export function useDiscovery(council: Council, visible: boolean, projects: boole
   const [data, setData] = useState(snapshot?.discovery);
   const [loaded, setLoaded] = useState<CouncilSnapshot>();
   const [command, setCommand] = useState<Command>();
+  const [flashPending, setFlashPending] = useState(false);
   const [sequence, setSequence] = useState(0);
   const [pendingTarget, setPendingTarget] = useState<string>();
   const [failed, setFailed] = useState(false);
@@ -39,17 +40,23 @@ export function useDiscovery(council: Council, visible: boolean, projects: boole
   }, [projects]);
 
   const decider = !!snapshot?.decider?.enabled;
-  const consent = decider && data?.state === "new" && !pendingTarget;
-  const generating = !dismissed && (!!pendingTarget || command?.action === "restart" || (data?.state !== "ready" && data?.state !== "skipped"));
+  const flashRevision = snapshot?.flashDiscovery === true && snapshot.decider?.enabled === true ? snapshot.decider.revision : undefined;
+  const consent = decider && data?.state === "new" && !pendingTarget && !flashPending;
+  const generating = !dismissed && (flashPending || !!pendingTarget || command?.action === "restart" || (data?.state !== "ready" && data?.state !== "skipped"));
   const needsPage = projects && data?.state === "ready" && loaded !== snapshot;
   const waiting = generating && !consent && (!!pendingTarget || data?.state !== "error");
-  usePolling(async () => {
+  async function execute(request: Command | { action: "start" | "restart"; flashRevision: number }) {
     if (flightRef.current)
       return;
     flightRef.current = true;
     const epoch = epochRef.current;
-    const { state, generation, page } = data!;
-    const request = command ?? (pendingTarget ? { action: "poll", page: 0 } : state === "new" ? { action: "start" } : { action: "poll", page });
+    const { state, generation } = data!;
+    const paid = "flashRevision" in request;
+    if (paid) {
+      setFlashPending(true);
+      setDismissed(false);
+      setFailed(false);
+    }
     try {
       const next = await inspect({ op: "discoverProjects", generation, ...request }, view => view.discovery);
       if (epoch !== epochRef.current)
@@ -66,13 +73,13 @@ export function useDiscovery(council: Council, visible: boolean, projects: boole
       setLoaded(snapshot);
       if (next.state === "skipped")
         navigate("today");
-      else if (generating && next.state === "ready")
+      else if ((generating || paid) && next.state === "ready")
         navigate("projects");
     }
     catch (error) {
-      // A simultaneous board refresh invalidates inspect. Keep the generation
-      // and ask again rather than treating its status summary as completion.
-      if (error instanceof Error && error.message === "COUNCIL_STALE")
+      // A refresh invalidates inspect. Read again for ordinary requests, but
+      // never replay a paid command whose outcome is unknown.
+      if (epoch !== epochRef.current || (!paid && error instanceof Error && error.message === "COUNCIL_STALE"))
         return;
       setCommand(undefined);
       // Never retry a lost targeted restart as the old job's global command.
@@ -81,10 +88,16 @@ export function useDiscovery(council: Council, visible: boolean, projects: boole
     }
     finally {
       flightRef.current = false;
+      if (paid)
+        setFlashPending(false);
       setCommand(current => current === command ? undefined : current);
     }
+  }
+  usePolling(() => {
+    const { state, page } = data!;
+    return execute(command ?? (pendingTarget ? { action: "poll", page: 0 } : state === "new" ? { action: "start" } : { action: "poll", page }));
   }, 1000, {
-    enabled: !!data && visible && !settings && writable && !failed && (!!command || waiting || needsPage),
+    enabled: !!data && visible && !settings && writable && !failed && !flashPending && (!!command || waiting || needsPage),
     deps: [sequence],
   });
 
@@ -104,6 +117,20 @@ export function useDiscovery(council: Council, visible: boolean, projects: boole
     setSequence(n => n + 1);
   }
   const targetId = pendingTarget ?? data.targetId;
+  const disabled = !writable || !!command || flashPending;
+  // A paid scan belongs to this click only. Never queue its revision for a
+  // polling tick, reconnect, or automatic retry after an ambiguous reply.
+  const flashDisabled = disabled || !visible || settings || (needsPage && !failed);
+  const flash = flashRevision === undefined || !Number.isSafeInteger(flashRevision) || flashRevision < 0
+    ? undefined
+    : {
+        revision: flashRevision,
+        disabled: flashDisabled,
+        confirm(action: "start" | "restart") {
+          if (!flashDisabled)
+            void execute({ action, flashRevision });
+        },
+      };
   return {
     data,
     pendingTarget,
@@ -112,8 +139,10 @@ export function useDiscovery(council: Council, visible: boolean, projects: boole
     consent,
     generating,
     failed,
-    disabled: !writable || !!command,
-    loading: !!command || needsPage || !!council.problem,
+    flash,
+    flashPending,
+    disabled,
+    loading: !!command || flashPending || needsPage || !!council.problem,
     run,
     dismiss: () => {
       epochRef.current = Symbol("discovery");
