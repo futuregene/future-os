@@ -477,7 +477,15 @@ test("preview identity, account, exact run, current projection, byte digest, MIM
   expect(checkPreview({ ...image(), content: "https://example.invalid/" })).toBeUndefined();
   png.writeUInt32BE(0x7fffffff, 16);
   expect(checkPreview(image())).toBeUndefined();
-  expect(checkPreview({ ...b, mime: "text/html" as CouncilPreview["mime"] })).toBeUndefined();
+  expect(checkPreview({ ...b, mime: "text/xml" as CouncilPreview["mime"] })).toBeUndefined();
+  // HTML reports are a supported UTF-8 preview, with their own 256 KiB cap.
+  const html = (text: string): CouncilPreview => ({ ...proof(b.id, b.title, text), mime: "text/html" });
+  const report = html("<h1>报告</h1>");
+  expect(checkPreview(report)).toEqual(report);
+  expect(checkPreview({ ...report, content: b.content })).toBeUndefined();
+  expect(checkPreview(html(" \n "))).toBeUndefined();
+  expect(checkPreview(html("字".repeat(87381)))).toBeDefined();
+  expect(checkPreview(html("字".repeat(87382)))).toBeUndefined();
   expect(checkPreview(proof(b.id, b.title, "大".repeat(30000)))).toBeUndefined();
 });
 
