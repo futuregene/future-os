@@ -2,6 +2,8 @@ use super::*;
 use crate::remote::test_support::{sign_in, MockPlatform};
 use crate::test_support::agent::{mock_agent, MockAgentGuard, TestHome};
 
+mod unified;
+
 const PATH: &str = "/api/v1/chat/completions";
 fn model(id: &str) -> Value {
     json!({"provider":"future","id":id,"label":id,"supportsImages":false,"thinkingLevel":"default","contextWindow":10000,"isDefault":id=="worker","recommended":false})
