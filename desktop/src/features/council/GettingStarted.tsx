@@ -73,7 +73,7 @@ export function ProjectInvite({ desk, open }: { desk: Desk; open: () => void }) 
       <FolderPlus size={21} />
       <span className="cc-grow">
         <strong>{t("start.ideas")}</strong>
-        <small>{desk.discovery ? t("scan.suggestions", { n: desk.discovery.data.count }) : t("start.preview")}</small>
+        <small>{desk.discovery?.data.groups.length ? t("scan.suggestions", { n: desk.discovery.data.groups.length }) : t("start.preview")}</small>
       </span>
       <ArrowRight size={16} />
     </button>

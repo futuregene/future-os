@@ -172,16 +172,20 @@ export function councilShotRequest(zh: boolean, search = globalThis.window?.loca
       ];
     }
   }
-  if (flash === "1" || flash === "ready") scene.flashDiscovery = true;
-  if (params.get("decider") === "1" || scene.flashDiscovery) {
-    scene.decider = { enabled: scene.flashDiscovery || params.get("enabled") === "1", revision: 1 };
+  if (flash === "1" || flash === "ready") {
+    scene.defaultDiscovery = true;
+    scene.addSuggestedProjects = true;
+  }
+  if (params.get("decider") === "1" || scene.defaultDiscovery) {
+    scene.decider = { enabled: scene.defaultDiscovery || params.get("enabled") === "1", revision: 1 };
     scene.autoOrganize = false;
   }
   if (ready || scene.decider) {
     const first = flash === "1";
     scene.discovery = { state: first ? "new" : ready ? "ready" : "skipped", generation: first ? "" : "sample",
-      total: first ? 0 : 1, processed: first ? 0 : 1, messages: first ? 0 : 2, ...(flash === "ready" && { method: "flash" }),
-      failed: 0, partial: 0, excluded: 0, count: ready ? 1 : 0, page: 0, pages: first ? 0 : 1, stale: 0, groups: [] };
+      total: first ? 0 : 1, processed: first ? 0 : 1, messages: first ? 0 : 2, ...(flash === "ready" && { method: "defaultModel" }),
+      failed: 0, partial: 0, excluded: 0, count: ready ? 1 : 0, page: 0, pages: first ? 0 : 1, stale: 0, groups: [],
+      ...(flash === "ready" && { count: 7, pages: 2, total: 117, processed: 117, minNewSessions: 3 }) };
   }
   if (params.get("controls") === "1") {
     const now = scene.sessions[1]!.updatedAtMs;
@@ -243,13 +247,26 @@ export function councilShotRequest(zh: boolean, search = globalThis.window?.loca
       }] };
     }
     if (request.op === "snapshot") return scene;
-    if (request.op === "discoverProjects" && scene.discovery && (request.action === "poll" || (scene.decider && request.action === "restart") || scene.flashDiscovery)) {
+    if (request.op === "discoverProjects" && scene.discovery && (request.action === "poll" || (scene.decider && request.action === "restart") || scene.defaultDiscovery)) {
       if (request.action === "skip") return { ...scene, discovery: { ...scene.discovery, state: "skipped", count: 0, method: undefined } };
-      if (request.action === "poll" && !scene.discovery.count) return scene;
+      if (request.action === "poll" && !scene.discovery.count && !scene.defaultDiscovery) return scene;
       const project = scene.projects[0]!;
-      const paid = scene.flashDiscovery && !request.projectId && request.flashRevision === scene.decider?.revision;
+      const paid = scene.defaultDiscovery && !request.projectId && request.discoveryRevision === scene.decider?.revision;
       const discovery = request.action === "poll" ? scene.discovery : { ...scene.discovery, generation: "rescan", targetId: request.projectId,
-        state: "ready" as const, count: 1, pages: 1, total: 1, processed: 1, messages: 2, method: paid ? "flash" as const : undefined };
+        state: "ready" as const, count: 1, pages: 1, total: 1, processed: 1, messages: 2, method: paid ? "defaultModel" as const : undefined };
+      if (scene.defaultDiscovery && !request.projectId) {
+        const generation = request.action === "poll" ? request.generation : discovery.generation;
+        const batch = (name: string, length: number, offset = 0) => ({ name, generation,
+          sessions: Array.from({ length }, (_, i) => {
+            const id = `${name}-${offset + i + 1}`;
+            return { id, cwd: name, status: "idle" as const, title: `${name} · ${zh ? "工作记录" : "Work notes"} ${offset + i + 1}`,
+              submitStamp: `sample-${id}`, updatedAtMs: scene.sessions[0]!.updatedAtMs };
+          }) });
+        const page = request.page ?? 0;
+        const groups = page === 0 ? [batch("FutureOS", 32), batch(zh ? "城市漫步" : "City walks", 9), batch("FutureOS", 32, 32), batch(zh ? "读书笔记" : "Reading notes", 7)]
+          : [batch("FutureOS", 29, 64), batch(zh ? "春季影展" : "Spring exhibition", 5), batch(zh ? "周末食谱" : "Weekend recipes", 3)];
+        return { ...scene, discovery: { ...discovery, generation, state: "ready", total: 117, processed: 117, count: 7, pages: 2, page, minNewSessions: 3, groups } };
+      }
       return { ...scene, discovery: { ...discovery, groups: [{ name: project.name, projectId: project.id,
         projectRevision: project.revision, generation: discovery.generation, workstreams: [zh ? "印刷" : "Print"],
         sessions: [{ id: "paper", cwd: "Editorial", status: "idle", title: zh ? "春刊纸张选择" : "Spring paper stock",

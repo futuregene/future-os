@@ -1,9 +1,9 @@
 //! First visit builds a review list, never memberships. All history and analysis
-//! stay local unless the user opts into Future services. Only suggested labels and version fences
+//! stay local unless the user authorizes model assistance. Only suggested labels and version fences
 //! survive a run. Verify visibility again for every page, even after a restart.
 mod classify;
 mod cluster;
-mod flash;
+mod global;
 pub(super) mod matching;
 use super::decisions::{self, JOB};
 pub(super) mod organize;
@@ -178,11 +178,11 @@ fn begin_scan(
     action: &str,
     expected: &str,
     target: Option<(String, i64)>,
-    flash: Option<i64>,
+    grant: Option<i64>,
 ) -> Result<Option<String>> {
     mutate(db, |tx| {
         require_enabled(tx)?;
-        if let Some(revision) = flash {
+        if let Some(revision) = grant {
             if target.is_some()
                 || !matches!(action, "start" | "restart")
                 || super::consent(tx)? != Some(revision)
@@ -218,7 +218,7 @@ fn begin_scan(
                 || (action == "restart"
                     && current.target.is_none()
                     && (current.state == "ready" || current.counts.min_new_sessions.is_some())));
-        let counters = if initial || flash.is_some() {
+        let counters = if initial || grant.is_some() {
             json!({"minNewSessions":INITIAL_MINIMUM})
         } else {
             json!({})
@@ -450,13 +450,13 @@ fn local_plan(docs: Vec<cluster::Document>, known: &HashSet<String>) -> planner:
     planner::Plan { groups, streams }
 }
 
-async fn scan(who: &Account, generation: &str, flash: Option<i64>) -> Result<()> {
-    let model = if flash.is_none() {
+async fn scan(who: &Account, generation: &str, grant: Option<i64>) -> Result<()> {
+    let model = if grant.is_none() {
         planner::Planner::configured()?
     } else {
         None
     };
-    collect(who, generation, model, flash).await
+    collect(who, generation, model, grant).await
 }
 
 struct Review {
@@ -612,8 +612,15 @@ async fn collect(
     who: &Account,
     generation: &str,
     model: Option<planner::Planner>,
-    flash: Option<i64>,
+    grant: Option<i64>,
 ) -> Result<()> {
+    // Capture the effective default before reading history. Never change the
+    // recipient mid-scan, even when the user edits Settings on another device.
+    let selected = if grant.is_some() {
+        global::selected_model().await
+    } else {
+        None
+    };
     let ids = timeout(Duration::from_secs(30), history::ids())
         .await
         .map_err(|_| STORAGE)??;
@@ -674,9 +681,16 @@ async fn collect(
     if counts.failed > 0 && counts.failed + counts.excluded == counts.total {
         return Err(STORAGE.into());
     }
-    let (plan, versions) = if let Some(revision) = flash {
-        let (plan, method) =
-            flash::discover(who, generation, revision, &inventory.docs, review).await?;
+    let (plan, versions) = if let Some(revision) = grant {
+        let (plan, method) = global::discover(
+            who,
+            generation,
+            revision,
+            selected.as_deref(),
+            &inventory.docs,
+            review,
+        )
+        .await?;
         counts.method = Some(method.into());
         (plan, inventory.versions)
     } else {
@@ -691,8 +705,8 @@ async fn collect(
     .await
 }
 
-async fn run(who: Account, generation: String, flash: Option<i64>) {
-    if scan(&who, &generation, flash).await.is_err() {
+async fn run(who: Account, generation: String, grant: Option<i64>) {
+    if scan(&who, &generation, grant).await.is_err() {
         let _ = database(&who, move |db| {
             db.execute(
                 "UPDATE council_discovery SET state='error' WHERE generation=? AND state='running'",
@@ -752,8 +766,13 @@ pub(super) async fn request(who: Account, req: Value, local: bool) -> Result<Val
             .filter(|i| *i <= u32::MAX as u64)
             .ok_or(INVALID)? as usize,
     };
-    let flash = req
-        .get("flashRevision")
+    // Older clients confirmed a particular vendor and model. That is not a
+    // grant to send excerpts to the current default provider.
+    if req.get("flashRevision").is_some() {
+        return Err(INVALID.into());
+    }
+    let grant = req
+        .get("discoveryRevision")
         .map(|v| {
             v.as_i64()
                 .filter(|r| {
@@ -767,11 +786,11 @@ pub(super) async fn request(who: Account, req: Value, local: bool) -> Result<Val
         .transpose()?;
     if action != "poll" {
         if let Some(generation) = database(&who, move |db| {
-            begin_scan(db, &action, &expected, target, flash)
+            begin_scan(db, &action, &expected, target, grant)
         })
         .await?
         {
-            crate::runtime::spawn(run(who.clone(), generation, flash));
+            crate::runtime::spawn(run(who.clone(), generation, grant));
         }
     }
     let (job, groups) = database(&who, move |db| page(db, index * PAGE)).await?;

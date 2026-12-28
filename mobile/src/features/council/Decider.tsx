@@ -7,10 +7,10 @@ import { confirmAction, useWords, type Words } from "./ui";
 
 // A native dialog can outlive its draft, project or page. A late confirmation
 // must not send excerpts or replace results after the user navigates away.
-export function useCouncilConfirm(c: Controller, disabled: boolean) {
+export function useCouncilConfirm(c: Controller, disabled: boolean, review?: unknown) {
   const w = useWords();
   const confirmation = useRef(0);
-  useLayoutEffect(() => () => { confirmation.current++; }, [disabled]);
+  useLayoutEffect(() => () => { confirmation.current++; }, [disabled, review]);
   return (title: string, detail: string, proceed: () => void, label?: string) => {
     if (disabled) return;
     const ticket = ++confirmation.current;
@@ -20,6 +20,12 @@ export function useCouncilConfirm(c: Controller, disabled: boolean) {
       proceed();
     }, label);
   };
+}
+
+export function scanNotice(w: Words, global = false) {
+  return global
+    ? w("将把会话摘要发给默认模型的服务商，可能产生费用。只更新建议。", "Conversation summaries go to your default model’s provider. Charges may apply. Only suggestions change.")
+    : w("将把会话和项目摘要发给服务商，可能产生费用。只更新建议。", "Conversation and project summaries go to the provider. Charges may apply. Only suggestions change.");
 }
 
 export function deciderHistory(w: Words) {

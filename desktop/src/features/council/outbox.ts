@@ -55,6 +55,9 @@ export function lockKey(change: CouncilMutation) {
     // Both first-use choices share the original enable reservation.
     case "enable": return operationKey({ op: "enable", enabled: change.enabled });
     case "resumeLocalFiling": return JSON.stringify(["setAutoOrganize"]);
+    // A lost bulk receipt must also fence single adds (and vice versa).
+    // Never persist the reviewed project names, sessions or stamps.
+    case "addSuggestedProjects": return JSON.stringify(["createFromSessions"]);
     case "setReviewPolicy":
     case "setDecider":
     case "setAutoOrganize":

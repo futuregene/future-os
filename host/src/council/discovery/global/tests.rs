@@ -1,7 +1,7 @@
 use super::*;
 use crate::council::{account, open, store_bound};
 use crate::remote::test_support::{sign_in, MockPlatform};
-use crate::test_support::agent::TestHome;
+use crate::test_support::agent::{mock_agent, TestHome};
 
 const PATH: &str = "/api/v1/chat/completions";
 fn doc(n: usize) -> planner::Input {
@@ -33,6 +33,59 @@ fn review() -> Review {
 }
 fn completion(text: &str) -> Value {
     json!({"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":text}}]})
+}
+
+#[tokio::test]
+async fn custom_default_stream_has_no_tools_and_rejects_truncation() {
+    use future_agent::llm::schema::ResolvedModelTarget;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    for reason in ["stop", "length"] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut stream = BufReader::new(stream);
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                assert!(stream.read_line(&mut line).await.unwrap() > 0);
+                if line.trim().is_empty() {
+                    break;
+                }
+                if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
+                    length = n.trim().parse::<usize>().unwrap();
+                }
+            }
+            let mut raw = vec![0; length];
+            stream.read_exact(&mut raw).await.unwrap();
+            let request: Value = serde_json::from_slice(&raw).unwrap();
+            assert_eq!(request["model"], "chosen-local");
+            assert!(request.get("tools").is_none() || request["tools"] == json!([]));
+            assert!(request["messages"].to_string().contains("catalogue"));
+            let delta =
+                json!({"choices":[{"index":0,"delta":{"role":"assistant","content":"{}"}}]});
+            let stop = json!({"choices":[{"index":0,"delta":{},"finish_reason":reason}]});
+            let body = format!("data: {delta}\n\ndata: {stop}\n\ndata: [DONE]\n\n");
+            stream.get_mut().write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+        });
+        let target =
+            ResolvedModelTarget::openai_chat_compatible("chosen-local", &url, "", None, None);
+        let answer = timeout(
+            Duration::from_secs(10),
+            complete(target, "catalogue".into()),
+        )
+        .await
+        .unwrap();
+        timeout(Duration::from_secs(5), server)
+            .await
+            .unwrap()
+            .unwrap();
+        if reason == "stop" {
+            assert_eq!(answer.unwrap(), "{}");
+        } else {
+            assert!(answer.is_err());
+        }
+    }
 }
 
 #[test]
@@ -87,6 +140,8 @@ fn only_clean_short_evidence_and_complete_unique_answers() {
 #[tokio::test]
 async fn one_request_for_every_window_no_auto_write_or_second_paid_pass() {
     let _home = TestHome::new("flash-review");
+    let mock = mock_agent();
+    mock.default_data("list_models",json!({"models":[{"provider":"future","id":"selected","label":"Chosen","supportsImages":false,"thinkingLevel":"default","contextWindow":128000,"isDefault":true,"recommended":false}],"defaultModel":"future/selected","isScoped":false}));
     let server = MockPlatform::start().await;
     sign_in(server.url());
     server.push(
@@ -134,10 +189,17 @@ async fn one_request_for_every_window_no_auto_write_or_second_paid_pass() {
                 .to_string(),
         ),
     );
-    let (plan, method) = discover(&who, &generation, 7, &docs, review())
-        .await
-        .unwrap();
-    assert_eq!(method, "flash");
+    let (plan, method) = discover(
+        &who,
+        &generation,
+        7,
+        Some("future/selected"),
+        &docs,
+        review(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(method, "defaultModel");
     assert_eq!(plan.groups[0].ids.len(), 32);
     assert!(!plan.groups[0].ids.contains(&docs[1].id));
     assert_eq!(
@@ -156,7 +218,7 @@ async fn one_request_for_every_window_no_auto_write_or_second_paid_pass() {
     )
     .unwrap();
     let (job, groups) = page(&db, 0).unwrap();
-    assert_eq!(job.summary()["method"], "flash");
+    assert_eq!(job.summary()["method"], "defaultModel");
     assert_eq!(groups.len(), 1);
     assert_eq!(groups[0].members.len(), 32);
     assert!(assigned(&db).unwrap().is_empty());
@@ -172,7 +234,8 @@ async fn one_request_for_every_window_no_auto_write_or_second_paid_pass() {
     assert_eq!(sent[0].1, PATH);
     let raw = &sent[0].2;
     let body: Value = serde_json::from_str(raw).unwrap();
-    assert_eq!(body["model"], "deepseek-flash");
+    assert_eq!(body["model"], "selected");
+    assert!(body.get("thinking").is_none());
     assert!(body.get("tools").is_none());
     let rows: Vec<Value> =
         serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
@@ -196,10 +259,17 @@ async fn one_request_for_every_window_no_auto_write_or_second_paid_pass() {
         .unwrap()
         .unwrap();
     assert_eq!(
-        discover(&who, &next, 7, &docs[..2], review())
-            .await
-            .unwrap()
-            .1,
+        discover(
+            &who,
+            &next,
+            7,
+            Some("future/selected"),
+            &docs[..2],
+            review()
+        )
+        .await
+        .unwrap()
+        .1,
         "local"
     );
     let huge: Vec<_> = (0..130)
@@ -210,18 +280,34 @@ async fn one_request_for_every_window_no_auto_write_or_second_paid_pass() {
         })
         .collect();
     assert_eq!(
-        discover(&who, &next, 7, &huge, review()).await.unwrap().1,
+        discover(&who, &next, 7, Some("future/selected"), &huge, review())
+            .await
+            .unwrap()
+            .1,
         "localFallback"
     );
     assert_eq!(calls().len(), 1);
+    for changed in [Some("future/previous"), None] {
+        let (_, method) = discover(&who, &next, 7, changed, &docs, review())
+            .await
+            .unwrap();
+        assert_eq!(method, "localFallback");
+    }
+    assert_eq!(calls().len(), 1);
     server.push(PATH, 200, completion(r#"{"projects":[],"by_id":{}}"#));
-    let (plan, method) = discover(&who, &next, 7, &docs, review()).await.unwrap();
+    let (plan, method) = discover(&who, &next, 7, Some("future/selected"), &docs, review())
+        .await
+        .unwrap();
     assert_eq!(method, "localFallback");
     assert!(!plan.groups.is_empty());
     assert_eq!(calls().len(), 2);
     db.execute_batch("UPDATE council_decider SET revision=8,enabled=0")
         .unwrap();
-    assert!(discover(&who, &next, 7, &docs, review()).await.is_err());
+    assert!(
+        discover(&who, &next, 7, Some("future/selected"), &docs, review())
+            .await
+            .is_err()
+    );
     assert!(checkpoint(&db, &next, &Counts::default(), "ready").is_err());
     assert_eq!(calls().len(), 2);
 }
