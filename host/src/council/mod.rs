@@ -49,8 +49,20 @@ fn now() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
-fn storage(_: rusqlite::Error) -> String {
-    STORAGE.into()
+thread_local! {
+    static STORAGE_DIAG: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(super) fn storage_diag(on: bool) -> bool {
+    STORAGE_DIAG.with(|diag| diag.replace(on))
+}
+
+fn storage(error: rusqlite::Error) -> String {
+    if STORAGE_DIAG.with(std::cell::Cell::get) {
+        format!("{STORAGE}:{error:?}")
+    } else {
+        STORAGE.into()
+    }
 }
 
 fn field<'a>(v: &'a Value, key: &str) -> Result<&'a str> {

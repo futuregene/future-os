@@ -36,33 +36,62 @@ pub(super) async fn database<T: Send + 'static>(
     who: &Account,
     f: impl FnOnce(&mut Connection) -> Result<T> + Send + 'static,
 ) -> Result<T> {
+    let diag = who
+        .path
+        .to_string_lossy()
+        .contains("council-discover-retry");
     let who = who.clone();
     crate::runtime::run_blocking(move || {
-        who.check()?;
-        // Resolve system aliases (notably macOS /var) above the protected
-        // Council directory. SQLite NOFOLLOW rejects any symlink in the path.
-        let parent = who.path.parent().ok_or(STORAGE)?;
-        if parent.is_symlink() || who.path.is_symlink() {
-            return Err(STORAGE.into());
-        }
-        let path = parent
-            .canonicalize()
-            .map_err(|_| STORAGE)?
-            .join(who.path.file_name().ok_or(STORAGE)?);
-        let mut db = Connection::open_with_flags(
-            path,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
-        )
-        .map_err(storage)?;
-        db.busy_timeout(Duration::from_secs(5)).map_err(storage)?;
-        db.execute_batch("PRAGMA secure_delete=ON; PRAGMA foreign_keys=ON;")
-            .map_err(storage)?;
-        who.check()?;
-        require_enabled(&db)?;
-        f(&mut db)
+        let previous_diag = super::storage_diag(diag);
+        let started = std::time::Instant::now();
+        let tag = |stage: &str, error: String| {
+            if diag {
+                format!("DIAG[{stage} @{}ms]:{error}", started.elapsed().as_millis())
+            } else {
+                error
+            }
+        };
+        let outcome = (|| -> Result<T> {
+            who.check().map_err(|e| tag("check1", e))?;
+            // Resolve system aliases (notably macOS /var) above the protected
+            // Council directory. SQLite NOFOLLOW rejects any symlink in the path.
+            let parent = who.path.parent().ok_or_else(|| tag("parent", STORAGE.into()))?;
+            if parent.is_symlink() || who.path.is_symlink() {
+                return Err(tag("symlink", STORAGE.into()));
+            }
+            let path = parent
+                .canonicalize()
+                .map_err(|e| tag("canonicalize", format!("{e:?}")))?
+                .join(
+                    who.path
+                        .file_name()
+                        .ok_or_else(|| tag("filename", STORAGE.into()))?,
+                );
+            let mut db = Connection::open_with_flags(
+                path,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
+                    | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+            )
+            .map_err(|e| tag("open", storage(e)))?;
+            db.busy_timeout(Duration::from_secs(5))
+                .map_err(|e| tag("timeout", storage(e)))?;
+            db.execute_batch("PRAGMA secure_delete=ON; PRAGMA foreign_keys=ON;")
+                .map_err(|e| tag("pragma", storage(e)))?;
+            who.check().map_err(|e| tag("check2", e))?;
+            require_enabled(&db).map_err(|e| tag("enabled", e))?;
+            f(&mut db).map_err(|e| tag("f", e))
+        })();
+        super::storage_diag(previous_diag);
+        outcome
     })
     .await
-    .map_err(|_| STORAGE)?
+    .map_err(|e| {
+        if diag {
+            format!("DIAG[run_blocking]:{e}")
+        } else {
+            STORAGE.into()
+        }
+    })?
 }
 
 pub(super) fn init(db: &Connection) -> Result<()> {
