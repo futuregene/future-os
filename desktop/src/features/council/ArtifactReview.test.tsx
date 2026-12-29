@@ -404,6 +404,8 @@ describe("result annotations", () => {
     await act(async () => card("Quarterly briefing").click());
     await vi.waitFor(() => expect(container.querySelector(".cc-doc")).not.toBeNull());
     await tap(".cc-result-toggle");
+    expect(find<HTMLDetailsElement>(".cc-result-versions").open).toBe(false);
+    await tap(".cc-result-versions > summary");
     expect(find(".cc-versions").textContent).toContain(labels.latestVersion.replace("{{n}}", "2"));
     const oldChip = [...container.querySelectorAll<HTMLButtonElement>(".cc-version-chip")].find(chip => chip.textContent?.startsWith("v1"));
     expect(oldChip).toBeDefined();
@@ -458,6 +460,7 @@ describe("result annotations", () => {
     await openEntry("Quarterly briefing");
     await vi.waitFor(() => expect(container.querySelector(".cc-versions")).not.toBeNull());
     await tap(".cc-result-toggle");
+    await tap(".cc-result-versions > summary");
     const oldChip = [...container.querySelectorAll<HTMLButtonElement>(".cc-version-chip")].find(chip => chip.textContent?.startsWith("v1"));
     await act(async () => oldChip!.click());
     await vi.waitFor(() => expect(container.querySelector("[role=\"alert\"]")?.textContent).toBe(en.invalidPreview));

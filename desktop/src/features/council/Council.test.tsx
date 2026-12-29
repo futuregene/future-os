@@ -465,6 +465,7 @@ async function openProof(snapshot: CouncilSnapshot, bound = false) {
     await change(host, peerKey(device));
   await click(en.results);
   await act(async () => find(".cc-result-more").click());
+  await tap(".cc-result-files > summary");
 }
 
 async function waitForPreview() {
@@ -1114,7 +1115,10 @@ describe("results and secondary activity", () => {
     await tap(".cc-result-more");
     const result = remote.entries[0]!;
     expect(find(".cc-back").textContent).toContain(device.name);
-    expect(find(".cc-result-options .cc-row").textContent).toContain(remote.projects[1]!.name);
+    expect(find(".cc-organize .cc-row").textContent).toContain(remote.projects[1]!.name);
+    expect(find(".cc-fact").closest("details")).toBe(find(".cc-organize"));
+    expect(find<HTMLDetailsElement>(".cc-result-files").open).toBe(false);
+    expect(button("Preview delivered version: PDF r3").closest("details")).toBe(find(".cc-result-files"));
     expect(find(".cc-footnote").textContent!.split(remote.projects[1]!.name)).toHaveLength(2);
     expect(find(".cc-fact").textContent).toContain(result.evidence);
     expect(find(".cc-detail .cc-source").closest("details")).toBeNull();
@@ -1189,9 +1193,11 @@ describe("results and secondary activity", () => {
     expect(requests.filter(r => r.input.op === "preview")).toEqual([]);
     await tap(".cc-available .cc-item");
     await vi.waitFor(() => expect(find(".cc-arev-main pre").textContent).toBe(literal));
+    expect(find(".cc-scroll + .cc-footer textarea")).toBeDefined();
     expect(find(".cc-result-toggle").getAttribute("aria-expanded")).toBe("false");
     await tap(".cc-result-toggle");
     expect(find<HTMLDetailsElement>(".cc-work-detail details").open).toBe(false);
+    await tap(".cc-result-files > summary");
     await click("Preview: Revision A");
     await waitForPreview();
     expect(find(".cc-previews pre").textContent).toBe(literal);
@@ -2205,6 +2211,7 @@ it("holds a two-file comparison until the reader closes one, without showing raw
   await render();
   await click(en.results);
   await tap(".cc-result-more");
+  await tap(".cc-result-files > summary");
   await click("Preview: Revision A");
   await click("Preview: Revision B");
   const third = button("Preview: Revision C");
@@ -5261,10 +5268,16 @@ it("shows a delivered report as one plain HTML page, with no bookkeeping around 
   expect(find(".cc-detail h1").textContent).toBe(work.title);
   expect(find(".cc-result-toggle").getAttribute("aria-expanded")).toBe("false");
   expect(find(".cc-detail iframe").closest("[hidden]")).toBeNull();
+  const editor = find<HTMLTextAreaElement>(".cc-scroll + .cc-footer textarea");
+  expect(editor.placeholder).toBe(en.resultPrompt);
+  await change(text, "Make the summary shorter");
   await tap(".cc-result-toggle");
   expect(find(".cc-result-options .cc-feedback")).toBeDefined();
   expect(find(".cc-result-options .cc-organize")).toBeDefined();
-  expect(find(".cc-result-options .cc-footer")).toBeDefined();
+  expect(container.querySelector(".cc-result-options .cc-footer")).toBeNull();
+  expect(find(".cc-scroll + .cc-footer textarea")).toBe(editor);
+  await tap(".cc-result-toggle");
+  expect(editor.value).toBe("Make the summary shorter");
   expect(find(".cc-detail iframe")).toBe(frame);
   expect(container.querySelector(".cc-detail pre")).toBeNull();
 });

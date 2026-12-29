@@ -474,6 +474,7 @@
   "decisionCount": "{{n}} 件待决定",
   "inviteCount": "{{n}} 件想和你一起选",
   "approvalCount": "{{n}} 件需授权",
+  "resultPrompt": "这份成果还需要怎么改？",
   "resultOptions": "{{title}} 的更多操作",
   "resultPreview": "预览",
   "resultReply": "回复摘录",
