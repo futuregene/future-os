@@ -111,6 +111,8 @@ export interface CouncilWorkControl {
 }
 export interface CouncilEntry {
   series?: { id: string; number: number; latest: number; versions: CouncilVersion[] };
+  /** No change to the referenced result. Keep the chat reply but collapse the duplicate. */
+  unchangedFrom?: string;
   control?: CouncilWorkControl;
   artifacts?: CouncilArtifact[];
   artifactId?: string;

@@ -156,9 +156,15 @@ fn publish(tx: &Transaction<'_>, id: &str, at: i64) -> Result<()> {
         }
         Err(e) => return Err(e),
     };
-    tx.execute("UPDATE council_edits SET checked=-1 WHERE work=?", [id])
-        .map_err(storage)?;
-    if p["digest"] == previous || (mime != "text/plain" && p["mime"] == "text/plain") {
+    // A byte-identical revision has its own real message/run but must not
+    // take up a second result card or consume another edition number.
+    let unchanged = p["digest"] == previous && p["mime"] == mime;
+    tx.execute(
+        "UPDATE council_edits SET checked=? WHERE work=?",
+        params![if unchanged { -2 } else { -1 }, id],
+    )
+    .map_err(storage)?;
+    if unchanged || (mime != "text/plain" && p["mime"] == "text/plain") {
         return Ok(());
     }
     tx.execute(
@@ -206,6 +212,10 @@ pub(super) fn project(db: &Connection, view: &mut Value) -> Result<()> {
         JOIN council_entries e ON e.id=b.work AND NOT e.folded
         WHERE v.work=?1 AND v.run=?2 AND b.status IN ('accepted','delivered','verified','rework')
         ORDER BY prior.number DESC LIMIT 64").map_err(storage)?;
+    let mut duplicate = db.prepare_cached("SELECT v.work FROM council_edits d JOIN council_editions v ON v.work=d.base
+        JOIN council_bound_runs b ON b.work=v.work AND b.run=v.run
+        JOIN council_bound_runs c ON c.work=d.work AND c.session=b.session AND c.project IS b.project
+        WHERE d.checked=-2 AND d.work=?1 AND c.run=?2 AND c.status='accepted'").map_err(storage)?;
     for entry in view["entries"].as_array_mut().ok_or(STORAGE)? {
         if entry["kind"] != "work" || entry["folded"] == true || !entry["artifacts"].is_array() {
             continue;
@@ -236,6 +246,14 @@ pub(super) fn project(db: &Connection, view: &mut Value) -> Result<()> {
         if !versions.is_empty() {
             series["versions"] = versions.into();
             entry["series"] = series;
+        } else if let Some(id) = duplicate
+            .query_row(params![field(entry, "id")?, field(entry, "runId")?], |r| {
+                r.get::<_, String>(0)
+            })
+            .optional()
+            .map_err(storage)?
+        {
+            entry["unchangedFrom"] = id.into();
         }
     }
     Ok(())

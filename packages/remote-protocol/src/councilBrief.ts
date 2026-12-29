@@ -122,6 +122,9 @@ export function councilOutcomes(entries: readonly CouncilEntry[]) {
   }
   for (const row of entries) {
     if (row.series && row.series.number < (latest.get(key(row)) ?? 0)) continued.add(row.id);
+    const base = row.unchangedFrom && unique.get(row.unchangedFrom);
+    if (base && base.series && latest.has(key(base)) && row.kind === 'work' && row.status === 'accepted'
+      && base.sessionId === row.sessionId && base.projectId === row.projectId && base.id !== row.id) continued.add(row.id);
   }
   const deliveries: CouncilEntry[] = [];
   const excerpts: CouncilEntry[] = [];

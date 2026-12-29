@@ -19,6 +19,9 @@ describe('Council review', () => {
     const separate = { ...a, id: 'c', series: undefined };
     expect(councilOutcomes([a, b, excerpt, separate])).toEqual({ deliveries: [separate], previews: [b], excerpts: [] });
     expect(councilOutcomes([a]).deliveries).toEqual([a]);
+    const identical = { ...b, series: undefined, unchangedFrom: a.id };
+    expect(councilOutcomes([a, identical, excerpt])).toEqual({ deliveries: [a], previews: [], excerpts: [] });
+    expect(councilOutcomes([identical, excerpt]).excerpts).toEqual([excerpt]);
     expect(councilOutcomes([a, { ...b, status: 'failed' }]).deliveries).toEqual([a]);
     expect(councilOutcomes([a, { ...b, projectId: 'other' }]).deliveries).toEqual([a]);
   });
