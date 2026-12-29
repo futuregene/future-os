@@ -175,10 +175,7 @@ fn history(
                         Some("image_url")
                             if images
                                 && m.role == "user"
-                                && p["image_url"]["url"].as_str().is_some_and(inline_image) =>
-                        {
-                            ()
-                        }
+                                && p["image_url"]["url"].as_str().is_some_and(inline_image) => {}
                         _ => {
                             return Err(ApiError::bad(
                                 "Expected text or a supported inline base64 image",
