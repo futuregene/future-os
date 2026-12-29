@@ -306,6 +306,36 @@ it("does not offer history paging for an empty Results tab", async () => {
   expect(element(".cc-outcomes").textContent).not.toContain("this page");
 });
 
+it("keeps quick history reads silent and signals a slow results page until it arrives", async () => {
+  view.moreHistory = true;
+  await render();
+  await click(en.results);
+  const end = element(".cc-outcomes [data-results-end]");
+  const request = ipc.getMockImplementation()!;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  ipc.mockImplementation(async (...args) => {
+    if (args[1]?.input?.historyPage)
+      await gate;
+    return request(...args);
+  });
+  vi.useFakeTimers();
+  try {
+    await act(async () => latest().show(end));
+    expect(board.page).toBe(1);
+    expect(end.textContent).toBe("");
+    await act(async () => vi.advanceTimersByTimeAsync(600));
+    expect(end.textContent).toBe(en.checking);
+    await act(async () => release());
+    expect(element(".cc-outcomes [data-results-end]")).toBeNull();
+  }
+  finally {
+    vi.useRealTimers();
+  }
+});
+
 it("appends older results once, keeps details available and resets history on returning to Today", async () => {
   view.sessions = [];
   view.duties = [];

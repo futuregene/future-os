@@ -50,6 +50,15 @@ export function Results({ desk, active }: { desk: Desk; active: boolean }) {
   const endRef = useRef<HTMLDivElement>(null);
   const pending = (snapshot.historyPage ?? 0) !== page;
   const more = !!snapshot.moreHistory && !!(results.length || available.length || replies.length);
+  const [showChecking, setShowChecking] = useState(false);
+  const loading = active && more && pending && !problem;
+  useEffect(() => {
+    if (loading === showChecking)
+      return;
+    // Stay quiet for fast reads and bridge the observer gap between consecutive pages.
+    const timer = window.setTimeout(setShowChecking, loading ? 400 : 150, loading);
+    return () => window.clearTimeout(timer);
+  }, [loading, showChecking]);
   useEffect(() => {
     const marker = endRef.current;
     if (!marker || !active || !more || pending || busy || problem || memoryProject || typeof IntersectionObserver === "undefined")
@@ -114,7 +123,7 @@ export function Results({ desk, active }: { desk: Desk; active: boolean }) {
           </div>
         </section>
       )}
-      {more && <div ref={endRef} data-results-end="" role="status">{pending && !problem && t("checking")}</div>}
+      {more && <div ref={endRef} data-results-end="" role="status">{showChecking && !problem && t("checking")}</div>}
     </section>
   );
 }
