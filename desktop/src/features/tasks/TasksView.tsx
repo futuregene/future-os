@@ -1331,17 +1331,16 @@ function TaskDetail({
                         : null}
                     </div>
                     <div className="space-y-3 px-3.5 py-3">
-                      {/* The summary is the model's markdown answer, not a plain
-                          paragraph: headings, lists and tables a task produced
-                          render formatted, the way the conversation shows them.
-                          An error stays plain text — it is a message from the
-                          host, not the model's prose. */}
+                      {/* Only model replies are Markdown. In a command log, the
+                          shell prompt and a price can look like math delimiters. */}
                       {run.errorMessage
                         ? <p className="text-xs leading-relaxed text-danger">{run.errorMessage}</p>
                         : run.resultSummary
                           ? (
                               <div className="text-xs leading-relaxed">
-                                <MarkdownContent content={run.resultSummary} />
+                                {task.action === "command"
+                                  ? <pre className="whitespace-pre-wrap wrap-anywhere font-mono">{run.resultSummary}</pre>
+                                  : <MarkdownContent content={run.resultSummary} />}
                               </div>
                             )
                           : <p className="text-xs leading-relaxed text-ink-soft">{t("runNoSummary")}</p>}
