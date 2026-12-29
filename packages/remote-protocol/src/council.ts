@@ -68,14 +68,32 @@ export interface CouncilProject {
   participation: CouncilParticipation;
   paused: boolean;
 }
-export interface CouncilArtifact { id: string; title: string; mime?: 'text/plain' | 'text/html' | 'image/png' | 'image/jpeg' }
+export interface CouncilAnchor {
+  /** Page / slide is one-based. The rectangle is normalized to the page. */
+  page: number; x: number; y: number; width: number; height: number;
+  quote: string; selector?: string;
+}
+export interface CouncilNote extends CouncilAnchor { comment: string }
+export interface CouncilReview {
+  mode: 'ask' | 'revise'; workId: string; revision: number; runId: string;
+  artifactId: string; digest: string; notes: CouncilNote[];
+}
+export interface CouncilDocument {
+  format: 'pdf' | 'ppt' | 'pptx'; name: string; sourceDigest: string;
+  pages: { image: string; text: string }[];
+}
+export interface CouncilVersion {
+  number: number; workId: string; revision: number; runId: string;
+  artifactId: string; title: string; digest: string; atMs: number;
+}
+export interface CouncilArtifact { id: string; title: string; mime?: 'text/plain' | 'text/html' | 'image/png' | 'image/jpeg' | 'application/vnd.futureos.pages+json' }
 export interface CouncilPreview extends CouncilArtifact {
   workId: string;
   revision: number;
   runId: string;
   digest: string;
-  mime: 'text/plain' | 'text/html' | 'image/png' | 'image/jpeg';
-  /** UTF-8 text or HTML report page, or standard base64 for raster images. */
+  mime: NonNullable<CouncilArtifact['mime']>;
+  /** UTF-8 text, HTML or a paged review bundle, or standard base64 for raster images. */
   content: string;
 }
 /** A work-specific override can only narrow an existing delegation. */
@@ -92,6 +110,7 @@ export interface CouncilWorkControl {
   events: { kind: string; atMs: number; text?: string }[];
 }
 export interface CouncilEntry {
+  series?: { id: string; number: number; latest: number; versions: CouncilVersion[] };
   control?: CouncilWorkControl;
   artifacts?: CouncilArtifact[];
   artifactId?: string;
@@ -329,6 +348,8 @@ export interface CouncilChat {
   through?: number;
   /** Explicit opt-in for this host’s scoped work lookup and session routing. */
   routing?: true;
+  /** This host can validate version-bound annotations on chat sends. */
+  annotations?: true;
   /** This host can route clear work requests from a unified message. */
   automatic?: true;
   /** Only models that can run without tools. Never changes the worker pool. */
@@ -407,7 +428,7 @@ export interface CouncilSnapshot {
 export type CouncilMutation =
   | { op: 'dismissSuggestion'; generation: string; name: string }
   | { op: 'removeFiledProject'; projectId: string; revision: number }
-  | { op: 'chat'; automatic?: true; routing?: true; text: string; quotes?: CouncilChatQuote[]; projectId?: string; revision: number }
+  | { op: 'chat'; automatic?: true; routing?: true; review?: CouncilReview; text: string; quotes?: CouncilChatQuote[]; projectId?: string; revision: number }
   | { op: 'setChatModel'; model: string; revision: number }
   | { op: 'clearChat'; through: number }
   | { op: 'deleteChatMessage'; id: string; revision: number }
