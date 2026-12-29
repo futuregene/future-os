@@ -1,6 +1,6 @@
 import { act } from "react-test-renderer";
 import { AppState, ScrollView, TextInput } from "react-native";
-import type { CouncilChatMessage, CouncilChatCard } from "@future-os/remote-protocol";
+import type { CouncilChatMessage, CouncilChatCard, CouncilWorkReturn } from "@future-os/remote-protocol";
 import { api, field, input, messages, more, mount, mutations, pick, press, props, response, screen, settings, tab, tree, flush, mockRemote, update, setLanguage } from "./harness";
 import { destination } from "../ChatDestination";
 import { ChatRow } from "../ChatRow";
@@ -71,7 +71,7 @@ test("historical search and around reads do not replace the live board; jump bac
   seed(reply); response.chat!.more = true; response.chat!.before = 101;
   await mount(screen()); await input(chat, "Check the index too"); await press("Search history");
   await input("Keywords", "missing"); await input("Date", "2026-12-25"); await pick("Project · All projects", "atlas");
-  const history = { ...response, projects: [], entries: [], chat: { ...response.chat!, automatic: true as const, revision: 1, messages: [user], more: false } };
+  const history = { ...response, projects: [], entries: [], chat: { ...response.chat!, automatic: true as const, routing: true as const, revision: 1, messages: [user], more: false } };
   api.mockResolvedValueOnce(history); await press("Search");
   expect(api.mock.calls.at(-1)?.[1]).toMatchObject({ op: "chatHistory", day: "2026-12-25", query: "missing", projectId: "atlas", scopeId: "shot" });
   api.mockResolvedValueOnce(history); await press("View in chat");
@@ -85,6 +85,81 @@ test("historical search and around reads do not replace the live board; jump bac
   await press("Back"); expect(props.onBack).not.toHaveBeenCalled(); await press(send);
   expect(mutations()[0]).toMatchObject({ op: "chat", revision: 7, quotes: [{ id: "u", revision: 4 }], text: "Check the index too" });
   expect(mutations()[0]).not.toHaveProperty("automatic");
+  expect(mutations()[0]).not.toHaveProperty("routing");
+});
+
+test("routing needs both capabilities on the live writer, even after drafting", async () => {
+  seed(); response.chat = { ...response.chat!, automatic: true, routing: true };
+  await mount(screen());
+  expect(messages()).toContain("work records"); expect(messages()).toContain("excerpts");
+  await input(chat, "Continue the index"); await press(send);
+  expect(mutations()[0]).toMatchObject({ op: "chat", automatic: true, routing: true, revision: 7 });
+  await input(chat, "One more"); seed(); response.chat!.routing = true; await more("refresh");
+  expect(messages()).not.toContain("work records"); await press(send);
+  expect(mutations()[1]).not.toHaveProperty("routing"); expect(mutations()[1]).not.toHaveProperty("automatic");
+});
+
+const work = (phase: CouncilWorkReturn["phase"]): CouncilWorkReturn => ({ workId: "proof", phase, deliveryRegistered: false, verified: false });
+test("a queued task keeps polling through running and stops at an unverified end without resending", async () => {
+  const before = Object.getOwnPropertyDescriptor(AppState, "currentState")!;
+  Object.defineProperty(AppState, "currentState", { configurable: true, value: "active" });
+  try {
+    seed({ ...user, workReturn: work("queued") }); await mount(screen());
+    expect(messages()).toContain("Queued");
+    for (const phase of ["running", "ended"] as const) {
+      seed({ ...user, state: "pending", workReturn: work(phase) });
+      await act(async () => { jest.advanceTimersByTime(4100); });
+      expect(messages()).toContain(phase === "running" ? "Running" : "Ended · Not verified");
+    }
+    const reads = api.mock.calls.length;
+    await act(async () => { jest.advanceTimersByTime(4100); });
+    expect(api.mock.calls).toHaveLength(reads); expect(mutations()).toEqual([]);
+  } finally { Object.defineProperty(AppState, "currentState", before); }
+});
+
+test("a receipt or inconsistent delivery flags never count as verified work", async () => {
+  response.receipts = [{ requestId: "submit", status: "accepted", entryId: "proof" }];
+  seed(user); await mount(screen());
+  for (const [phase, deliveryRegistered, verified, label] of [
+    ["verified", false, true, "Ended · Not verified"], ["delivered", false, false, "Ended · Not verified"],
+    ["verified", true, false, "Delivered"], ["verified", true, true, "Verified"],
+    ["rework", false, false, "Rework"], ["failed", false, false, "Failed"],
+    ["cancelled", false, false, "Cancelled"], ["blocked", false, false, "Blocked"],
+  ] as const) {
+    seed({ ...user, workReturn: { ...work(phase), deliveryRegistered, verified } }); await more("refresh");
+    expect(messages()).toContain(label);
+    if (label !== "Verified") expect(messages()).not.toContain("Verified");
+  }
+  expect(mutations()).toEqual([]);
+});
+
+test("only the original turn reports committed choices and plain file names; delivery is not verification", async () => {
+  const workReturn = { ...work("delivered"), deliveryRegistered: true, decisions: [{ title: "Edition", selected: ["Web", "Print"] }],
+    files: [{ name: "/private/alpha.pdf", digest: "secret-digest" }, { name: "C:\\private\\beta.pdf" }] };
+  seed({ ...user, workReturn, cards: [{ kind: "work", id: "proof", title: "Details" }] }, { ...reply, workReturn: { ...work("verified"), deliveryRegistered: true, verified: true } });
+  await mount(screen());
+  expect(messages()).toContain("Delivered"); expect(messages()).not.toContain("Verified");
+  expect(messages()).not.toContain("alpha.pdf"); expect(messages()).not.toContain("Details");
+  await tap("chat-work-details-u");
+  for (const text of ["Edition", "Web", "Print", "alpha.pdf", "beta.pdf", "Details"]) expect(messages()).toContain(text);
+  expect(messages()).not.toMatch(/private|secret-digest/); expect(mutations()).toEqual([]);
+  await tap("chat-card-work-proof"); expect(messages()).toContain("Spring page proofs");
+});
+
+test("a live question remains directly actionable while the work link stays folded", async () => {
+  seed({ ...user, workReturn: work("waiting"), cards: [
+    { kind: "brief", id: "cover-1", sessionId: "cover", title: "Which cover?" },
+    { kind: "work", id: "proof", title: "Other link" },
+  ] });
+  await mount(screen()); expect(messages()).toContain("Which cover?"); expect(messages()).not.toContain("Other link");
+  await tap("chat-card-brief-cover-1"); expect(messages()).toContain("Submit answer"); expect(mutations()).toEqual([]);
+});
+
+test("a permission request opens only its host card, not an inferred destination or an approval", async () => {
+  response.sessions[1]!.status = "approval";
+  seed({ ...user, workReturn: work("approval"), cards: [{ kind: "session", id: "press", sessionId: "press", projectId: "atlas", title: "Print proof" }] });
+  await mount(screen()); expect(messages()).toContain("Needs permission");
+  await tap("chat-card-session-press"); expect(props.onOpenSession).toHaveBeenCalledWith("press"); expect(mutations()).toEqual([]);
 });
 
 test("an outstanding model turn does not block the next; refresh polls for independent replies without replay", async () => {

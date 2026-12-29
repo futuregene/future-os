@@ -12,6 +12,7 @@ import { hasNewBriefs, readerKey, readStartup, saveStartup } from "./reader";
 import { Policy } from "./Policy";
 import { deciderHistory, DeciderSwitch } from "./Decider";
 import { useCouncil } from "./useCouncil";
+import { routesWork, routingNotice } from "./chatWork";
 import { Action, Brand, Pick, useInk, useStyles, useWords } from "./ui";
 
 // The lightweight probe is the only passive request. Never persist a signed-in
@@ -202,7 +203,10 @@ function DevicePolicy({ desktopId, scopeId, gate, reader }: { desktopId: string;
       <Pick title={w("主模型", "Main model")} value={chat.model} disabled={gate.checking || c.blocked("setChatModel")}
         options={[{ value: "", label: w("跟随电脑默认模型", "Computer default") }, ...Array.from(new Set((chat.models ?? c.data?.models)?.filter(Boolean)), value => ({ value, label: value }))]}
         onSelect={model => { if (chat.model !== model && (!model || c.data?.models.includes(model))) void c.send({ op: "setChatModel", model, revision: chat.revision }); }} />
-      <Text style={s.hint}>{w(`只用于「${gate.target}」的军机处对话，不改变执行工作的模型。`, `Only for Council chat on ${gate.target}. The model for delegated work stays the same.`)}</Text>
+      <Text style={s.hint}>{routesWork(chat)
+        ? w(`在「${gate.target}」上，主模型可以回答问题、新建或继续任务、转达补充要求。${routingNotice(w)}执行工作的模型不变。`,
+          `On ${gate.target}, this model can answer questions, start or continue tasks, and pass along instructions. ${routingNotice(w)} The worker model stays the same.`)
+        : w(`只用于「${gate.target}」的军机处对话，不改变执行工作的模型。`, `Only for Council chat on ${gate.target}. The model for delegated work stays the same.`)}</Text>
       {c.journal?.pending.some(p => p.slot === "setChatModel") && <Text style={s.warn}>{w("尚未确认保存，请刷新核对。", "Save unconfirmed. Refresh to check.")}</Text>}
     </View>}
     {c.data?.autoOrganize && c.data.organizeLocalOnly && !c.data.autoIntent && <Text style={s.hint}>{w("自动整理仅在电脑本地进行，不调用模型。可在高级设置中关闭。", "Automatic filing runs locally without models. Turn it off in Advanced settings.")}</Text>}

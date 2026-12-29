@@ -2,6 +2,7 @@ import type { CouncilChat, CouncilMutation, CouncilSnapshot } from "@future-os/r
 import { ArrowUp, ChevronDown, Plus } from "lucide-react-native";
 import { Pressable, Text, TextInput, View } from "react-native";
 import { SelectionSheet } from "../../components/SelectionSheet";
+import { routesWork, routingNotice } from "./chatWork";
 import type { Draft } from "./journal";
 import { useInk, useStyles, useWords } from "./ui";
 
@@ -9,9 +10,13 @@ export function ChatIntro({ chat }: { chat: CouncilChat }) {
   const w = useWords(); const s = useStyles();
   return <View style={[s.group, { paddingVertical: 36 }]}>
     <Text style={s.hero}>{w("想聊点什么？", "What’s on your mind?")}</Text>
-    <Text style={s.text}>{chat.automatic === true
-      ? w("问「进度怎么样了？」就能了解近况。说「帮我写周报」，军机处就会开始工作，可能消耗积分。", "Ask “How’s it going?” for an update. A request like “Write my weekly report” starts work and may use credits.")
-      : w("可以提问，也可以一起想办法。如果收到工作建议，确认后才会开工。", "Ask a question or talk through an idea. If Council proposes work, it waits for your confirmation.")}</Text>
+    <Text style={s.text}>{routesWork(chat)
+      ? w("可以问「周报写到哪了？」，也可以说「给周报加一张图」。军机处可能立即开始新任务或继续之前的工作，并消耗积分。",
+        "Ask “How’s the report going?” or say “Add a chart to the report.” Council may start or continue work immediately and use credits.")
+      : chat.automatic === true
+        ? w("问「进度怎么样了？」就能了解近况。说「帮我写周报」，军机处就会开始工作，可能消耗积分。", "Ask “How’s it going?” for an update. A request like “Write my weekly report” starts work and may use credits.")
+        : w("可以提问，也可以一起想办法。如果收到工作建议，确认后才会开工。", "Ask a question or talk through an idea. If Council proposes work, it waits for your confirmation.")}</Text>
+    {routesWork(chat) && <Text style={s.hint}>{routingNotice(w)}</Text>}
     <Text style={s.hint}>{w("点 + 可以指定项目。", "Tap + to choose a project.")}</Text>
   </View>;
 }
@@ -30,15 +35,17 @@ export function ChatComposer({ data, draft, target, editable, disabled, picking,
   const w = useWords(); const s = useStyles(); const ink = useInk();
   const chat = data?.chat;
   const automatic = chat?.automatic === true;
+  const routing = routesWork(chat);
   const projectId = draft?.chatProject;
   const project = data?.projects.find(p => p.id === projectId);
   const choose = w("选择项目", "Choose project");
-  const placeholder = automatic ? w("有问就答，交代任务就开工", "Get answers or start a task…")
+  const placeholder = routing ? w("问进度，开始或继续任务", "Ask, start or continue a task…")
+    : automatic ? w("有问就答，交代任务就开工", "Get answers or start a task…")
     : target ? w(`发给 ${target}`, `Message ${target}`) : w("和军机处聊聊…", "Message Council…");
   const submit = () => {
     if (disabled || !chat || !draft?.text.trim()) return;
     send({ op: "chat", revision: chat.revision, text: draft.text, projectId,
-      ...(automatic && { automatic: true }), ...(draft.chatQuotes?.length && { quotes: draft.chatQuotes }) });
+      ...(automatic && { automatic: true }), ...(routing && { routing: true }), ...(draft.chatQuotes?.length && { quotes: draft.chatQuotes }) });
   };
   return <>
     {!!projectId && data && <Pressable accessibilityRole="button" disabled={!editable || !chat} accessibilityLabel={w("更换项目", "Change project")}

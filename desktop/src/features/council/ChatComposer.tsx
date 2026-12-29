@@ -5,7 +5,7 @@ import type { Board } from "./useCouncil";
 import { ArrowUp, Folder, LoaderCircle, Paperclip, Plus, Quote, X } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { chatDraft, chatMutation, unique } from "./chat";
+import { chatDraft, chatMode, chatMutation, unique } from "./chat";
 import { useCouncilAttachments } from "./CouncilAttachments";
 import { chatKey } from "./outbox";
 
@@ -35,7 +35,7 @@ export function ChatComposer({ board, draft, edit, editor, lookup, jump, latest 
   const supportsFiles = !board.target && board.snapshot.submitAttachments === true;
   const canChooseProject = !board.opening && (!!projects.length || !!projectId);
   const optionsLabel = t(!supportsFiles ? "chat.chooseProject" : canChooseProject ? "chat.options" : "agent:composer.attachFiles");
-  const hint = t(chat?.automatic === true ? "chat.automatic" : "chat.legacy");
+  const hint = t(`chat.${chatMode(chat)}`);
   const patch = (change: Partial<ChatDraft>) => edit({ ...chatDraft(board), ...change });
   const attachments = useCouncilAttachments({
     files,

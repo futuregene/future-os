@@ -5300,6 +5300,115 @@ describe("council chat", () => {
     find(text).dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
   });
 
+  it("refreshes queued and running work in place on the original turn, then opens the live decision", async () => {
+    vi.useFakeTimers();
+    const work = { workId: "w", deliveryRegistered: false, verified: false };
+    const request = { ...user, id: "entry:w", state: "pending" as const };
+    local.chat!.messages = [{ ...request, workReturn: { ...work, phase: "queued" } }];
+    await render();
+    const status = find("[data-message=\"entry:w\"] [role=status]");
+    expect(status.textContent).toBe(chat.work.queued);
+    await change(text, "Keep my draft");
+    local.chat!.messages[0] = { ...request, workReturn: { ...work, phase: "running" } };
+    await act(async () => vi.advanceTimersByTimeAsync(2500));
+    expect(status.textContent).toBe(en.state.running);
+    local.chat!.messages[0] = {
+      ...request,
+      workReturn: { ...work, phase: "waiting" },
+      cards: [{ kind: "brief", id: "cover-v2", title: "Cover", sessionId: "cover", projectId: "issue" }],
+    };
+    await act(async () => vi.advanceTimersByTimeAsync(2500));
+    expect(status.textContent).toBe(chat.work.waiting);
+    expect(container.querySelectorAll(".cc-chat-message [role=status]")).toHaveLength(1);
+    await tap("[data-message=\"entry:w\"] [data-kind=brief]");
+    expect(find(".cc-brief h1").textContent).toBe(local.sessions[0]!.question!.title);
+    await click(en.back);
+    expect(find<HTMLTextAreaElement>(text).value).toBe("Keep my draft");
+    expect(mutations()).toEqual([]);
+  });
+
+  it("distinguishes a run ending from delivery and keeps choices, file names and result actions separate", async () => {
+    const work = {
+      workId: "report",
+      deliveryRegistered: false,
+      verified: false,
+      decisions: [{ title: "Paper stock?", selected: ["Matte", "Recycled"] }],
+      files: [{ name: "/private/draft.pdf", digest: "do-not-show" }, { name: "C:\\private\\cover.png" }],
+    };
+    local.chat!.messages = [
+      { ...user, workReturn: { ...work, phase: "ended" }, cards: [{ kind: "work", id: work.workId, title: "Report" }] },
+      { ...reply, cards: [{ kind: "result", id: work.workId, title: "Preview" }] },
+    ];
+    await render();
+    const turn = find("[data-role=user]");
+    expect(turn.textContent).toContain(chat.work.ended);
+    for (const word of ["Paper stock?", "Matte", "Recycled", "draft.pdf", "cover.png"])
+      expect(turn.textContent).toContain(word);
+    for (const word of ["private", "do-not-show", en.state.delivered, en.state.verified])
+      expect(turn.textContent).not.toContain(word);
+    expect(turn.querySelector("a")).toBeNull();
+    expect(find("[data-role=user] [data-kind=work]").disabled).toBe(false);
+    expect(find("[data-role=assistant] [data-kind=result]").disabled).toBe(false);
+    expect(container.querySelectorAll(".cc-chat-work")).toHaveLength(1);
+    for (const [phase, registered, verified, expected] of [
+      ["verified", false, true, chat.work.ended],
+      ["delivered", false, false, chat.work.ended],
+      ["delivered", true, false, en.state.delivered],
+      ["verified", true, true, en.state.verified],
+      ["failed", false, false, chat.work.failed],
+      ["cancelled", false, false, chat.work.cancelled],
+      ["blocked", false, false, chat.work.blocked],
+      ["rework", false, false, en.state.rework],
+      ["unknown", false, false, chat.work.unknown],
+    ] as const) {
+      local.chat!.messages[0] = { ...user, workReturn: { ...work, phase, deliveryRegistered: registered, verified } };
+      await click(en.refresh);
+      expect(find("[data-role=user] [role=status]").textContent).toBe(expected);
+    }
+  });
+
+  it("keeps long work records expandable even when a newer host reports an unfamiliar phase", async () => {
+    local.chat!.messages = [{
+      ...user,
+      workReturn: {
+        workId: "w",
+        phase: "future-phase" as "unknown",
+        deliveryRegistered: false,
+        verified: false,
+        files: ["a.txt", "b.txt", "c.txt", "d.txt"].map(name => ({ name })),
+      },
+    }];
+    await render();
+    expect(find("[data-role=user] [role=status]").textContent).toBe(chat.work.unknown);
+    const records = find<HTMLDetailsElement>(".cc-chat-work details");
+    expect(records.open).toBe(false);
+    await tap(".cc-chat-work summary");
+    expect(records.open).toBe(true);
+    expect(records.textContent).toContain("d.txt");
+    expect(mutations()).toEqual([]);
+  });
+
+  it("links an approval to its exact conversation without answering or granting permission", async () => {
+    const session = local.sessions[0]!;
+    session.status = "approval";
+    session.runId = "current";
+    local.chat!.messages = [{
+      ...user,
+      workReturn: { workId: "w", phase: "approval", deliveryRegistered: false, verified: false },
+      cards: [{ kind: "session", id: session.id, runId: session.runId, title: session.title }],
+    }];
+    await render();
+    expect(find("[data-role=user] [role=status]").textContent).toBe(chat.work.approval);
+    await tap("[data-role=user] [data-kind=session]");
+    expect(find(".cc-detail").textContent).toContain(en.approvalHint);
+    expect(openLocal).not.toHaveBeenCalled();
+    await click(en.back);
+    session.runId = "replacement";
+    await click(en.refresh);
+    expect(find("[data-role=user] [data-kind=session]").disabled).toBe(true);
+    expect(mutations()).toEqual([]);
+  });
+
   it("shows elapsed wait and a specific failure on the right message without resending", async () => {
     vi.useFakeTimers();
     const sent = Date.now();
@@ -5409,6 +5518,27 @@ describe("council chat", () => {
     expect(container.querySelector(".cc-chat-delete")).toBeNull();
   });
 
+  it("opts into scoped routing only when the current host advertises both capabilities", async () => {
+    local.chat!.routing = true;
+    remote.chat!.automatic = remote.chat!.routing = true;
+    await render();
+    expect(find<HTMLTextAreaElement>(text).placeholder).toBe(chat.legacy);
+    await change(text, "Ask first");
+    await enter();
+    expect(mutations()[0]?.input).not.toHaveProperty("routing");
+    await change(host, peerKey(device));
+    expect(find<HTMLTextAreaElement>(text).placeholder).toBe(chat.routing);
+    await click("Council guide");
+    await click("Next");
+    expect(find(".cc-tour[data-step=compose]").textContent).toContain(chat.routingTour);
+    await click("Skip");
+    await change(text, "Continue the last task");
+    await enter();
+    expect(mutations()[1]).toMatchObject({ target: "remote", input: { op: "chat", routing: true, automatic: true, revision: 8 } });
+    await render(device, true, true);
+    expect(container.textContent).toContain(chat.routingModelHint.replace("{{host}}", latest.host));
+  });
+
   it("sends one automatic chat turn on either host, with optional project scope under +", async () => {
     local.chat!.automatic = true;
     remote.chat!.automatic = true;
@@ -5421,6 +5551,7 @@ describe("council chat", () => {
     await change(text, "Draft a note to the printer");
     await enter();
     expect(mutations()).toMatchObject([{ target: "local", input: { op: "chat", automatic: true, text: "Draft a note to the printer", revision: 3 } }]);
+    expect(mutations()[0]?.input).not.toHaveProperty("routing");
     expect(find<HTMLTextAreaElement>(text).value).toBe("");
     await change(host, peerKey(device));
     await click(chat.chooseProject);
@@ -5608,9 +5739,11 @@ describe("council chat", () => {
     expect(find<HTMLButtonElement>("[data-kind=delegate]").disabled).toBe(true);
   });
 
-  it.each([true, false])("requires explicit confirmation of the current attached task (automatic: %s)", async (automatic) => {
-    if (automatic)
+  it.each(["legacy", "automatic", "routing"])("requires explicit confirmation of the current attached task (%s)", async (mode) => {
+    if (mode !== "legacy")
       local.chat!.automatic = true;
+    if (mode === "routing")
+      local.chat!.routing = true;
     local.submitAttachments = true;
     pickFiles.mockResolvedValue(["/sample/note.txt"]);
     await render();
@@ -5633,6 +5766,7 @@ describe("council chat", () => {
     await click(chat.startTask);
     expect(mutations()).toMatchObject([{ input: { op: "submit", text: "Prepare a revised draft", chatQuotes: [{ id: user.id, revision: 1 }], attachments: [{ name: "note.txt" }] } }]);
     expect(mutations()[0]?.input).not.toHaveProperty("automatic");
+    expect(mutations()[0]?.input).not.toHaveProperty("routing");
     expect(container.querySelector(".cc-file-chip")).toBeNull();
     expect(requests.some(r => r.input.op === "suggest")).toBe(false);
   });

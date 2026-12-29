@@ -4,6 +4,9 @@ import { ArrowRight, Check } from "lucide-react";
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { BriefState } from "./BriefState";
+import { chatMode } from "./chat";
+
+const chatTour = { legacy: "chat.legacyTour", automatic: "chat.tourBody", routing: "chat.routingTour" } as const;
 
 const targets = {
   start: ".cc-brand",
@@ -137,7 +140,7 @@ export function Tour({ close, chat }: { close: () => void; chat?: CouncilChat })
               <BriefState tone="verified" />
             </div>
           )}
-          <p id={`${titleId}-body`}>{composing ? t(chat.automatic === true ? "chat.tourBody" : "chat.legacyTour") : step.body}</p>
+          <p id={`${titleId}-body`}>{composing ? t(chatTour[chatMode(chat)]) : step.body}</p>
           <div className="cc-row">
             {index > 0 && <button type="button" onClick={back}>{t("tour.previous")}</button>}
             <button className="cc-primary cc-end" type="button" onClick={next}>

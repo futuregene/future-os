@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { AppState } from "react-native";
 import { councilReadPage, councilResolvePage, type CouncilSnapshot } from "@future-os/remote-protocol";
 import { useGate } from "./Gate";
+import { chatInProgress } from "./chatWork";
 import type { Feed, HistoryReader } from "./fleet";
 
 export type Device = { desktopId: string; pairId: string; name: string };
@@ -91,8 +92,8 @@ export function FleetFeed({ device, update, revision, paused }: {
           clearTimeout(deadline); fail(); return;
         }
         cached.current = data;
-        // A saved turn is not its answer. Poll only the computer still replying.
-        if (Array.isArray(data.chat?.messages) && data.chat.messages.some(m => m.state === "pending")) {
+        // Poll only the computer still replying or working.
+        if (Array.isArray(data.chat?.messages) && data.chat.messages.some(chatInProgress)) {
           pending = setTimeout(() => void read(), 3_000);
         }
         update(key, { state: "ready", feed: { desktopId, pairId, name, scopeId, reader, data, synced: Date.now(), history } });

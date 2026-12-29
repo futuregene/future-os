@@ -5,6 +5,7 @@ import { ArrowDown, CornerUpLeft, Search, X } from "lucide-react-native";
 import { ChatComposer, ChatIntro, type ChatRequest } from "./ChatComposer";
 import { ChatRow, QuoteEditor } from "./ChatRow";
 import { destination } from "./ChatDestination";
+import { chatInProgress } from "./chatWork";
 import type { ScreenProps } from "./routes";
 import { Action, Card, Content, Field, Pick, time, useInk, useStyles, useWords } from "./ui";
 
@@ -56,7 +57,7 @@ export function Chat({ c, push, chat, draftKey, covered, navigation, today }: Sc
   const hidden = covered || search || !!editor;
   const missing = w("原消息已变更或无法载入。", "The original message changed or is unavailable.");
   const failure = w("未能载入历史消息，请重试。", "Couldn’t load history. Try again.");
-  const pending = chat.messages.some(m => m.state === "pending");
+  const pending = chat.messages.some(chatInProgress);
   const approvals = c.data.sessions.filter(session => session.status === "approval").length;
   const refresh = c.refresh;
   const paused = hidden || c.locked || picking;

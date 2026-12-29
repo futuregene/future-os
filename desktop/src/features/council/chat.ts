@@ -1,4 +1,4 @@
-import type { CouncilChatCard, CouncilChatMessage, CouncilChatQuote, CouncilMutation } from "@future-os/remote-protocol";
+import type { CouncilChat, CouncilChatCard, CouncilChatMessage, CouncilChatQuote, CouncilMutation } from "@future-os/remote-protocol";
 import type { MessageAttachment } from "@future-os/thread-projection";
 import type { Detail } from "./navigation";
 import type { Board } from "./useCouncil";
@@ -25,6 +25,12 @@ export function withQuote(board: Board, { id, revision, excerpt }: CouncilChatQu
   return { ...draft, quotes: [...draft.quotes.filter(q => q.id !== id), { id, revision, excerpt }] };
 }
 
+export function chatMode(chat?: CouncilChat) {
+  if (chat?.automatic !== true)
+    return "legacy";
+  return chat.routing === true ? "routing" : "automatic";
+}
+
 export function chatMutation(board: Board, draft: ChatDraft): CouncilMutation {
   // Never interpret a restored draft's retired `work` flag as authorization.
   if (draft.files?.length)
@@ -34,6 +40,7 @@ export function chatMutation(board: Board, draft: ChatDraft): CouncilMutation {
     op: "chat",
     revision: chat.revision,
     ...(chat.automatic === true && { automatic: true }),
+    ...(chatMode(chat) === "routing" && { routing: true }),
     text: draft.text,
     projectId: draft.projectId || undefined,
     quotes: draft.quotes.length ? draft.quotes : undefined,

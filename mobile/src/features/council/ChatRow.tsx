@@ -1,8 +1,9 @@
-import type { CouncilChatCard, CouncilChatMessage, CouncilChatQuote } from "@future-os/remote-protocol";
+import type { CouncilChatCard, CouncilChatMessage, CouncilChatQuote, CouncilWorkReturn } from "@future-os/remote-protocol";
 import { useState } from "react";
 import { PanResponder, Pressable, Text, TextInput, View } from "react-native";
-import { Bookmark, Check, ChevronRight, CornerUpLeft, FileText, Folder, MessagesSquare, PackageOpen, Quote, ListTodo, Send } from "lucide-react-native";
-import { Action, useInk, useStyles, useWords } from "./ui";
+import { Bookmark, Check, ChevronDown, ChevronRight, CornerUpLeft, FileText, Folder, MessagesSquare, PackageOpen, Quote, ListTodo, Send } from "lucide-react-native";
+import { basename } from "../../remote/localPath";
+import { Action, labels, useInk, useStyles, useWords, type Words } from "./ui";
 
 export function ChatRow({ message, messages, selected, highlighted, host, quote, open, jump }: {
   message: CouncilChatMessage; messages: CouncilChatMessage[]; selected: boolean; highlighted?: boolean; host?: string;
@@ -10,6 +11,7 @@ export function ChatRow({ message, messages, selected, highlighted, host, quote,
 }) {
   const s = useStyles(); const ink = useInk(); const w = useWords();
   const mine = message.role === "user";
+  const work = mine ? message.workReturn : undefined;
   const who = mine ? w("我", "You") : w("军机处", "Council");
   const date = new Date(message.atMs);
   const clock = `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
@@ -48,10 +50,10 @@ export function ChatRow({ message, messages, selected, highlighted, host, quote,
           </Pressable>;
         })}
         {!!message.text && <Pressable accessible={false} onLongPress={ready ? quote : undefined}><Text style={s.text}>{message.text}</Text></Pressable>}
-        {message.state === "pending" && <Text style={s.hint}>{w("正在思考…", "Thinking…")}</Text>}
-        {message.state === "failed" && <Text style={s.warn}>{w("暂时无法回复", "Couldn’t reply")}</Text>}
-        {message.state === "unknown" && <Text style={s.warn}>{w("尚未确认，不会重发", "Unconfirmed. Won’t resend.")}</Text>}
-        {message.cards?.map((card, i) => {
+        {!work && message.state === "pending" && <Text style={s.hint}>{w("正在思考…", "Thinking…")}</Text>}
+        {!work && message.state === "failed" && <Text style={s.warn}>{w("暂时无法回复", "Couldn’t reply")}</Text>}
+        {!work && message.state === "unknown" && <Text style={s.warn}>{w("尚未确认，不会重发", "Unconfirmed. Won’t resend.")}</Text>}
+        <ChatLinks key={work?.workId} id={message.id} work={work} cards={message.cards} open={open}>{(card, i) => {
           const type = types[card.kind];
           if (!type) return null;
           const [Icon, label] = type;
@@ -63,10 +65,76 @@ export function ChatRow({ message, messages, selected, highlighted, host, quote,
               <Text style={s.accent} numberOfLines={2}>{card.title}</Text>
             </View><ChevronRight color={ink.accent} size={16} />
           </Pressable>;
-        })}
+        }}</ChatLinks>
       </View>
     </View>
   </View>;
+}
+
+function workStatus(w: Words, work: CouncilWorkReturn) {
+  const l = labels(w);
+  switch (work.phase) {
+    case "queued": return w("排队中", "Queued");
+    case "running": return l.running;
+    case "waiting": return w("待答复", "Needs a reply");
+    case "approval": return l.approval;
+    case "ended": case "delivered": case "verified":
+      if (work.phase === "ended" || work.deliveryRegistered !== true) return w("运行结束 · 未验收", "Ended · Not verified");
+      return work.phase === "verified" && work.verified === true ? l.verified : l.delivered;
+    case "failed": return l.failed;
+    case "rework": return l.rework;
+    case "blocked": return w("受阻", "Blocked");
+    case "cancelled": return w("已取消", "Cancelled");
+    default: return w("尚未确认，不会重发", "Unconfirmed. Won’t resend.");
+  }
+}
+
+// Only host cards can navigate. Decisions and recorded writes are plain text,
+// not permission to answer, open a path or choose a version on the user's behalf.
+function ChatLinks({ id, work, cards = [], open, children }: {
+  id: string; work?: CouncilWorkReturn; cards?: CouncilChatCard[]; open(card: CouncilChatCard): void;
+  children(card: CouncilChatCard, i: number): React.ReactNode;
+}) {
+  const w = useWords(); const s = useStyles(); const ink = useInk();
+  const [expanded, expand] = useState(false);
+  if (!work) return <>{cards.map(children)}</>;
+  const decisions = Array.isArray(work.decisions) ? work.decisions.filter(d => typeof d?.title === "string"
+    && Array.isArray(d.selected) && d.selected.every(label => typeof label === "string")) : [];
+  const files = Array.isArray(work.files) ? work.files.map(file => typeof file?.name === "string" ? basename(file.name) : "")
+    .filter(name => name && !/[\\/]/.test(name)) : [];
+  const primary = work.phase === "waiting" ? cards.find(c => c.kind === "brief")
+    : work.phase === "approval" || work.phase === "blocked" ? cards.find(c => c.kind === "session")
+    : !decisions.length && !files.length && cards.length === 1 && (cards[0]?.kind === "work" || cards[0]?.kind === "result") ? cards[0] : undefined;
+  const others = cards.filter(card => card !== primary);
+  const details = !!(others.length || decisions.length || files.length);
+  const status = workStatus(w, work);
+  const summary = [status,
+    decisions.length && w(`${decisions.length} 项决定`, `${decisions.length} ${decisions.length === 1 ? "decision" : "decisions"}`),
+    files.length && w(`${files.length} 个文件`, `${files.length} ${files.length === 1 ? "file" : "files"}`),
+    others.length && !decisions.length && !files.length && w("详情", "Details"),
+  ].filter(Boolean).join(" · ");
+  const warning = ["failed", "blocked", "rework", "unknown"].includes(work.phase);
+  return <>
+    <View style={[s.row, { gap: 4 }]} accessibilityLiveRegion="polite">
+      {primary && <Pressable testID={`chat-card-${primary.kind}-${primary.id}`} accessibilityRole="button"
+        accessibilityLabel={`${status} · ${primary.title}`} onPress={() => open(primary)} hitSlop={4}
+        style={[s.row, { minHeight: 40, flexShrink: 1, gap: 4 }]}>
+        <Text numberOfLines={1} style={warning ? s.warn : s.accent}>{status} · {primary.title}</Text>
+        <ChevronRight color={ink.accent} size={16} />
+      </Pressable>}
+      {details ? <Pressable testID={`chat-work-details-${id}`} accessibilityRole="button" accessibilityState={{ expanded }}
+        accessibilityLabel={`${w("工作详情", "Work details")} · ${summary}`} onPress={() => expand(!expanded)} hitSlop={4}
+        style={[s.row, { minHeight: 40, minWidth: 40, justifyContent: "center", gap: 4, flexShrink: primary ? 0 : 1 }]}>
+        {!primary && <Text style={warning ? s.warn : s.accent} numberOfLines={1}>{summary}</Text>}
+        <ChevronDown color={ink.accent} size={16} style={{ transform: [{ rotate: expanded ? "180deg" : "0deg" }] }} />
+      </Pressable> : !primary && <Text style={warning ? s.warn : s.hint}>{status}</Text>}
+    </View>
+    {expanded && <>
+      {decisions.map((decision, i) => <Text key={i} style={s.hint}>{decision.title} · {decision.selected.join(w("、", ", "))}</Text>)}
+      {files.map((name, i) => <View key={i} style={s.row}><FileText color={ink.muted} size={15} /><Text style={s.hint}>{name}</Text></View>)}
+      {others.map(children)}
+    </>}
+  </>;
 }
 
 /** Trim a message or select an exact range. Never pass edited text off as a quote. */

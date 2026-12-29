@@ -9,6 +9,7 @@ import { formatDateTime, formatTime } from "../../lib/date";
 import { usePolling } from "../../lib/usePolling";
 import { cardPage, chatDraft, chatSubmission, emptyChat, originalRequest, unique, withQuote } from "./chat";
 import { ChatComposer } from "./ChatComposer";
+import { ChatWork } from "./ChatWork";
 import { chatKey } from "./outbox";
 import { useChatHistory } from "./useChatHistory";
 import { useCouncilDraft } from "./useCouncil";
@@ -138,6 +139,8 @@ function Message({ desk, message, history, quote, remove }: { remove?: (m: Counc
   const bodyRef = useRef<HTMLParagraphElement>(null);
   const { id, revision, role, atMs, text, state, replyTo } = message;
   const source = replyTo && history.lookup(replyTo);
+  const work = role === "user" && message.workReturn;
+  const cards = message.cards?.map(card => <LinkedCard key={JSON.stringify(card)} desk={desk} card={card} message={message} history={history} />);
   const time = new Date(atMs).toISOString();
   function select() {
     const selection = window.getSelection();
@@ -177,16 +180,12 @@ function Message({ desk, message, history, quote, remove }: { remove?: (m: Counc
         );
       })}
       {text && <p ref={bodyRef} dir="auto">{text}</p>}
-      {state && state !== "sent" && (id.startsWith("entry:")
+      {!work && state && state !== "sent" && (id.startsWith("entry:")
         ? <small role="status">{t(`state.${state}`)}</small>
         : state === "pending"
           ? <PendingReply sent={desk.board.target ? undefined : atMs} />
           : <small role="status">{state === "failed" && message.failure ? t(`chat.failure.${message.failure}`, { defaultValue: t("chat.failed") }) : t(`chat.${state}`)}</small>)}
-      {!!message.cards?.length && (
-        <div className="cc-chat-cards">
-          {message.cards.map(card => <LinkedCard key={JSON.stringify(card)} desk={desk} card={card} message={message} history={history} />)}
-        </div>
-      )}
+      {work ? <ChatWork work={work}>{cards}</ChatWork> : !!cards?.length && <div className="cc-chat-cards">{cards}</div>}
     </article>
   );
 }
