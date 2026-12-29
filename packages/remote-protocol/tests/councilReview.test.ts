@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import type { CouncilEntry, CouncilSnapshot, CouncilVersion } from '../src/council';
 import { councilOutcomes } from '../src/councilBrief';
-import { councilAnchor, councilDocument, councilEntirePage, councilGeneralNote, councilReviewHtml, councilReviewText, councilVersionEntry } from '../src/councilReview';
+import { councilAnchor, councilDocument, councilEntirePage, councilGeneralNote, councilReviewBatch, councilReviewHtml, councilReviewText, councilVersionEntry } from '../src/councilReview';
 
 const first: CouncilVersion = { number: 1, workId: 'a', revision: 3, runId: 'run-a', artifactId: 'a'.repeat(64), title: 'First', digest: 'b'.repeat(64), atMs: 1 };
 const next = { ...first, number: 2, workId: 'b', runId: 'run-b', artifactId: 'c'.repeat(64), digest: 'd'.repeat(64), atMs: 2 };
@@ -42,6 +42,10 @@ describe('Council review', () => {
     expect(councilEntirePage(point)).toBe(false);
     const text = councilReviewText([general, point], 'ask', false);
     expect(text).toContain('1. Page 1 · Keep it concise\n2. Page 1 (10%, 20%) · Clarify');
+    expect(councilReviewBatch([point], 'All pages', 4, 'revise', false)).toEqual({
+      text: councilReviewText([point], 'revise', false) + '\n\nOverall: All pages', notes: [point],
+    });
+    expect(councilReviewBatch([], general.comment, 1, 'ask', true).notes).toEqual([general]);
     const frame = councilReviewHtml('<h1>Header</h1>', [general, point]);
     expect(frame).toContain('[null,[0.1,0.2]]');
     expect(frame).not.toContain('Keep it concise');

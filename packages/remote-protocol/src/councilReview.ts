@@ -71,6 +71,15 @@ export function councilEntirePage(n: CouncilAnchor) {
   return !n.selector && !n.quote && n.x === 0 && n.y === 0 && n.width === 1 && n.height === 1;
 }
 
+// With anchored notes, the composer is a batch instruction, not another
+// point on whichever page happens to be open when Send is pressed.
+export function councilReviewBatch(notes: CouncilNote[], general: string, page: number, mode: 'ask' | 'revise', zh: boolean) {
+  const extra = general.trim();
+  const batch = !notes.length && extra ? [councilGeneralNote(page, extra)] : notes;
+  const instruction = notes.length && extra ? `\n\n${zh ? '整体要求：' : 'Overall: '}${extra}` : '';
+  return { notes: batch, text: councilReviewText(batch, mode, zh) + instruction };
+}
+
 export function councilReviewText(notes: CouncilNote[], mode: 'ask' | 'revise', zh: boolean) {
   const lead = mode === 'ask'
     ? (zh ? '请回答这些批注中的问题，不要修改成果。' : 'Please answer these notes without changing the result.')
