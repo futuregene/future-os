@@ -16,9 +16,8 @@ function NewProject({ desk, close }: { desk: Desk; close: () => void }) {
   const { t } = useTranslation("council");
   const { board } = desk;
   const [name, setName] = useState("");
-  const [goal, setGoal] = useState("");
   const [description, setDescription] = useState("");
-  const change = { op: "saveProject", name: name.trim(), goal: goal.trim(), description: description.trim(), brief: "", paused: false } as const;
+  const change = { op: "saveProject", name: name.trim(), goal: "", description: description.trim(), brief: "", paused: false } as const;
   const taken = board.snapshot.projects.some(item => item.name.trim().toLowerCase() === change.name.toLowerCase());
   const disabled = !change.name || taken || !board.writable || board.locked(change);
   return (
@@ -37,16 +36,10 @@ function NewProject({ desk, close }: { desk: Desk; close: () => void }) {
         }
       }}
     >
-      <div className="cc-row">
-        <label className="cc-grow">
-          {t("start.name")}
-          <input name="name" required maxLength={120} disabled={board.busy} value={name} onChange={e => setName(e.target.value)} />
-        </label>
-        <label className="cc-grow">
-          {t("goal")}
-          <input name="goal" maxLength={240} disabled={board.busy} value={goal} onChange={e => setGoal(e.target.value)} />
-        </label>
-      </div>
+      <label>
+        {t("start.name")}
+        <input name="name" required maxLength={120} disabled={board.busy} value={name} onChange={e => setName(e.target.value)} />
+      </label>
       <label>
         {t("description")}
         <textarea name="description" rows={2} maxLength={1000} disabled={board.busy} value={description} onChange={e => setDescription(e.target.value)} />

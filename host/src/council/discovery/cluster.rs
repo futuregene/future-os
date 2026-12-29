@@ -151,6 +151,10 @@ impl Subjects {
     }
 
     fn scan(&mut self, text: &str, source: Source) {
+        self.scan_terms(text, source, true);
+    }
+
+    fn scan_terms(&mut self, text: &str, source: Source, infer_from_case: bool) {
         for line in prose(text) {
             let mut prev = "";
             let mut named = false;
@@ -191,7 +195,8 @@ impl Subjects {
                         let proper = named
                             || rest.trim_start().starts_with("项目")
                             || rest.trim_start().starts_with("project")
-                            || word.chars().skip(1).any(|c| c.is_ascii_uppercase())
+                            || infer_from_case
+                                && word.chars().skip(1).any(|c| c.is_ascii_uppercase())
                                 && word.contains(|c: char| c.is_ascii_lowercase());
                         self.add(word, source, proper, false);
                         if !prev.is_empty() && prev.len() + word.len() < 30 {
@@ -617,9 +622,14 @@ pub(super) fn local_streams(doc: &Document, project: &str) -> Vec<String> {
 
 pub(super) fn extract(doc: Document) -> Features {
     let mut subjects = Subjects::default();
-    subjects.scan(&doc.user, Source::User);
+    // Mixed case is useful in an unlabelled chat, but fields and types such
+    // as projectId are not competing products in a named workspace. Explicit
+    // project declarations still override a workspace, and ordinary terms match.
+    let workspace = workspace(&doc.cwd);
+    let infer_from_case = workspace.is_none();
+    subjects.scan_terms(&doc.user, Source::User, infer_from_case);
     if !subjects.0.is_empty() {
-        if let Some(name) = workspace(&doc.cwd) {
+        if let Some(name) = workspace {
             let key = product_key(&name);
             if !subjects
                 .0
@@ -634,7 +644,7 @@ pub(super) fn extract(doc: Document) -> Features {
             }
         }
     }
-    subjects.scan(&doc.title, Source::Title);
+    subjects.scan_terms(&doc.title, Source::Title, infer_from_case);
     let mut terms: Vec<_> = subjects.0.into_values().collect();
     let rank = |t: &Term| (std::cmp::Reverse(t.weight()), t.order);
     if terms.len() > TERMS {

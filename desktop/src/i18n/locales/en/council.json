@@ -285,6 +285,7 @@
     "localFallback": "This scan used local grouping instead.",
     "reused": "Showing suggestions from the previous scan.",
     "dismiss": "Remove suggestion",
+    "dismissNamed": "Remove suggestion: {{name}}",
     "dismissHint": "Remove the entire suggestion for “{{name}}”? Existing projects and conversations won’t change.",
     "error": "Couldn’t load suggestions. Please try again.",
     "retry": "Retry",

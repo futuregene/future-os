@@ -1,5 +1,5 @@
 import { councilCreateProject, councilSessionStamp, type CouncilDiscovery } from "@future-os/remote-protocol";
-import { ChevronDown } from "lucide-react-native";
+import { ChevronDown, Trash2 } from "lucide-react-native";
 import { useMemo, useState, type ReactNode } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { useCouncilConfirm } from "./Decider";
@@ -87,8 +87,9 @@ export function IdeaList({ c, groups, generation, minNewSessions, stale, toolbar
       const blocked = locked || invalid || unsupported;
       const canDismiss = c.data.canDismissSuggestions === true && !!generation && generation === group.generation;
       const remove = w("移除建议", "Remove suggestion");
+      const dismissBlocked = locked || !!stale || changed;
       function dismiss() {
-        if (!canDismiss || locked || stale) return;
+        if (!canDismiss || dismissBlocked) return;
         ask(w("移除这条建议？", "Remove this suggestion?"), w(
           `将移除「${group.name}」的整条建议（${sessions.length} 段会话），不会删除已有项目或原会话。`,
           `Remove the entire suggestion for ${group.name} (${sessions.length} ${sessions.length === 1 ? "chat" : "chats"}). Existing projects and conversations will be kept.`), () => {
@@ -111,12 +112,20 @@ export function IdeaList({ c, groups, generation, minNewSessions, stale, toolbar
         });
       }
       return <View key={key}>
-        <Pressable testID={`council-suggestion-${index}`} accessibilityRole="button" accessibilityLabel={`${label} · ${count}`}
-          accessibilityState={{ expanded: open }} onPress={() => setReview({ ...review, open: open ? undefined : key })} style={[s.row, s.control]}>
-          <Text style={[s.actionText, s.fill]} numberOfLines={2}>{adding ? label : input.name || group.name}</Text>
-          <Text style={s.hint}>{count}</Text>
-          <ChevronDown color={ink.accent} size={18} style={{ transform: [{ rotate: open ? "180deg" : "0deg" }] }} />
-        </Pressable>
+        <View style={s.row}>
+          <Pressable testID={`council-suggestion-${index}`} accessibilityRole="button" accessibilityLabel={`${label} · ${count}`}
+            accessibilityState={{ expanded: open }} onPress={() => setReview({ ...review, open: open ? undefined : key })} style={[s.row, s.control, s.fill]}>
+            <Text style={[s.actionText, s.fill]} numberOfLines={2}>{adding ? label : input.name || group.name}</Text>
+            <Text style={s.hint}>{count}</Text>
+            <ChevronDown color={ink.accent} size={18} style={{ transform: [{ rotate: open ? "180deg" : "0deg" }] }} />
+          </Pressable>
+          {canDismiss && <Pressable testID={`council-dismiss-suggestion-${index}`} accessibilityRole="button"
+            accessibilityLabel={w(`移除「${input.name || group.name}」的建议`, `Remove suggestion: ${input.name || group.name}`)}
+            disabled={dismissBlocked} accessibilityState={{ disabled: dismissBlocked }} onPress={dismiss}
+            style={({ pressed }) => [s.touch, dismissBlocked && s.disabled, pressed && s.pressed]}>
+            <Trash2 color={ink.muted} size={18} />
+          </Pressable>}
+        </View>
         {open && <Card>
           {!adding && <Field label={w("项目名称", "Project name")} value={title} onChangeText={name => update({ name })} maxLength={120} />}
           {changed && <Text style={s.warn}>{w("项目已变更或暂停，请先核对。", "Project changed or paused. Refresh before adding conversations.")}</Text>}
@@ -139,7 +148,6 @@ export function IdeaList({ c, groups, generation, minNewSessions, stale, toolbar
           {c.aging && <Text style={s.warn}>{w("请先点「核对」更新会话。", "Tap Check to refresh conversations first.")}</Text>}
           <View style={s.wrap}>
             <Action primary label={adding ? w(`加入「${title}」`, `Add to ${title}`) : w("创建项目", "Create project")} disabled={blocked} onPress={create} />
-            {canDismiss && <Action danger testID="council-dismiss-suggestion" label={remove} disabled={locked || !!stale} onPress={dismiss} />}
           </View>
         </Card>}
       </View>;

@@ -208,6 +208,7 @@ pub(super) fn apply(tx: &Transaction<'_>, req: &Value, probed: &[Value]) -> Resu
                 row["status"].as_str(),
                 Some("idle" | "completed" | "failed")
             ) || !row["question"].is_null()
+                || !row["_orbitParent"].is_null()
             {
                 return Err("COUNCIL_STALE".into());
             }

@@ -35,7 +35,7 @@ jest.mock("../../../components/useAppDialog", () => ({ useAppDialog: () => ({
 jest.mock("../../../remote/codec", () => ({ randomId: () => `id-${++mockId}` }));
 jest.mock("react-i18next", () => ({ useTranslation: () => ({ i18n: { get language() { return mockLanguage; } } }) }));
 jest.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ top: 24, bottom: 34, left: 0, right: 0 }) }));
-jest.mock("lucide-react-native", () => Object.fromEntries("Search Quote ArrowDown CornerUpLeft Send FileText Bookmark CircleArrowUp Check ChevronDown ChevronRight ChevronLeft Ellipsis X Activity ArrowUp Folder Plus ListTodo RefreshCw Archive Mountain PackageOpen Bot CircleHelp Clock FileCheck Inbox MessagesSquare ShieldAlert TriangleAlert".split(" ").map(name => [name, name])));
+jest.mock("lucide-react-native", () => Object.fromEntries("Search Quote ArrowDown CornerUpLeft Send FileText Bookmark CircleArrowUp Check ChevronDown ChevronRight ChevronLeft Ellipsis X Activity ArrowUp Folder Plus ListTodo RefreshCw Archive Mountain PackageOpen Bot CircleHelp Clock FileCheck Inbox MessagesSquare ShieldAlert TriangleAlert Trash2".split(" ").map(name => [name, name])));
 let tree: ReactTestRenderer;
 const api = mockRemote.councilRequest;
 const messages = () => tree.root.findAllByType(Text).map(node => node.props.children).flat().join(" ");
