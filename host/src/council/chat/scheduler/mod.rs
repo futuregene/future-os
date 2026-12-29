@@ -135,6 +135,7 @@ pub(super) async fn decide(
     }
     let mut model = model::Model::new(&turn, input).await?;
     const STEPS: usize = 6;
+    let mut repeated_read = false;
     for step in 0..STEPS {
         let calls = match model.step(who, &turn).await? {
             model::Step::Text(text) => return answer(&text),
@@ -165,10 +166,11 @@ pub(super) async fn decide(
             };
             progress |= model.observe(&call.id, &result);
         }
-        // A repeated lookup on the penultimate round leaves no budget to
-        // read again. Use the last call for an answer or clarification, not
-        // another identical read, an invented dispatch or a seventh call.
-        if !progress && step + 2 == STEPS {
+        // A loop can alternate repeated results and new, empty pages. Leave
+        // the last step for an answer or clarification when it stalls. A
+        // progressive multi-step lookup can still dispatch on its last step.
+        repeated_read |= !progress;
+        if repeated_read && step + 2 == STEPS {
             model.answer_only();
         }
     }

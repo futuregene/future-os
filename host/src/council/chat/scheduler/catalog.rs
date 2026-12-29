@@ -447,12 +447,14 @@ impl Catalog {
                     (page - 1) * 3200
                 };
                 data["page"] = page.into();
-                data["untrustedPreview"] = clean_turn(&text)
-                    .chars()
-                    .skip(skip)
-                    .take(3200)
-                    .collect::<String>()
-                    .into();
+                let cleaned = clean_turn(&text);
+                let mut rest = cleaned.chars().skip(skip);
+                data["untrustedPreview"] = rest.by_ref().take(3200).collect::<String>().into();
+                // For slides the page reader supplies only one page. Do not
+                // infer the end of that document from the length of its text.
+                if preview["mime"] != editions::PAGES {
+                    data["hasMore"] = rest.next().is_some().into();
+                }
                 data["excerptOnly"] = true.into();
             }
         }
