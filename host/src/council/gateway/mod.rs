@@ -7,6 +7,7 @@ mod choice;
 mod control;
 pub(super) mod history;
 pub(super) mod orbit;
+mod scheduled;
 #[cfg(test)]
 use catalog::discover;
 pub(crate) use catalog::sessions_page;
@@ -87,11 +88,14 @@ fn identity(domain: &str, fields: &[&str]) -> String {
 async fn catalog(agent: &mut AgentClient) -> Result<Vec<Summary>> {
     let reply = execute(agent, cmd::list_sessions_command()).await?;
     let mut rows = decode::decode_list_sessions(&reply).ok_or(UNAVAILABLE)?;
+    let tasks = scheduled::sessions().await?;
     rows.retain(|s| {
         let first = s.first_message.as_deref().unwrap_or_default();
         key_ok(&s.id)
+            && !tasks.contains(&s.id)
             && !first.contains("future_goal_turn_envelope")
-            && !first.contains("future_tasks_run_envelope")
+            && !scheduled::envelope(first)
+            && !scheduled::maintenance_preview(s.session_name.as_deref(), first)
     });
     Ok(rows)
 }
@@ -160,6 +164,12 @@ fn normal(state: &State) -> bool {
             "goal_id",
             "taskId",
             "task_id",
+            "taskRunId",
+            "task_run_id",
+            "scheduledTaskId",
+            "scheduled_task_id",
+            "scheduledTaskRunId",
+            "scheduled_task_run_id",
             "channelId",
         ]
         .iter()
