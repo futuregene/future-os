@@ -180,7 +180,7 @@ export function Chat({ c, push, chat, draftKey, covered, navigation, today }: Sc
           : <Text style={s.title}>{w("对话", "Chat")}</Text>}
         <View style={s.row}>
           {(away || page || places.length > 0) && <Pressable accessibilityRole="button" accessibilityLabel={w("回到最新", "Jump to latest")} onPress={latest} style={s.touch}><ArrowDown color={ink.accent} size={19} /></Pressable>}
-          <Pressable accessibilityRole="button" accessibilityLabel={searchLabel} testID="chat-search" style={s.touch} onPress={() => { warn(""); showSearch(true); }}><Search size={19} color={ink.ink} /></Pressable>
+          <Pressable disabled={!!c.opening} accessibilityRole="button" accessibilityLabel={searchLabel} testID="chat-search" style={s.touch} onPress={() => { warn(""); showSearch(true); }}><Search size={19} color={ink.ink} /></Pressable>
         </View>
       </View>
       {approvals > 0 && <Pressable accessibilityRole="button" onPress={today} style={s.note}>
@@ -237,7 +237,7 @@ export function Chat({ c, push, chat, draftKey, covered, navigation, today }: Sc
     {!!error && <Text accessibilityRole="alert" style={[s.warn, s.note]}>{error}</Text>}
     {!editor && !search && <View style={[s.foot, { borderTopWidth: 0, paddingVertical: 6 }]}>
       {project?.paused && <Text style={s.warn}>{w("项目已暂停", "Project paused")}</Text>}
-      {invalid && <Text style={s.warn}>{w("项目或引用已变更，请重新选择。", "Project or quote changed. Choose again.")}</Text>}
+      {!c.opening && invalid && <Text style={s.warn}>{w("项目或引用已变更，请重新选择。", "Project or quote changed. Choose again.")}</Text>}
       {!!quotes.length && <ScrollView keyboardShouldPersistTaps="handled" style={{ maxHeight: 112 }}>
         {quotes.map(q => {
           const source = known.find(m => m.id === q.id && m.revision === q.revision);
@@ -251,7 +251,7 @@ export function Chat({ c, push, chat, draftKey, covered, navigation, today }: Sc
           </View>;
         })}
       </ScrollView>}
-      <ChatComposer data={c.data} draft={draft} editable={!reserved} disabled={disabled} picking={picking} pick={pick}
+      <ChatComposer data={c.opening ? undefined : c.data} draft={draft} editable={!reserved} disabled={disabled} picking={picking} pick={pick}
         edit={patch => c.edit(draftKey, patch)} warn={warn} send={send} />
     </View>}
   </View>;

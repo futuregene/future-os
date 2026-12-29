@@ -1,6 +1,6 @@
 import type { CouncilMutation, CouncilReceipt, CouncilRequest, CouncilResultHistory, CouncilSnapshot } from "@future-os/remote-protocol";
 import type { RemotePeer } from "../remote-peer/remotePeerClient";
-import { councilNewBriefs, councilReadPage, councilResolvePage, councilResultHistory, councilResultWindow } from "@future-os/remote-protocol";
+import { councilFetchPage, councilNewBriefs, councilReadPage, councilResultHistory, councilResultWindow } from "@future-os/remote-protocol";
 import { useCallback, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAsyncResource } from "../../lib/useAsyncResource";
@@ -39,6 +39,7 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
   const [project, setProject] = useState<string>();
   const [position, setPosition] = useState<{ project?: string; page: number; book?: Book; results?: CouncilResultHistory }>();
   const [projection, setProjection] = useState<Projection>();
+  const [opening, setOpening] = useState<CouncilSnapshot>();
   const [notice, setNotice] = useState<string>();
   const [failure, setFailure] = useState<string>();
   const [busy, setBusy] = useState(false);
@@ -96,6 +97,7 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
     readingRef.current = false;
     sendingRef.current = false;
     setBusy(false);
+    setOpening(undefined);
     setFailure(undefined);
     setNotice(undefined);
     setChecking(true);
@@ -114,6 +116,7 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
   }, [account, signedIn, target, peer?.bridgeInstanceId, issue, invalidate]);
 
   useLayoutEffect(() => {
+    setOpening(undefined);
     if (!sendingRef.current) {
       epochRef.current++;
       readingRef.current = false;
@@ -158,9 +161,14 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
         setProjection(base);
       if (enabled && active) {
         const memoryProject = current?.scopeId === scopeId ? project : undefined;
-        const cached = current?.memoryProject === memoryProject ? current?.snapshot : undefined;
+        const cached = current?.scopeId === scopeId && current.memoryProject === memoryProject ? current.snapshot : undefined;
         const input = { ...councilReadPage(scopeId, memoryProject, page, cached), ...book.receiptPage() };
-        const snapshot = councilResolvePage(input, await councilRequest(target, peer, input), cached);
+        function showChat(preview: CouncilSnapshot) {
+          if (token === epochRef.current)
+            setOpening(preview);
+        }
+        const preview = open && !settings && status.chatHome === true && !current?.snapshot;
+        const snapshot = await councilFetchPage(input, cached, request => councilRequest(target, peer, request), preview ? showChat : undefined);
         if (token !== epochRef.current)
           return;
         const settled = book.reconcile(snapshot.receipts);
@@ -181,6 +189,7 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
     finally {
       if (token === epochRef.current) {
         readingRef.current = false;
+        setOpening(undefined);
         setChecking(false);
       }
     }
@@ -189,7 +198,7 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
     deps: [account, target, peer?.bridgeInstanceId, project, page, active, reload],
   });
 
-  const problem = !signedIn ? "signIn" : issue ?? failure ?? (current?.book.storageError ? "loadError" : checking ? "checking" : undefined);
+  const problem = !signedIn ? "signIn" : issue ?? failure ?? (current?.book.storageError ? "loadError" : checking || opening ? "checking" : undefined);
   const writable = !problem && !busy && !!current;
   useLayoutEffect(() => {
     liveRef.current = writable ? current : undefined;
@@ -344,6 +353,7 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
     enabled: !!current?.enabled,
     automationDefaults: !current?.enabled && current?.automationDefaults === true,
     snapshot,
+    opening: open && !settings && !issue && !snapshot && current?.scopeId === opening?.scopeId ? opening : undefined,
     at: current?.at,
     locked,
     setProject,

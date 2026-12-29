@@ -20,7 +20,10 @@ export function useReaderVisible() {
 // initial status; only an explicit discovery reply can advance this visit.
 export function useDiscovery(council: Council, visible: boolean, projects: boolean, navigate: (tab: Tab) => void) {
   const { snapshot, writable, settings, inspect } = council;
-  const [data, setData] = useState<CouncilDiscovery | undefined>(() => snapshot?.discovery && { ...snapshot.discovery, groups: [] });
+  const [data, setData] = useState<CouncilDiscovery>();
+  // Chat can mount before the first full board. Seed the visit exactly once.
+  if (!data && snapshot?.discovery)
+    setData({ ...snapshot.discovery, groups: [] });
   const [loaded, setLoaded] = useState<CouncilSnapshot>();
   const [showResults, setShowResults] = useState(false);
   const [command, setCommand] = useState<Command>();

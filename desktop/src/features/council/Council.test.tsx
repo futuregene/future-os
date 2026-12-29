@@ -5371,6 +5371,66 @@ describe("council chat", () => {
     expect(mutations()).toEqual([]);
   });
 
+  it("shows the authorized chat and keeps the editor mounted while the first snapshot is pending", async () => {
+    let finish!: (value: CouncilSnapshot) => void;
+    const full = new Promise<CouncilSnapshot>((resolve) => {
+      finish = resolve;
+    });
+    const status: CouncilSnapshot = { ...local, chat: undefined, chatHome: true, agentAvailable: false, projects: [], sessions: [], entries: [] };
+    ipc.mockImplementation(async (_, { input }: { input: CouncilRequest }) => {
+      requests.push({ target: "local", input });
+      if (input.op === "status")
+        return status;
+      if (input.op === "chatHistory")
+        return { ...status, chat: local.chat };
+      return full;
+    });
+    await render();
+    expect(container.textContent).toContain(reply.text);
+    expect(requests.map(r => r.input.op)).toEqual(["status", "chatHistory", "snapshot"]);
+    expect(latest.snapshot).toBeUndefined();
+    expect(container.textContent).not.toContain(en.agentOffline);
+    const editor = find<HTMLTextAreaElement>(text);
+    editor.focus();
+    await change(text, "Keep typing");
+    await enter();
+    expect(mutations()).toHaveLength(0);
+    expect(find<HTMLButtonElement>(submit).disabled).toBe(true);
+    const discovery: CouncilDiscovery = { state: "skipped", generation: "", total: 0, processed: 0, messages: 0, failed: 0, partial: 0, excluded: 0, count: 0, stale: 0, page: 0, pages: 0, groups: [] };
+    await act(async () => finish({ ...local, discovery, chat: { ...local.chat!, messages: [user] } }));
+    expect(container.textContent).not.toContain(reply.text);
+    expect(document.activeElement).toBe(editor);
+    expect(editor.value).toBe("Keep typing");
+    expect(find<HTMLButtonElement>(submit).disabled).toBe(false);
+    await click(en.refresh);
+    expect(requests.filter(r => r.input.op === "chatHistory")).toHaveLength(1);
+  });
+
+  it("drops both opening reads on a host switch, even if the previous host replies late", async () => {
+    let finishChat!: (value: CouncilSnapshot) => void;
+    let finishBoard!: (value: CouncilSnapshot) => void;
+    const history = new Promise<CouncilSnapshot>((resolve) => {
+      finishChat = resolve;
+    });
+    const full = new Promise<CouncilSnapshot>((resolve) => {
+      finishBoard = resolve;
+    });
+    ipc.mockImplementation(async (command, args) => {
+      if (command === "remote_peer_request")
+        return remote;
+      if (args.input.op === "status")
+        return { ...local, chatHome: true, chat: undefined };
+      return args.input.op === "chatHistory" ? history : full;
+    });
+    await render();
+    await change(host, peerKey(device));
+    await act(async () => finishChat(local));
+    expect(latest.opening).toBeUndefined();
+    await act(async () => finishBoard(local));
+    expect(container.textContent).toContain("Remote question");
+    expect(container.textContent).not.toContain(reply.text);
+  });
+
   it("confirms individual deletion and clearing all pages, retaining the unquoted draft", async () => {
     local.chat!.through = 87;
     send = async (view, input) => {

@@ -62,6 +62,44 @@ async fn settled(who: &Account, id: &str) -> Vec<Value> {
 }
 
 #[tokio::test]
+async fn chat_home_is_opt_in_after_setup_and_reads_no_agent_catalogue() {
+    let _home = TestHome::new("council-home");
+    let (_server, mock, who) = start().await;
+    let probe = json!({"op":"status"});
+    assert!(request(probe.clone(), true)
+        .await
+        .unwrap()
+        .get("chatHome")
+        .is_none());
+    call(
+        &who,
+        json!({"op":"discoverProjects","action":"skip","generation":""}),
+    )
+    .await
+    .unwrap();
+    let before = mock.requests_of("list_sessions").len();
+    for local in [false, true] {
+        let status = request(probe.clone(), local).await.unwrap();
+        assert_eq!(status["chatHome"], true);
+        assert!(status.get("chat").is_none());
+        assert!(status.get("discovery").is_none());
+        let page = request(json!({"op":"chatHistory","scopeId":who.scope}), local)
+            .await
+            .unwrap();
+        assert_eq!(page["chat"]["messages"], json!([]));
+        assert!(page.get("snapshotTag").is_none());
+    }
+    assert_eq!(mock.requests_of("list_sessions").len(), before);
+    assert_eq!(
+        request(json!({"op":"chatHistory","scopeId":"wrong"}), true)
+            .await
+            .unwrap_err(),
+        SCOPE
+    );
+    super::super::sign_out().await;
+}
+
+#[tokio::test]
 async fn independent_model_quotes_history_replay_and_bound_cards() {
     let _home = TestHome::new("chat-integration");
     let (server, mock, who) = start().await;

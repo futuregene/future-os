@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppState } from "react-native";
 import type { CouncilMutation, CouncilReceipt, CouncilRequest, CouncilResultHistory, CouncilSnapshot } from "@future-os/remote-protocol";
-import { councilReadPage, councilResolvePage, councilResultHistory, councilResultWindow } from "@future-os/remote-protocol";
+import { councilFetchPage, councilReadPage, councilResultHistory, councilResultWindow } from "@future-os/remote-protocol";
 import type { RemoteControls } from "../../remote/RemoteContext";
 import { randomId } from "../../remote/codec";
 import { dutySlot, readJournal, receiptPage, reconcile, reserved, storageKey, terminalReceipt, writeJournal, type Draft, type Journal } from "./journal";
@@ -28,7 +28,7 @@ export type Controller = ReturnType<typeof useCouncil> & { data: CouncilSnapshot
 
 /** One mounted instance per authority. A mutation supersedes any old read;
  * a refresh never races the receipt, and reconnects only perform reads. */
-export function useCouncil(desktopId: string, scopeId: string, online: boolean, request: RemoteControls["councilRequest"], projectId: string | undefined, recheck: () => Promise<void>, initial?: CouncilSnapshot) {
+export function useCouncil(desktopId: string, scopeId: string, online: boolean, request: RemoteControls["councilRequest"], projectId: string | undefined, recheck: () => Promise<void>, initial?: CouncilSnapshot, chatHome = false) {
   const w = useWords();
   const key = storageKey(desktopId, scopeId);
   const [position, setPosition] = useState<{ projectId?: string; page: number; results?: CouncilResultHistory }>();
@@ -38,6 +38,7 @@ export function useCouncil(desktopId: string, scopeId: string, online: boolean, 
   const local = useRef<Journal | undefined>(undefined);
   const [storageError, setStorageError] = useState(false);
   const [data, setData] = useState<CouncilSnapshot>();
+  const [opening, setOpening] = useState<CouncilSnapshot>();
   const display = useMemo(() => data && councilResultWindow(data, prior), [data, prior]);
   const setPage = (n: number, appendResults = false) => setPosition({
     projectId, page: n, results: appendResults && display ? councilResultHistory(display) : undefined,
@@ -53,6 +54,7 @@ export function useCouncil(desktopId: string, scopeId: string, online: boolean, 
   const inspecting = useRef(false);
   const currentData = useRef<CouncilSnapshot | undefined>(undefined);
   const firstRead = useRef(initial);
+  const firstChat = useRef(chatHome);
   const generation = useRef(0);
   const alive = useRef(false);
   const connected = useRef(false);
@@ -118,13 +120,17 @@ export function useCouncil(desktopId: string, scopeId: string, online: boolean, 
     try {
       const receipts = receiptPage(local.current.pending, nextReceipt.current);
       const input = { ...councilReadPage(scopeId, projectId, page, cached), ...receipts.query };
-      const reply = councilResolvePage(input, await request(desktopId, input), cached);
+      const previewChat = firstChat.current;
+      firstChat.current = false;
+      const reply = await councilFetchPage(input, cached, query => request(desktopId, query), previewChat ? preview => {
+        if (seq === generation.current) setOpening(preview);
+      } : undefined);
       if (seq === generation.current && apply(reply, projectId)) nextReceipt.current = receipts.next;
     } catch (error) {
       if (seq !== generation.current) return;
       setFresh(false);
       if (errorCode(error)) { setData(undefined); void recheck(); }
-    } finally { if (seq === generation.current) setLoading(false); }
+    } finally { if (seq === generation.current) { setOpening(undefined); setLoading(false); } }
   }, [apply, desktopId, online, page, projectId, ready, recheck, request, scopeId]);
   useEffect(() => {
     if (!synced) return;
@@ -136,6 +142,7 @@ export function useCouncil(desktopId: string, scopeId: string, online: boolean, 
     // reconnect/backgrounding, not its durable reservation. Only the new
     // generation can settle the slot or change the current projection.
     const detach = () => {
+      setOpening(undefined);
       currentData.current = undefined;
       generation.current += 1;
       writing.current = false;
@@ -256,6 +263,6 @@ export function useCouncil(desktopId: string, scopeId: string, online: boolean, 
       }
     }
   }
-  return { data: display, page, setPage, journal, send, inspect, live, edit, moveDraft, preference, refresh, fresh, aging, locked, blocked, busy, loading, synced, notice, memoryProject,
+  return { data: display, opening: online && !display ? opening : undefined, page, setPage, journal, send, inspect, live, edit, moveDraft, preference, refresh, fresh, aging, locked, blocked, busy, loading, synced, notice, memoryProject,
     dismiss: () => setNotice(""), storageError, restore, online };
 }

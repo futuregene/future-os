@@ -22,6 +22,30 @@ const send = "Send message";
 const confirm = "Confirm and start work";
 const rows = () => tree.root.findAllByType(ChatRow).map(x => x.props.message.id);
 
+test("the first chat page allows drafting but only a full snapshot enables sending", async () => {
+  seed(user);
+  const status: typeof response = { ...response, chat: undefined, chatHome: true, agentAvailable: false, sessions: [], projects: [], entries: [] };
+  let finish!: (value: typeof response) => void;
+  const full = new Promise<typeof response>(resolve => { finish = resolve; });
+  api.mockImplementation(async (_, request) => {
+    if (request.op === "status") return status;
+    if (request.op === "chatHistory") return { ...status, chat: response.chat };
+    return full;
+  });
+  await mount(screen());
+  expect(rows()).toEqual(["u"]);
+  expect(messages()).not.toContain("The assistant is offline");
+  await input(chat, "Keep typing");
+  await press(send);
+  expect(mutations()).toHaveLength(0);
+  seed(user, reply);
+  await act(async () => finish(response));
+  expect(rows()).toEqual(["u", "a"]);
+  expect(field(chat).props.value).toBe("Keep typing");
+  await more("refresh");
+  expect(api.mock.calls.filter(([, req]) => req.op === "chatHistory")).toHaveLength(1);
+});
+
 test("chat is first only on a capable computer, retains a multi-quote draft across board and orbit visits", async () => {
   seed(user, reply); await mount(screen());
   expect(rows()).toEqual(["u", "a"]);

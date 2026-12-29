@@ -255,7 +255,7 @@ export function Chat({ desk, chat, hidden }: { desk: Desk; chat: CouncilChat; hi
             {t("chat.latest")}
           </button>
         )}
-        <button type="button" className="cc-end" aria-expanded={searching} onClick={() => setSearching(!searching)}>
+        <button type="button" className="cc-end" disabled={!!board.opening} aria-expanded={searching} onClick={() => setSearching(!searching)}>
           {searching ? <X size={15} /> : <Search size={15} />}
           {t("chat.search")}
         </button>

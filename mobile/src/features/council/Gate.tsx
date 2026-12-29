@@ -16,7 +16,7 @@ import { Action, Brand, Pick, useInk, useStyles, useWords } from "./ui";
 
 // The lightweight probe is the only passive request. Never persist a signed-in
 // bit or infer access from a pairing, the agent, or a successful past mutation.
-type Status = Pick<CouncilSnapshot, "scopeId" | "enabled" | "signedIn" | "briefKeys" | "automationDefaults">;
+type Status = Pick<CouncilSnapshot, "scopeId" | "enabled" | "signedIn" | "briefKeys" | "automationDefaults" | "chatHome">;
 export function useGate(desktopId: string) {
   const remote = useRemoteControls();
   const { councilRequest, desktopReadable, desktopOnline, desktopSettingsRevision } = remote;
@@ -37,9 +37,9 @@ export function useGate(desktopId: string) {
     const seq = ++generation.current;
     setChecking(true);
     try {
-      const { signedIn, enabled, scopeId, briefKeys, automationDefaults } = await councilRequest(desktopId, { op: "status" });
+      const { signedIn, enabled, scopeId, briefKeys, automationDefaults, chatHome } = await councilRequest(desktopId, { op: "status" });
       if (seq !== generation.current) return;
-      setProbe({ status: { signedIn, enabled, scopeId, briefKeys, automationDefaults }, binding });
+      setProbe({ status: { signedIn, enabled, scopeId, briefKeys, automationDefaults, chatHome }, binding });
       setFailed(false);
     } catch {
       if (seq === generation.current) setFailed(true);
