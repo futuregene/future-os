@@ -193,9 +193,10 @@ pub(super) fn apply(tx: &Transaction<'_>, req: &Value, probed: &[Value]) -> Resu
                 return Err(CONFLICT.into());
             }
             let (source, small_workspace) = original(tx, &group)?;
-            if discovery::catch_all(group.name)
-                || discovery::catch_all(&source)
-                || (!append && !small_workspace && group.members.len() < minimum)
+            if !append
+                && (discovery::catch_all(group.name)
+                    || discovery::catch_all(&source)
+                    || (!small_workspace && group.members.len() < minimum))
             {
                 return Err(INVALID.into());
             }
