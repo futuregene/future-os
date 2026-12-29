@@ -114,6 +114,16 @@ fn has_http_status(lower: &str, statuses: &[&str]) -> bool {
 pub(crate) fn is_compaction_error(error: Option<&str>) -> bool {
     let Some(error) = error else { return false };
     let lower = error.to_ascii_lowercase();
+    // The agent calls a model-window overflow a compaction budget error.
+    // Only this exact capacity diagnostic is eligible, not a spending limit.
+    let window_overflow = lower.starts_with(
+        "context compaction budget exceeded: this compaction cannot fit the model window:",
+    );
+    let lower = if window_overflow {
+        lower.trim_start_matches("context compaction budget exceeded:")
+    } else {
+        &lower
+    };
     // A session rotation must never bypass a budget or a cancellation.
     if [
         "budget exceeded",
@@ -126,18 +136,19 @@ pub(crate) fn is_compaction_error(error: Option<&str>) -> bool {
     {
         return false;
     }
-    [
-        "compaction_previous_failed",
-        "compaction_failed",
-        "compaction failed",
-        "failed to compact",
-        "compaction summary failed",
-        "context compaction found no valid journal boundary",
-        "context compaction produced an empty summary",
-        "context compaction made no token progress",
-    ]
-    .iter()
-    .any(|marker| lower.contains(marker))
+    window_overflow
+        || [
+            "compaction_previous_failed",
+            "compaction_failed",
+            "compaction failed",
+            "failed to compact",
+            "compaction summary failed",
+            "context compaction found no valid journal boundary",
+            "context compaction produced an empty summary",
+            "context compaction made no token progress",
+        ]
+        .iter()
+        .any(|marker| lower.contains(marker))
 }
 
 /// An accepted run must not be re-prompted merely because its result is unavailable.

@@ -342,6 +342,12 @@ mod tests {
         assert!(!is_compaction_error(Some(
             "compaction_failed: context compaction budget exceeded"
         )));
+        assert!(is_compaction_error(Some(
+            "context compaction budget exceeded: this compaction cannot fit the model window: 100 tokens of fixed context"
+        )));
+        assert!(!is_compaction_error(Some(
+            "compaction_failed: account budget exceeded"
+        )));
     }
 
     #[tokio::test]
