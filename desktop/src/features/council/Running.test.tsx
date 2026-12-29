@@ -170,15 +170,32 @@ it("counts only verified parent conversations and never falls back to stale chil
   expect(find(".cc-orbit").textContent).toContain(en.activityUnknown);
 });
 
-it("bounds motion, retains every session, and pauses while covered, hidden or blurred", async () => {
+it.each([6, 8, 9, 17])("shows all %i sessions as planets in tracks of at most eight", async (count) => {
+  snapshot.sessions = Array.from({ length: count }, (_, i) => ({ ...running, id: `job-${i}`, title: `Job ${i}` }));
+  await render();
+  await click(tab);
+  expect(find(".cc-orbit-core b").textContent).toBe(String(count));
+  expect(node.querySelectorAll(".cc-planet")).toHaveLength(count);
+  const tracks = node.querySelectorAll(".cc-orbit-track");
+  expect(tracks).toHaveLength(Math.ceil(count / 8));
+  for (const track of tracks) {
+    const planets = track.querySelectorAll<HTMLButtonElement>(".cc-planet");
+    expect(planets.length).toBeLessThanOrEqual(8);
+    expect(new Set(Array.from(planets, p => p.style.animationDelay)).size).toBe(planets.length);
+  }
+  await click(".cc-orbit-track:last-child .cc-planet:last-child");
+  expect(find(".cc-detail h1").textContent).toBe(`Job ${count - 1}`);
+});
+
+it("retains every session and pauses while covered, hidden or blurred", async () => {
   const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
   snapshot.sessions.push(...Array.from({ length: 8 }, (_, index) => ({ ...running, id: String(index), title: index ? `Task ${index}` : "" })));
   await render();
   await click(tab);
   const scene = find(".cc-orbit");
   expect(find(".cc-orbit-core b").textContent).toBe("9");
-  expect(node.querySelectorAll(".cc-planet")).toHaveLength(4);
-  expect(node.querySelectorAll(".cc-orbit-more button")).toHaveLength(5);
+  expect(node.querySelectorAll(".cc-planet")).toHaveLength(9);
+  expect(find(".cc-orbit-more")).toBeNull();
   expect(scene.dataset.moving).toBe("true");
   await render(true);
   expect(scene.dataset.moving).toBe("false");
@@ -203,7 +220,7 @@ it("bounds motion, retains every session, and pauses while covered, hidden or bl
     document.dispatchEvent(new Event("visibilitychange"));
   });
   expect(scene.dataset.moving).toBe("true");
-  await click(".cc-orbit-more button");
+  await click(".cc-planet[title=\"Task 3\"]");
   expect(find(".cc-detail h1").textContent).toBe("Task 3");
 });
 
