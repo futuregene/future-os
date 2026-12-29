@@ -33,7 +33,7 @@ export function ChatComposer({ board, draft, edit, editor, lookup, jump, latest 
   const mode = phasePreferences?.find(p => p.projectId === project?.id && p.phase === "implement")?.participation ?? project?.participation;
   const restricted = mode === "lead" || mode === "explore";
   const supportsFiles = !board.target && board.snapshot.submitAttachments === true;
-  const canChooseProject = !!projects.length || !!projectId;
+  const canChooseProject = !board.opening && (!!projects.length || !!projectId);
   const optionsLabel = t(!supportsFiles ? "chat.chooseProject" : canChooseProject ? "chat.options" : "agent:composer.attachFiles");
   const hint = t(chat?.automatic === true ? "chat.automatic" : "chat.legacy");
   const patch = (change: Partial<ChatDraft>) => edit({ ...chatDraft(board), ...change });
@@ -49,13 +49,13 @@ export function ChatComposer({ board, draft, edit, editor, lookup, jump, latest 
   const mutation = chatMutation(board, draft);
   const stale = quotes.some((q, i) => (origins[i] && origins[i].revision !== q.revision) || (q.excerpt && sources[i] && !sources[i].text.includes(q.excerpt)));
   const mixed = scopes.size > 1 || (!!projectId && scopes.size > 0 && !scopes.has(projectId));
-  const warning = (quotes.length > 8 && "chat.limit")
+  const warning = !board.opening && ((quotes.length > 8 && "chat.limit")
     || ((projectId || inferred) && !project && "conflict")
     || (project?.paused && "blocked")
     || (stale && "chat.unavailable")
     || (mixed && "chat.scope")
     || (!!files.length && !supportsFiles && "fileConflict")
-    || (!board.busy && board.locked(mutation) && "unconfirmed");
+    || (!board.busy && board.locked(mutation) && "unconfirmed"));
   const disabled = !board.canSend || !text.trim() || attachments.busy || !!warning;
 
   const reviewing = mutation.op === "submit" && review === draft;
@@ -176,7 +176,7 @@ export function ChatComposer({ board, draft, edit, editor, lookup, jump, latest 
               </select>
             </label>
           )}
-          {!options && (projectId || inferred) && (
+          {!board.opening && !options && (projectId || inferred) && (
             <span className="cc-chat-project" title={project?.name}>
               <Folder size={14} />
               <span>{!project ? t("conflict") : projectId ? project.name : t("chat.quotedProject", { project: project.name })}</span>

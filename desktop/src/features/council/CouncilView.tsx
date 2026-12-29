@@ -156,13 +156,14 @@ function Body({ desk, tab, navigate, detail, hidden, reading = false, orbit }: {
 
 function Surface({ council, parked = false, covered, workspacePaths = [], onExit, onRemote, onTakeOver, onOpenLocal, onOpenRemote, onSettings }: Props) {
   const { t } = useTranslation("council");
-  const [tab, setTab] = useState<Tab>(() => council.snapshot?.chat ? "chat" : council.book?.drafts.get("all") ? "all" : "today");
+  const { peer, opening, problem } = council;
+  const snapshot = council.snapshot ?? opening;
+  const [tab, setTab] = useState<Tab>(() => snapshot?.chat ? "chat" : council.book?.drafts.get("all") ? "all" : "today");
   const [pages, setPages] = useState<Detail[]>([]);
   const [error, setError] = useState("");
   const generationRef = useRef(0);
   const openersRef = useRef<HTMLElement[]>([]);
   const rootRef = useRef<HTMLDivElement>(null);
-  const { peer, snapshot, problem } = council;
   const detail = pages[pages.length - 1];
   const [tour, setTour] = useState<boolean>();
   const [first] = useState(firstVisit);
@@ -176,7 +177,7 @@ function Surface({ council, parked = false, covered, workspacePaths = [], onExit
       refresh(); // The reader may have answered directly in the conversation.
     wasParkedRef.current = parked;
   }, [parked, refresh, generating]);
-  const guiding = (tour ?? (first && (!discovery || tab === "today" || tab === "chat"))) && !!snapshot && council.enabled && !generating;
+  const guiding = (tour ?? (first && (!discovery || tab === "today" || tab === "chat"))) && !!council.snapshot && council.enabled && !generating;
   const reading = visible && !council.settings && !guiding && !generating && !detail && !council.memoryProject
     && (snapshot?.historyPage ?? 0) === council.page && (tab === "today" || tab === "all");
   // Keep the project's page while a child detail is open. KeepAlive suspends
@@ -309,6 +310,7 @@ function Surface({ council, parked = false, covered, workspacePaths = [], onExit
                 {tabs.filter(([name]) => name !== "chat" || snapshot?.chat).map(([name, Icon]) => (
                   <button
                     key={name}
+                    disabled={!!opening}
                     data-tip={name === "running" ? "activity" : name}
                     type="button"
                     title={name === "running" && !running ? t("activityUnknown") : undefined}
@@ -325,11 +327,12 @@ function Surface({ council, parked = false, covered, workspacePaths = [], onExit
             <div className="cc-end cc-tools">
               <HostPicker council={council} />
               <button type="button" aria-label={t("refresh")} title={t("refresh")} onClick={council.refresh}><RefreshCw size={17} /></button>
-              {desk && !generating && <button type="button" aria-label={t("receipts")} title={t("receipts")} onClick={() => go({ kind: "receipts" })}><History size={18} /></button>}
+              {desk && !generating && <button type="button" disabled={!!opening} aria-label={t("receipts")} title={t("receipts")} onClick={() => go({ kind: "receipts" })}><History size={18} /></button>}
               {desk && !generating && (
                 <button
                   type="button"
                   ref={guideButtonRef}
+                  disabled={!!opening}
                   aria-label={t("tour.open")}
                   title={t("tour.open")}
                   onClick={(e) => {
@@ -383,13 +386,14 @@ function Surface({ council, parked = false, covered, workspacePaths = [], onExit
           </div>
         )}
       </div>
-      {guiding && <Tour close={closeTour} chat={tab === "chat" ? snapshot.chat : undefined} />}
+      {guiding && <Tour close={closeTour} chat={tab === "chat" ? council.snapshot?.chat : undefined} />}
     </div>
   );
 }
 
 export function CouncilView(props: Props) {
-  const { binding, peer, enabled, snapshot } = props.council;
-  const key = JSON.stringify([binding, peer?.bridgeInstanceId, enabled, !!snapshot?.discovery, !!snapshot?.chat]);
+  const { binding, peer, enabled, snapshot, opening } = props.council;
+  // The scoped chat preview and the full board share one editor and scroll position.
+  const key = JSON.stringify([binding, peer?.bridgeInstanceId, enabled, !!(opening || snapshot?.discovery), !!(opening || snapshot?.chat)]);
   return <Surface key={key} {...props} />;
 }
