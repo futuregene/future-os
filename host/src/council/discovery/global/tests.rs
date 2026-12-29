@@ -231,6 +231,127 @@ fn workspace_recovery_needs_distinct_unclaimed_votes_and_a_new_product() {
     assert_eq!(plan.groups[1].ids.len(), INITIAL_MINIMUM);
 }
 
+fn project_rows(workspace: Option<&str>, users: &[&str]) -> Vec<planner::Input> {
+    users
+        .iter()
+        .enumerate()
+        .map(|(i, user)| planner::Input {
+            id: format!("s{i:02}"),
+            title: String::new(),
+            turns: vec![(*user).to_owned()],
+            workspace: workspace.map(str::to_owned),
+            incremental: false,
+        })
+        .collect()
+}
+
+fn proposed(docs: &[planner::Input], name: &str, review: &Review) -> Vec<cluster::Group> {
+    let ids = (1..=docs.len())
+        .map(|i| (i.to_string(), 1))
+        .collect::<HashMap<_, _>>();
+    let answer = json!({"projects":[[name,"scope"]], "by_id":ids});
+    proposal(
+        &answer.to_string(),
+        &docs.iter().collect::<Vec<_>>(),
+        review,
+    )
+    .unwrap()
+    .groups
+}
+
+#[test]
+fn stable_review_uses_the_shared_product_or_user_phrase_for_the_same_members() {
+    let docs = project_rows(
+        Some("NorthShelf"),
+        &["修复首屏", "检查导入流程", "优化字体大小"],
+    );
+    for alias in ["north-shelf", "North Shelf 客户端", "NorthShelf 应用"] {
+        let groups = proposed(&docs, alias, &review());
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].name, "NorthShelf");
+        assert_eq!(groups[0].ids, ["s00", "s01", "s02"]);
+    }
+    let mut docs = project_rows(
+        None,
+        &[
+            "Review salt marsh sampling",
+            "Update salt marsh maps",
+            "Please check salt marsh costs",
+        ],
+    );
+    docs[0].title = "salt marsh".into();
+    for alias in ["盐沼测绘", "Salt Marsh", "盐沼调查工作"] {
+        assert_eq!(proposed(&docs, alias, &review())[0].name, "salt marsh");
+    }
+}
+
+#[test]
+fn stable_review_keeps_extensions_and_templates_but_recognizes_a_repeated_subject() {
+    let docs = project_rows(Some("NorthShelf"), &["整理想法", "改进菜单", "更新路线图"]);
+    assert_eq!(
+        proposed(&docs, "NorthShelfPro", &review())[0].name,
+        "NorthShelfPro"
+    );
+    let phrase = project_rows(
+        None,
+        &[
+            "Review whale migration routes",
+            "Add whale migration charts",
+            "Check whale migration maps",
+        ],
+    );
+    assert_eq!(
+        proposed(&phrase, "鲸鱼洄游", &review())[0].name,
+        "whale migration"
+    );
+    let template = project_rows(
+        None,
+        &[
+            "Brief outline. 奖品清单",
+            "Brief outline. 志愿者排班",
+            "Brief outline. 展会门票",
+        ],
+    );
+    assert_eq!(
+        proposed(&template, "迎春义卖", &review())[0].name,
+        "迎春义卖"
+    );
+}
+
+#[test]
+fn stable_review_never_redirects_a_destination_or_exposes_unseen_text() {
+    let mut docs = project_rows(
+        Some("NorthShelf"),
+        &["检查列表", "准备发布", "更新图标颜色"],
+    );
+    let mut protected = review();
+    protected.reserved.insert("northshelf".into());
+    assert_eq!(
+        proposed(&docs, "NorthShelf 客户端", &protected)[0].name,
+        "NorthShelf 客户端"
+    );
+    assert!(proposed(&docs, "NorthShelf", &protected).is_empty());
+    protected.existing.push("North Shelf".into());
+    assert_eq!(
+        proposed(&docs, "NorthShelf", &protected)[0].name,
+        "North Shelf"
+    );
+    assert_eq!(
+        proposed(&docs, "NorthShelf 客户端", &protected)[0].name,
+        "NorthShelf 客户端"
+    );
+    for doc in &mut docs {
+        doc.workspace = None;
+        doc.title = "Shared title".into();
+        doc.turns[0].push_str(&format!(" {}Project VaultName", "。".repeat(160)));
+        doc.turns.extend(["ok".into(), "Project VaultName".into()]);
+    }
+    assert_eq!(
+        proposed(&docs, "VaultName 工作", &review())[0].name,
+        "VaultName 工作"
+    );
+}
+
 #[test]
 fn request_and_response_are_limited_to_project_assignments() {
     let docs = (1..=5).map(doc).collect::<Vec<_>>();

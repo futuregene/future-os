@@ -6,6 +6,7 @@ use serde::de::{self, MapAccess, Visitor};
 
 #[cfg(test)]
 mod benchmark;
+mod stable;
 #[cfg(test)]
 mod tests;
 
@@ -70,16 +71,23 @@ fn openings(doc: &planner::Input) -> Vec<String> {
         .collect()
 }
 
-fn evidence(doc: &planner::Input, id: usize) -> Option<Value> {
-    let workspace = doc
-        .workspace
+fn workspace_label(doc: &planner::Input) -> String {
+    doc.workspace
         .as_deref()
         .map(history::clean_label)
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+fn heading(doc: &planner::Input) -> String {
+    history::clean_label(&doc.title).chars().take(55).collect()
+}
+
+fn evidence(doc: &planner::Input, id: usize) -> Option<Value> {
+    let workspace = workspace_label(doc);
     if private(&workspace) || private(&doc.title) || doc.turns.iter().take(2).any(|s| private(s)) {
         return None;
     }
-    let title: String = history::clean_label(&doc.title).chars().take(55).collect();
+    let title = heading(doc);
     let turns = openings(doc);
     if turns.is_empty() && title.is_empty() {
         return None;
@@ -391,7 +399,9 @@ fn request_rows(docs: &[planner::Input]) -> (Vec<&planner::Input>, Vec<Value>, u
 
 fn proposal(text: &str, selected: &[&planner::Input], review: &Review) -> Option<planner::Plan> {
     let mut plan = decode(text, selected)?;
+    let voted = plan.groups.len();
     supplement_workspaces(&mut plan, selected, review);
+    stable::apply(&mut plan.groups, voted, selected, review);
     reuse_names(&mut plan.groups, &review.existing);
     plan.groups.retain(|g| {
         !review.reserved.contains(&cluster::product_key(&g.name))
@@ -416,7 +426,7 @@ pub(super) async fn discover(
     revision: i64,
     selected_model: Option<&str>,
     docs: &[planner::Input],
-    review: Review,
+    mut review: Review,
 ) -> Result<(planner::Plan, &'static str)> {
     check(who, generation, revision).await?;
     let (selected, rows, size) = request_rows(docs);
@@ -435,8 +445,19 @@ pub(super) async fn discover(
         };
         // Don't turn cancellation, revocation or sign-out into a local success.
         check(who, generation, revision).await?;
-        if let Some(plan) = reply.and_then(|text| proposal(&text, &selected, &review)) {
-            return Ok((plan, "defaultModel"));
+        if let Some(text) = reply {
+            // Comparing a full inventory is CPU work, just like local discovery.
+            let inputs: Vec<_> = selected.into_iter().cloned().collect();
+            let (plan, original) = crate::runtime::run_blocking(move || {
+                let selected = inputs.iter().collect::<Vec<_>>();
+                (proposal(&text, &selected, &review), review)
+            })
+            .await
+            .map_err(|_| STORAGE)?;
+            if let Some(plan) = plan {
+                return Ok((plan, "defaultModel"));
+            }
+            review = original;
         }
     }
     // Never send just a prefix or silently bill for a second model. Keep only

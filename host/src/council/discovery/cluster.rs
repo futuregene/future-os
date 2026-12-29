@@ -2,6 +2,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
+#[derive(Clone)]
 pub(super) struct Document {
     pub id: String,
     pub title: String,
