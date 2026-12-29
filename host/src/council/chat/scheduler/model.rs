@@ -57,9 +57,19 @@ impl Model {
         })
     }
 
-    pub(super) fn observe(&mut self, id: &str, value: &Value) {
+    pub(super) fn observe(&mut self, id: &str, value: &Value) -> bool {
+        let content = value.to_string();
+        let new_evidence = !self
+            .messages
+            .iter()
+            .any(|m| m["role"] == "tool" && m["content"] == content);
         self.messages
-            .push(json!({"role":"tool","tool_call_id":id,"content":value.to_string()}));
+            .push(json!({"role":"tool","tool_call_id":id,"content":content}));
+        new_evidence
+    }
+
+    pub(super) fn answer_only(&mut self) {
+        self.tools.clear();
     }
 
     pub(super) async fn step(&mut self, who: &Account, turn: &Arc<Turn>) -> Result<Step> {
@@ -73,7 +83,9 @@ impl Model {
         let (text, calls, reasoning) = if let Some(name) = turn.model.strip_prefix("future/") {
             let (origin, key) = who.platform_auth()?;
             let mut body = bot::future_body(name, "");
-            body["tools"] = json!(self.tools);
+            if !self.tools.is_empty() {
+                body["tools"] = json!(self.tools);
+            }
             body["messages"] = json!(self.messages);
             let raw = reviewer::post_chat(&origin, &key, &body, DEADLINE, MAX_REPLY, || {
                 guard(who, turn.clone())

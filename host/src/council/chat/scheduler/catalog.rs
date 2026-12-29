@@ -42,6 +42,41 @@ fn question(q: &Value) -> Value {
         .collect();
     json!({"title":short(&q["title"]),"mode":q["mode"],"options":options})
 }
+// A top-level manual assignment may have acquired a project after submission.
+// Authorize that exact origin, not its siblings, and only while the request
+// remains visible. Nothing from a private project is sent to the lead here.
+fn global_assignment(db: &Connection, origin: &str) -> Result<bool> {
+    let Some(id) = origin.strip_prefix("entry:") else {
+        return Ok(false);
+    };
+    let row = db
+        .prepare_cached(
+            "SELECT g.work IS NOT NULL,v.body,q.fingerprint FROM council_chat_visible v
+         JOIN council_entries e ON e.id=v.entry_id
+         JOIN council_receipts r ON r.request_id=e.request_id AND r.entry_id=v.entry_id
+           AND r.operation='submit' AND r.status='accepted'
+         JOIN council_requests q ON q.id=r.request_id AND q.receipt_id=r.request_id
+         LEFT JOIN council_chat_global_work g ON g.work=v.entry_id
+         WHERE v.entry_id=? AND v.paused=0 AND v.kind='work' AND v.source_id IS NULL
+           AND v.original_message IS NULL",
+        )
+        .map_err(storage)?
+        .query_row([id], |r| {
+            Ok((
+                r.get::<_, bool>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Vec<u8>>(2)?,
+            ))
+        })
+        .optional()
+        .map_err(storage)?;
+    match row {
+        Some((true, _, _)) => Ok(true),
+        Some((false, text, fingerprint)) => ledger::global_submit(&text, &fingerprint),
+        None => Ok(false),
+    }
+}
+
 fn authorized(work: &Value, scope: Option<&str>, turn: &Turn, origin: &str, view: &Value) -> bool {
     let pid = work["projectId"].as_str();
     if let Some(fixed) = scope {
@@ -108,8 +143,15 @@ impl Catalog {
             let Some((origin, depth, summary)) = returns::summary(db, view, entry)? else {
                 continue;
             };
-            if !authorized(entry, turn.project.as_deref(), turn, &origin, view) {
+            if !(authorized(entry, turn.project.as_deref(), turn, &origin, view)
+                || (turn.project.is_none() && global_assignment(db, &origin)?))
+            {
                 out.partial = true;
+                continue;
+            }
+            // A question superseded by its own accepted answer is already
+            // represented in confirmedUserChoices, not missing coverage.
+            if out.origins.get(&origin).is_some_and(|(n, _)| *n > depth) {
                 continue;
             }
             let exact = returns::exact_session(view, entry);

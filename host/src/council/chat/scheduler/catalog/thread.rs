@@ -12,10 +12,17 @@ impl Catalog {
         db: &Connection,
         turn: &Turn,
     ) -> Result<Vec<Value>> {
+        // Use the common timeline: a direct submit has no chat_messages row.
+        // Only origins admitted by this turn's catalogue may contribute work.
+        // Answer runs are folded into that origin, never additional requests.
         let mut messages=db.prepare_cached(
-            "SELECT u.id,substr(u.body,1,2000),substr(a.body,1,3200) FROM council_chat_messages u
-             LEFT JOIN council_chat_messages a ON a.reply_to=u.id AND a.role='assistant' AND a.state='sent' AND a.project_id IS u.project_id
-             WHERE u.role='user' AND u.project_id IS ?1 AND u.state='sent' AND u.seq < (SELECT seq FROM council_chat_messages WHERE id=?2)
+            "SELECT u.id,substr(u.body,1,2000),substr(a.body,1,3200),u.entry_id IS NOT NULL
+             FROM council_chat_visible u
+             LEFT JOIN council_chat_messages a ON a.reply_to=u.chat_id AND a.role='assistant' AND a.state='sent' AND a.project_id IS u.project_id
+             WHERE u.role='user' AND u.state='sent' AND u.paused=0
+               AND u.seq < (SELECT seq FROM council_chat_timeline WHERE chat_id=?2)
+               AND ((u.chat_id IS NOT NULL AND u.project_id IS ?1) OR
+                    (u.kind='work' AND u.source_id IS NULL AND u.original_message IS NULL AND (?1 IS NULL OR u.project_id=?1)))
              ORDER BY u.seq DESC LIMIT 128").map_err(storage)?;
         let mut cursor = messages
             .query(params![turn.project, turn.id])
@@ -26,7 +33,14 @@ impl Catalog {
         let mut reads = 0;
         while let Some(row) = cursor.next().map_err(storage)? {
             let id: String = row.get(0).map_err(storage)?;
-            let text: String = row.get(1).map_err(storage)?;
+            let manual: bool = row.get(3).map_err(storage)?;
+            if manual && !self.origins.contains_key(&id) {
+                continue;
+            }
+            let mut text: String = row.get(1).map_err(storage)?;
+            if manual {
+                text = clean_turn(&text);
+            }
             let answer: Option<String> = row.get(2).map_err(storage)?;
             let compact = bytes < THREAD_BYTES / 3;
             let mut item = json!({"role":"user","text":text.chars().take(if compact{180}else{1800}).collect::<String>()});
@@ -45,6 +59,8 @@ impl Catalog {
                     "action",
                     "version",
                     "verified",
+                    "deliveryRegistered",
+                    "question",
                     "confirmedUserChoices",
                     "recordedWrites",
                     "previews",

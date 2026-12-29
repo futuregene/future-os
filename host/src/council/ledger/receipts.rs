@@ -53,6 +53,19 @@ fn replay(db: &Connection, key: &str) -> Result<Option<Value>> {
     Ok(Some(projection))
 }
 
+/// Pre-marker clients sent these standard standalone work forms. Only recognize
+/// an exact receipt for the visible body, never infer origin from a project name
+/// or a similar chat. Other historical forms still need explicit scope.
+pub(in crate::council) fn global_submit(text: &str, stored: &[u8]) -> Result<bool> {
+    let mut request =
+        json!({"op":"submit", "intent":"delegate", "phase":"implement", "accept":"", "text":text});
+    if fingerprint(&request)? == stored {
+        return Ok(true);
+    }
+    request["involvement"] = "delegate".into();
+    Ok(fingerprint(&request)? == stored)
+}
+
 fn fingerprint(request: &Value) -> Result<Vec<u8>> {
     let mut payload = request.clone();
     let fields = payload.as_object_mut().ok_or(INVALID)?;

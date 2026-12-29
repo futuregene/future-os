@@ -71,6 +71,28 @@ async fn clock_questions_have_fresh_host_time_and_only_a_chat_reply() {
 }
 
 #[tokio::test]
+async fn repeated_reads_leave_the_final_step_for_a_reply_without_more_authority() {
+    let _home = TestHome::new("schedule-no-progress");
+    let (server, mock, who) = start().await;
+    for n in 0..5 {
+        batch(
+            &server,
+            vec![tool("search", json!({"query":format!("missing-{n}")}))],
+        );
+    }
+    answer(&server, "Please quote the original request.");
+    let row = send_turn(&who, task("check", "What did I choose?")).await;
+    assert_eq!(row["text"], "Please quote the original request.");
+    let sent = posts(&server);
+    assert_eq!(sent.len(), 6);
+    assert!(sent[4]["tools"].is_array());
+    assert!(sent[5].get("tools").is_none());
+    assert!(mock.requests_of("new_session").is_empty());
+    assert!(mock.requests_of("prompt").is_empty());
+    sign_out().await;
+}
+
+#[tokio::test]
 async fn tool_catalog_is_turn_scoped_typed_and_never_executes_an_unconfirmed_write() {
     let _home = TestHome::new("schedule-limits");
     let (server, mock, who) = start().await;

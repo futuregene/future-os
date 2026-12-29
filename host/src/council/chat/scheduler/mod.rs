@@ -99,7 +99,10 @@ fn answer(raw: &str) -> Result<Decision> {
 
 #[cfg(test)]
 pub(super) fn records_for_test(db: &Connection, turn: &Turn, view: &Value) -> Value {
-    catalog::Catalog::build(db, turn, view).unwrap().recent()
+    let mut catalogue = catalog::Catalog::build(db, turn, view).unwrap();
+    let mut records = catalogue.recent();
+    records["recent"] = json!(catalogue.thread(db, turn).unwrap());
+    records
 }
 
 pub(super) async fn decide(
@@ -131,7 +134,8 @@ pub(super) async fn decide(
         input["pendingOriginalRequest"] = request.clone();
     }
     let mut model = model::Model::new(&turn, input).await?;
-    for _ in 0..6 {
+    const STEPS: usize = 6;
+    for step in 0..STEPS {
         let calls = match model.step(who, &turn).await? {
             model::Step::Text(text) => return answer(&text),
             model::Step::Calls(calls) => calls,
@@ -144,6 +148,7 @@ pub(super) async fn decide(
                 .map_err(|_| bot::RESPONSE)?;
             return directory.resolve(&turn, request);
         }
+        let mut progress = false;
         for call in calls {
             let args = &call.function.arguments;
             let result = match call.function.name.as_str() {
@@ -158,7 +163,13 @@ pub(super) async fn decide(
                 }
                 _ => return Err(bot::RESPONSE.into()),
             };
-            model.observe(&call.id, &result);
+            progress |= model.observe(&call.id, &result);
+        }
+        // A repeated lookup on the penultimate round leaves no budget to
+        // read again. Use the last call for an answer or clarification, not
+        // another identical read, an invented dispatch or a seventh call.
+        if !progress && step + 2 == STEPS {
+            model.answer_only();
         }
     }
     Err(bot::RESPONSE.into())
