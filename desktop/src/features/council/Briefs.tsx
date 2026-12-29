@@ -2,10 +2,11 @@ import type { CouncilEntry, CouncilSession } from "@future-os/remote-protocol";
 import type { BriefTone } from "./BriefState";
 import type { Desk, Question, Tab } from "./navigation";
 import { councilBriefOrder } from "@future-os/remote-protocol";
-import { Activity, ArrowRight, ChevronRight, Clock3, Layers, LayoutGrid, List } from "lucide-react";
-import { useState } from "react";
+import { Activity, ArrowRight, ChevronRight, Clock3, Ellipsis, Layers, LayoutGrid, List, Trash2 } from "lucide-react";
+import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { formatDateTime } from "../../lib/date";
+import { useDismissableLayer } from "../../lib/useDismissableLayer";
 import { BriefState } from "./BriefState";
 import { PracticeBriefs, ProjectInvite } from "./GettingStarted";
 import { HistoryPager } from "./HistoryPager";
@@ -38,6 +39,85 @@ function useLayoutChoice({ board }: Desk) {
     board.book.briefList = !list;
     setList(!list);
   } };
+}
+
+function ApprovalActions({ desk, session }: { desk: Desk; session: CouncilSession }) {
+  const { t } = useTranslation("council");
+  const [open, setOpen] = useState(false);
+  const [confirm, setConfirm] = useState(false);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const close = () => {
+    setOpen(false);
+    setConfirm(false);
+  };
+  const layer = useDismissableLayer<HTMLDivElement>({
+    enabled: open,
+    onDismiss: close,
+    onEscapeDismiss: () => {
+      close();
+      buttonRef.current?.focus();
+    },
+  });
+  return (
+    <div className="cc-approval-actions" ref={layer}>
+      <button
+        ref={buttonRef}
+        className="cc-approval-more"
+        type="button"
+        aria-label={t("approvalOptions", { title: session.title })}
+        aria-expanded={open}
+        onClick={() => {
+          setConfirm(false);
+          setOpen(!open);
+        }}
+      >
+        <Ellipsis size={19} />
+      </button>
+      <div className="cc-result-options cc-approval-options" hidden={!open} role="menu">
+        {confirm
+          ? (
+              <div className="cc-stack cc-delete-confirm" role="group" aria-label={t("deleteApproval")}>
+                <small>{t("deleteApprovalHint")}</small>
+                <div className="cc-row">
+                  <button
+                    className="cc-primary"
+                    type="button"
+                    onClick={() => {
+                      desk.board.book.hideApproval(session);
+                      close();
+                    }}
+                  >
+                    {t("confirm", { label: t("deleteApproval") })}
+                  </button>
+                  <button type="button" onClick={() => setConfirm(false)}>{t("cancel")}</button>
+                </div>
+              </div>
+            )
+          : (
+              <button className="cc-delete" type="button" role="menuitem" onClick={() => setConfirm(true)}>
+                <Trash2 size={15} />
+                {t("deleteApproval")}
+              </button>
+            )}
+      </div>
+    </div>
+  );
+}
+
+function ApprovalCard({ item, desk }: { item: CouncilSession; desk: Desk }) {
+  const { t } = useTranslation("council");
+  return (
+    <div className="cc-approval-item cc-panel" data-tone="approval">
+      <button type="button" className="cc-approval cc-row" data-tone="approval" onClick={() => desk.go({ kind: "session", id: item.id })}>
+        <BriefState tone="approval" />
+        <b className="cc-grow" dir="auto">{item.title}</b>
+        <small>{owner(desk.board, item.id)?.name}</small>
+        {t("cards.permission")}
+        <ChevronRight size={16} />
+      </button>
+      <ApprovalActions desk={desk} session={item} />
+    </div>
+  );
 }
 
 function QuestionCard({ item, desk, tone }: { item: Question; desk: Desk; tone: BriefTone }) {
@@ -124,7 +204,7 @@ function activityIssues(desk: Desk, questionCount: number) {
     || sessions.some(item => item.status === "failed" || item.status === "unknown")
     || entries.some(item => item.kind === "work" && !item.folded && !previous.has(item.id) && (["failed", "unknown", "rework"].includes(item.status)
       || item.control?.stop === "unknown" || item.control?.pending?.state === "blocked" || item.control?.pending?.state === "unknown"));
-  return { exception, approvals: sessions.filter(item => item.status === "approval") };
+  return { exception, approvals: sessions.filter(item => item.status === "approval" && !desk.board.book.approvalHidden(item)) };
 }
 
 interface ListProps {
@@ -192,13 +272,7 @@ export function Today({ desk, navigate, reading }: ListProps) {
         {!!approvals.length && (
           <div className="cc-permissions">
             {approvals.map(item => (
-              <button type="button" key={item.id} className="cc-panel cc-row cc-approval" data-tone="approval" onClick={() => go({ kind: "session", id: item.id })}>
-                <BriefState tone="approval" />
-                <b className="cc-grow" dir="auto">{item.title}</b>
-                <small>{owner(board, item.id)?.name}</small>
-                {t("cards.permission")}
-                <ChevronRight size={16} />
-              </button>
+              <ApprovalCard key={item.id} item={item} desk={desk} />
             ))}
           </div>
         )}
@@ -233,9 +307,9 @@ export function All({ desk, navigate, reading }: ListProps) {
   const { entries, sessions, projects } = board.snapshot;
   const history = filter === "records" || filter === "unseen";
   const { listRef, markAll } = useBriefReading(board, reading && !history, JSON.stringify([query, project, filter]));
-  const rows = sessions.filter(session => history
+  const rows = sessions.filter(session => !board.book.approvalHidden(session) && (history
     ? session.status === "completed" || session.status === "idle"
-    : ["approval", "waiting", "failed", "unknown"].includes(session.status));
+    : ["approval", "waiting", "failed", "unknown"].includes(session.status)));
   const cards = [
     ...rows.map((session) => {
       const item = questionFor(board, session);
@@ -243,6 +317,7 @@ export function All({ desk, navigate, reading }: ListProps) {
       const tone = item ? questionTone(board, item) : session.status;
       return {
         id: `session:${session.id}`,
+        session,
         briefKey: item && !item.reminder ? item.briefKey : undefined,
         projectId: owner(board, session.id)?.id,
         tone,
@@ -255,6 +330,7 @@ export function All({ desk, navigate, reading }: ListProps) {
     }),
     ...(history ? briefEntries(board) : []).filter(entry => !entry.folded).map(entry => ({
       id: `entry:${entry.id}`,
+      session: undefined,
       briefKey: undefined,
       projectId: entry.projectId,
       tone: entryTone(entry),
@@ -296,16 +372,30 @@ export function All({ desk, navigate, reading }: ListProps) {
       </div>
       <HistoryPager board={board} />
       <div className="cc-grid" data-layout={layout.list ? "list" : "grid"} ref={listRef}>
-        {visible.map(card => (
-          <button className="cc-panel cc-tile" data-tone={card.tone} type="button" key={card.id} data-brief-key={card.briefKey} onClick={card.open}>
-            <span className="cc-card-head">
-              <BriefState tone={card.tone} />
-              <small dir="auto">{[card.pinned && t("pinned"), projects.find(p => p.id === card.projectId)?.name].filter(Boolean).join(" · ")}</small>
-            </span>
-            <b dir="auto" title={card.title}>{card.title}</b>
-            <span dir="auto" className="cc-excerpt">{card.body}</span>
-          </button>
-        ))}
+        {visible.map(card => card.tone === "approval" && card.session
+          ? (
+              <div className="cc-tile-item" key={card.id}>
+                <button className="cc-panel cc-tile" data-tone={card.tone} type="button" data-brief-key={card.briefKey} onClick={card.open}>
+                  <span className="cc-card-head">
+                    <BriefState tone={card.tone} />
+                    <small dir="auto">{[card.pinned && t("pinned"), projects.find(p => p.id === card.projectId)?.name].filter(Boolean).join(" · ")}</small>
+                  </span>
+                  <b dir="auto" title={card.title}>{card.title}</b>
+                  <span dir="auto" className="cc-excerpt">{card.body}</span>
+                </button>
+                <ApprovalActions desk={desk} session={card.session} />
+              </div>
+            )
+          : (
+              <button className="cc-panel cc-tile" data-tone={card.tone} type="button" key={card.id} data-brief-key={card.briefKey} onClick={card.open}>
+                <span className="cc-card-head">
+                  <BriefState tone={card.tone} />
+                  <small dir="auto">{[card.pinned && t("pinned"), projects.find(p => p.id === card.projectId)?.name].filter(Boolean).join(" · ")}</small>
+                </span>
+                <b dir="auto" title={card.title}>{card.title}</b>
+                <span dir="auto" className="cc-excerpt">{card.body}</span>
+              </button>
+            ))}
       </div>
       {!visible.length && <p>{t("empty")}</p>}
     </>

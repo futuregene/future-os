@@ -5294,6 +5294,55 @@ it("shows a delivered report as one plain HTML page, with no bookkeeping around 
   expect(container.querySelector(".cc-detail pre")).toBeNull();
 });
 
+it("deletes a result from the first level of its card options and confirms it on the host", async () => {
+  const entry = local.entries[0]!;
+  const base = send;
+  send = async (snapshot, input) => {
+    if (input.op === "forgetEntry") {
+      snapshot.entries = snapshot.entries.filter(item => item.id !== input.id || item.sourceId === input.id);
+    }
+    return base(snapshot, input);
+  };
+  await render();
+  await click(en.results);
+  await tap(".cc-output");
+  await tap(".cc-result-toggle");
+  await click(en.deleteResult);
+  expect(mutations()).toEqual([]);
+  await click(`Confirm: ${en.deleteResult}`);
+  expect(mutations()).toMatchObject([{ input: { op: "forgetEntry", id: entry.id, revision: entry.revision, projectId: entry.projectId } }]);
+  expect(find(".cc-results").textContent).not.toContain(entry.title);
+  expect(container.querySelector(".cc-detail")).toBeNull();
+});
+
+it("hides only the dismissed approval until a new approval arrives, without answering or deleting its session", async () => {
+  local.sessions[0]!.status = "approval";
+  local.sessions[0]!.briefKey = "approval-key";
+  await render();
+  expect(container.querySelectorAll(".cc-approval")).toHaveLength(1);
+  await tap(".cc-approval-more");
+  await click(en.deleteApproval);
+  expect(mutations()).toEqual([]);
+  await click(`Confirm: ${en.deleteApproval}`);
+  expect(container.querySelector(".cc-approval")).toBeNull();
+  expect(find(".cc-summary").textContent).not.toContain("Permissions");
+  expect(local.sessions[0]!.status).toBe("approval");
+  await click(en.refresh);
+  expect(container.querySelector(".cc-approval")).toBeNull();
+  expect(mutations()).toEqual([]);
+  local.sessions[0]!.updatedAtMs += 60000;
+  local.sessions[0]!.runId = "next-approval";
+  await click(en.refresh);
+  expect(container.querySelector(".cc-approval")).not.toBeNull();
+  await click(en.all);
+  expect(container.querySelector(".cc-tile[data-tone=\"approval\"]")).not.toBeNull();
+  await tap(".cc-tile-item .cc-approval-more");
+  await click(en.deleteApproval);
+  await click(`Confirm: ${en.deleteApproval}`);
+  expect(container.querySelector(".cc-tile[data-tone=\"approval\"]")).toBeNull();
+  expect(local.sessions[0]!.status).toBe("approval");
+});
+
 it("opens the same-run report behind a reply card without going through the work record", async () => {
   const work = local.entries[0]!;
   const content = "<h1>Annual report</h1>";

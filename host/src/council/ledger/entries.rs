@@ -264,14 +264,23 @@ fn feedback(tx: &Transaction<'_>, request: &Value, now: i64) -> Result<String> {
 fn forget(tx: &Transaction<'_>, request: &Value) -> Result<String> {
     let entry = id(request, "id")?;
     let project = field(request, "projectId", 512)?;
-    // An empty project ID only matches a genuinely unscoped entry. Retain
-    // live dispatch facts and never silently erase dependent user reports.
+    // An empty project ID only matches a genuinely unscoped entry. Generated
+    // reply excerpts belong to their work; feedback is a user report and must
+    // still block removal instead of disappearing silently.
+    let rev = revision(request)?;
+    tx.execute(
+        "DELETE FROM council_entries WHERE source_id=?1 AND kind='result' AND status='saved'
+         AND EXISTS (SELECT 1 FROM council_entries WHERE id=?1 AND revision=?2
+             AND coalesce(project_id,'')=?3 AND status NOT IN ('pending','unknown'))",
+        params![entry, rev, project],
+    )
+    .map_err(storage)?;
     changed(
         tx.execute(
             "DELETE FROM council_entries WHERE id=?1 AND revision=?2 AND coalesce(project_id,'')=?3
          AND status NOT IN ('pending','unknown')
          AND NOT EXISTS (SELECT 1 FROM council_entries WHERE source_id=?1)",
-            params![entry, revision(request)?, project],
+            params![entry, rev, project],
         )
         .map_err(storage)?,
     )?;

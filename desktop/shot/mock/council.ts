@@ -347,7 +347,8 @@ export function councilShot(input: CouncilRequest, host = "local"): CouncilSnaps
   const automation = params.has("automation");
   const empty = params.has("empty");
   const flashScan = params.get("flashScan");
-  const key = JSON.stringify([host, next, controls, automation, empty, flashScan, params.get("chatDemo")]);
+  const approval = params.has("approval");
+  const key = JSON.stringify([host, next, controls, automation, empty, flashScan, params.get("chatDemo"), approval]);
   const state = hosts.get(key) ?? exampleCouncil(host, params.get("lang") === "en");
   if (!hosts.has(key)) {
     state.enabled = params.has("council");
@@ -433,6 +434,18 @@ export function councilShot(input: CouncilRequest, host = "local"): CouncilSnaps
     }
     if (params.get("chatDemo") === "1")
       chatExample(state, params.get("lang") === "en");
+    if (approval) {
+      const en = params.get("lang") === "en";
+      const base = state.sessions[0]!;
+      state.sessions.push({
+        id: "gate",
+        title: en ? "Allow publishing the spring issue?" : "允许发布春刊吗？",
+        status: "approval",
+        updatedAtMs: base.updatedAtMs,
+        cwd: base.cwd,
+        runId: "gate-run",
+      });
+    }
   }
   hosts.set(key, state);
   if (state.chat && input.op === "clearChat") {
@@ -583,6 +596,13 @@ export function councilShot(input: CouncilRequest, host = "local"): CouncilSnaps
     if (item) {
       item.state = input.action === "adopt" ? "active" : "withdrawn";
       item.revision++;
+    }
+  }
+  if (input.op === "forgetEntry") {
+    const item = state.entries.find(entry => entry.id === input.id && entry.revision === input.revision && entry.projectId === input.projectId);
+    if (item) {
+      state.entries = state.entries.filter(entry => entry.id !== item.id
+        && !(entry.sourceId === item.id && entry.kind === "result" && entry.status === "saved"));
     }
   }
   if (input.op === "answer") {

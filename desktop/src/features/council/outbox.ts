@@ -1,4 +1,4 @@
-import type { CouncilMutation, CouncilReceipt } from "@future-os/remote-protocol";
+import type { CouncilMutation, CouncilReceipt, CouncilSession } from "@future-os/remote-protocol";
 import type { MessageAttachment } from "@future-os/thread-projection";
 import { councilSeenBriefs } from "@future-os/remote-protocol";
 import { deleteTempAttachment } from "../../integrations/storage/files";
@@ -116,6 +116,12 @@ function validDraft(key: string, value: unknown) {
 
 export const chatKey = JSON.stringify(["chat"]);
 
+// Approval requests have no separate record ID in the board projection. Bind
+// the dismissal to this observed request, not every future one in the session.
+export function approvalKey(session: Pick<CouncilSession, "id" | "runId" | "updatedAtMs">) {
+  return JSON.stringify([session.id, session.runId ?? "", session.updatedAtMs]);
+}
+
 // A successful editor reset is not a new draft. In particular a previously
 // selected intent must not make the next launch start in the wrong mode.
 function durable([key, { value }]: [string, Draft]) {
@@ -149,6 +155,7 @@ export class Book {
   private readonly changed: () => void;
   private last: string | null;
   private nextReceipt?: string;
+  private readonly hiddenApprovals = new Set<string>(this.readHiddenApprovals());
   briefList = false; // Shared by Today and All for this visit, never sent or persisted.
   examplesHidden = false; // Device view preference for this visit, never sent or written to the journal.
   storageError = false;
@@ -189,6 +196,37 @@ export class Book {
 
   // Local reading history is independent of the write-ahead journal. Losing
   // this preference must not block a send or change any pending request.
+  private readHiddenApprovals(): string[] {
+    try {
+      const value: unknown = JSON.parse(localStorage.getItem(`${this.storage}:approvals`) ?? "[]");
+      return Array.isArray(value) ? value.filter(key => typeof key === "string") : [];
+    }
+    catch {
+      return [];
+    }
+  }
+
+  approvalHidden(session: CouncilSession) {
+    return session.status === "approval" && this.hiddenApprovals.has(approvalKey(session));
+  }
+
+  hideApproval(session: CouncilSession) {
+    this.hiddenApprovals.add(approvalKey(session));
+    const kept = [...this.hiddenApprovals].slice(-256);
+    this.hiddenApprovals.clear();
+    for (const key of kept)
+      this.hiddenApprovals.add(key);
+    try {
+      localStorage.setItem(`${this.storage}:approvals`, JSON.stringify(kept));
+    }
+    catch {
+      // The card stays hidden for this visit even when storage is full.
+    }
+    if (session.briefKey)
+      this.markSeen([session.briefKey]);
+    this.changed();
+  }
+
   private readSeen(): string[] {
     try {
       const value: unknown = JSON.parse(localStorage.getItem(`${this.storage}:seen`) ?? "[]");
