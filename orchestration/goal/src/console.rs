@@ -16,6 +16,9 @@
 //! `FUTURE_GOAL_ROOT` env var), one goal per directory, event-sourced:
 //! `goal status` replays the ledger each time.
 
+mod orchestration;
+use crate::scheduler::relay;
+
 #[path = "recovery.rs"]
 mod recovery;
 
@@ -568,7 +571,7 @@ fn build_cli_registry() -> CommandRegistry {
         agent,
         "report",
         "worker mid-run progress note (ledger event, projection-side consumption — never a push)",
-        "report --goal G --agent-id A [--todo-id T] --message \"...\"",
+        "report --goal G --agent-id A [--todo-id T] [--to B] [--kind message|finding|blocker] --message \"...\"",
     );
     r.command(
         agent,
@@ -648,14 +651,14 @@ fn build_cli_registry() -> CommandRegistry {
     r.command(
         ops,
         "quota",
-        "quota should-run / usage / spend / decisions",
-        "quota should-run --goal G [--format json] | usage [--goal G] [--all] | spend --goal G  | decisions --goal G [--limit N]",
+        "quota should-run / usage / spend / decisions / evaluate",
+        "quota should-run --goal G [--format json] | usage [--goal G] [--all] | spend --goal G  | decisions --goal G [--limit N] | evaluate --goal G [--compare G2,G3]",
     );
     r.command(
         ops,
         "scheduler",
-        "scheduler tick/show/record-host-failure/ack/liveness",
-        "scheduler tick|show|record-host-failure|ack|liveness --goal G [--agent-id A] [--threshold-secs N (liveness)] [--format json (show|liveness)]",
+        "scheduler tick/show/record-host-failure/ack/liveness/relay",
+        "scheduler tick|show|record-host-failure|ack|liveness --goal G [--agent-id A] [--threshold-secs N (liveness)] [--format json (show|liveness)] | relay --goal G --agents A,B --todos T,U --max-turns N --max-parallel N --execute",
     );
     r.command(
         ops,
@@ -4571,11 +4574,14 @@ fn status_label(goal: &Goal, t: &Todo) -> &'static str {
 
 fn cmd_quota(store: &Store, args: &[String]) -> Result<()> {
     match args.first().map(|s| s.as_str()) {
+        Some("evaluate") => orchestration::evaluate(store, &args[1..]),
         Some("should-run") => quota_should_run(store, &args[1..]),
         Some("usage") => quota_usage(store, &args[1..]),
         Some("spend") => quota_spend(store, &args[1..]),
         Some("decisions") => quota_decisions(store, &args[1..]),
-        _ => bail!("quota subcommand must be `should-run`, `usage`, `spend`, or `decisions`"),
+        _ => bail!(
+            "quota subcommand must be `should-run`, `usage`, `spend`, `decisions`, or `evaluate`"
+        ),
     }
 }
 
@@ -4752,13 +4758,14 @@ fn quota_spend(store: &Store, args: &[String]) -> Result<()> {
 /// — drive the persisted scheduler state machine across decision cycles.
 async fn cmd_scheduler(store: &mut Store, args: &[String]) -> Result<()> {
     match args.first().map(|s| s.as_str()) {
+        Some("relay") => orchestration::relay(store, &args[1..]).await,
         Some("tick") => scheduler_tick(store, &args[1..]).await,
         Some("show") => scheduler_show(store, &args[1..]),
         Some("record-host-failure") => scheduler_record_failure(store, &args[1..]),
         Some("ack") => scheduler_ack(store, &args[1..]),
         Some("liveness") => scheduler_liveness(store, &args[1..]),
         _ => bail!(
-            "scheduler subcommand must be `tick`, `show`, `record-host-failure`, `ack`, or `liveness`"
+            "scheduler subcommand must be `tick`, `show`, `record-host-failure`, `ack`, `liveness`, or `relay`"
         ),
     }
 }
@@ -5777,6 +5784,9 @@ fn claim_selected_with_lease(
                     todo_id_opt = Some(tid);
                     break;
                 }
+                if relay::in_relay() {
+                    bail!("lost relay claim for {tid}");
+                }
                 println!("   ⚔ claim race lost on {tid} — re-deciding");
                 let fresh = store
                     .replay(goal_id)?
@@ -6085,7 +6095,7 @@ async fn run_turns_inner(
         let goal = store
             .replay(goal_id)?
             .ok_or_else(|| anyhow::anyhow!("goal {goal_id} not found (deleted while running?)"))?;
-        let mut packet = decide_for(&goal, SystemTime::now(), agent_id);
+        let mut packet = relay::run_decision(&goal, SystemTime::now(), agent_id)?;
         // P1-1②③: persist the compact decision projection + the heartbeat
         // receipt for this turn (projection-only; replay ignores both).
         let global_turn = recovery::reserve_turn(store, &packet, agent_id, &goal.history)?;
@@ -6244,27 +6254,14 @@ async fn run_turns_inner(
             )
         }));
         notes.extend(prior.map(recovery::handoff));
-        notes.extend(
-            events
-                .iter()
-                .rev()
-                .filter_map(|entry| match &entry.event {
-                    Event::ProgressReported {
-                        todo_id: reported,
-                        message,
-                        ..
-                    } if reported == &todo_id => Some(format!(
-                        "Reported milestone (claim, verify against artifacts): {}",
-                        crate::decision::truncate(message, 600)
-                    )),
-                    _ => None,
-                })
-                .take(2),
-        );
+        notes.extend(crate::turn_envelope::collaboration::report_notes(
+            &events, goal_id, &todo_id, agent_id,
+        ));
         notes.extend(next_continue_note.take());
         let turn_note = (!notes.is_empty()).then(|| notes.join("\n\n"));
         // Past this point the turn reaches the model, so the session is in use
         // and must outlive the run (see the unused-session cleanup in `cmd_run`).
+        relay::check_boundary(&boundary, agent_id, &todo_id)?;
         *executed_turn = true;
         let turn_future = execute_turn(
             client,
@@ -6738,6 +6735,9 @@ async fn run_turns_inner(
         let next_text = next_action_text(&g);
         store.set_next_action(goal_id, &next_text)?;
         println!("   ✔ writeback ok — next action synced");
+        if relay::in_relay() {
+            break;
+        }
     }
     Ok(())
 }
@@ -8685,7 +8685,19 @@ async fn cmd_supervisor(store: &mut Store, args: &[String]) -> Result<()> {
 /// is a no-op; distinct moments always append (each is a separate milestone).
 /// The message is free text, truncated to a sane bound for ledger hygiene.
 fn cmd_report(store: &mut Store, args: &[String]) -> Result<()> {
-    reject_unknown_flags(args, &["--agent-id", "--goal", "--message", "--todo-id"])?;
+    reject_unknown_flags(
+        args,
+        &[
+            "--agent-id",
+            "--goal",
+            "--message",
+            "--todo-id",
+            "--to",
+            "--kind",
+        ],
+    )?;
+    let mut recipient = None;
+    let mut kind = None;
     let mut goal_id = None;
     let mut agent_id = None;
     let mut todo_id = None;
@@ -8697,6 +8709,10 @@ fn cmd_report(store: &mut Store, args: &[String]) -> Result<()> {
             agent_id = Some(v);
         } else if k == "--todo-id" {
             todo_id = Some(v);
+        } else if k == "--to" {
+            recipient = Some(v);
+        } else if k == "--kind" {
+            kind = Some(v);
         } else if k == "--message" {
             message = Some(v);
         }
@@ -8708,7 +8724,15 @@ fn cmd_report(store: &mut Store, args: &[String]) -> Result<()> {
     store
         .replay(&goal_id)?
         .ok_or_else(|| anyhow::anyhow!("goal {goal_id} not found"))?;
-    let message = crate::decision::truncate(&message, 500);
+    let message = if recipient.is_some() || kind.is_some() {
+        crate::turn_envelope::collaboration::encode_report(
+            kind.as_deref().unwrap_or("message"),
+            recipient.as_deref(),
+            &message,
+        )?
+    } else {
+        crate::decision::truncate(&message, 500)
+    };
     let agent_id = crate::decision::truncate(&agent_id.unwrap_or_default(), 128);
     let todo_id = crate::decision::truncate(&todo_id.unwrap_or_default(), 128);
     store.append(Event::ProgressReported {
