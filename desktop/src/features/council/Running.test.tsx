@@ -74,7 +74,7 @@ it("excludes live work from to-dos and history, keeping a pinned previous run in
   expect(find(".cc-planet").textContent).toBe(running.title);
 });
 
-it("orbits real conversations only, separates permissions and exceptions, and restores keyboard focus after inspection", async () => {
+it("orbits real conversations only, separates permissions and failures, and restores keyboard focus after inspection", async () => {
   snapshot.sessions.push({ ...running, id: "a", status: "approval" }, { ...running, id: "b", status: "unknown" }, { ...running, id: "c", status: "failed" });
   await render();
   expect(find(tab)).not.toBeNull();
@@ -82,7 +82,7 @@ it("orbits real conversations only, separates permissions and exceptions, and re
   expect(find(tab).getAttribute("aria-current")).toBe("page");
   expect(find(".cc-orbit-core b").textContent).toBe("1");
   expect(node.querySelectorAll(".cc-planet")).toHaveLength(1);
-  expect(find(".cc-orbit").textContent).not.toContain(en.exceptions);
+  expect(node.querySelector(".cc-orbit .cc-warn")).toBeNull();
   expect(find(".cc-orbit").textContent).not.toContain(en.approvalCount.replace("{{n}}", "1"));
   expect(find(".cc-orbit").textContent).not.toContain(en.orbit.details);
   expect(node.querySelectorAll(".cc-orbit button")).toHaveLength(2);
@@ -98,9 +98,9 @@ it("orbits real conversations only, separates permissions and exceptions, and re
   await click(".cc-back-button");
   expect(document.activeElement).toBe(planet);
   await click("nav [data-tip=today]");
-  expect(find(".cc-summary").textContent).toContain(en.exceptions);
+  expect(node.querySelector(".cc-summary .cc-warn")).toBeNull();
   expect(find(".cc-summary").textContent).toContain(en.approvalCount.replace("{{n}}", "1"));
-  await click(".cc-summary .cc-warn");
+  await click(".cc-summary button");
   expect(find(".cc-group").textContent).toContain(en.state.approval);
   expect(ipc.mock.calls.every(([, args]) => !args.input.requestId)).toBe(true);
 });
@@ -119,7 +119,7 @@ it("keeps blocked controls accessible without inventing a live session or exposi
   expect(find(".cc-replies")).toBeNull();
   await click(tab);
   expect(find(".cc-orbit-core b").textContent).toBe("0");
-  expect(find(".cc-orbit").textContent).not.toContain(en.exceptions);
+  expect(node.querySelector(".cc-orbit .cc-warn")).toBeNull();
   expect(find(".cc-orbit-core button").title).toBe(en.orbit.details);
   await click(".cc-orbit-core button");
   expect(find(".cc-work-actions").textContent).toContain("Hold this change");

@@ -1234,11 +1234,13 @@ describe("results and secondary activity", () => {
     local.sessions = [];
     local.duties = [];
     await render();
-    expect(find(".cc-summary").textContent).not.toContain(en.exceptions);
+    expect(find(".cc-summary").textContent).toContain(en.quietHint);
     local.sessions.push({ id: "waiting", status: "waiting", title: "Missing question", cwd: "", updatedAtMs: 100 });
     await click(en.refresh);
     expect(container.textContent).not.toContain(en.quietHint);
-    await click(en.exceptions);
+    expect(find(".cc-summary").textContent).toBe("");
+    await tap("nav [data-tip=activity]");
+    await tap(".cc-orbit-core button");
     expect(find("h2.cc-heading + .cc-group").textContent).toContain("Missing question");
   });
 
@@ -1250,7 +1252,9 @@ describe("results and secondary activity", () => {
     const row = find("nav [data-tip=activity]");
     expect(row.textContent).toBe(en.orbit.tab);
     expect(container.textContent).not.toContain(en.quietHint);
-    await click(en.exceptions);
+    expect(find(".cc-summary").textContent).toBe("");
+    await tap("nav [data-tip=activity]");
+    await tap(".cc-orbit-core button");
     expect(find("h2.cc-heading + .cc-group").textContent).toContain(en.state.failed);
     await escape();
     const running = { ...local.sessions[0]!, id: "run", status: "running" } as const;
