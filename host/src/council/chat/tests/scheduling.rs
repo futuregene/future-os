@@ -20,6 +20,57 @@ async fn send_turn(who: &Account, req: Value) -> Value {
 }
 
 #[tokio::test]
+async fn clock_questions_have_fresh_host_time_and_only_a_chat_reply() {
+    let _home = TestHome::new("chat-clock");
+    let (server, mock, who) = start().await;
+    for (i, (question, reply)) in [
+        ("现在几点了", "现在是 19:29。"),
+        ("What time is it?", "It’s 19:29."),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut request = task(&format!("clock-{i}"), question);
+        if i == 1 {
+            request.as_object_mut().unwrap().remove("routing");
+        }
+        answer(&server, reply);
+        let before = now();
+        let response = send_turn(&who, request.clone()).await;
+        let calls = posts(&server);
+        assert_eq!(calls.len(), i + 1);
+        let messages = &calls[i]["messages"];
+        let input: Value = serde_json::from_str(messages[1]["content"].as_str().unwrap()).unwrap();
+        assert_eq!(input["text"], question);
+        let clock = chrono::DateTime::parse_from_rfc3339(
+            input["localTime"]
+                .as_str()
+                .expect("host clock missing from chat"),
+        )
+        .unwrap();
+        assert!((before..=now()).contains(&clock.timestamp_millis()));
+        assert_eq!(clock.offset(), clock.with_timezone(&chrono::Local).offset());
+        assert!(messages[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("localTime"));
+
+        let view = call(&who, request).await.unwrap();
+        assert_eq!(response["replyTo"], view["receipt"]["entryId"]);
+        assert_eq!(response["text"], reply);
+        assert_eq!(view["entries"], json!([]));
+        let rows = items(&view["chat"], "messages").unwrap();
+        assert_eq!(rows.len(), (i + 1) * 2);
+        assert!(rows
+            .iter()
+            .all(|row| row.get("cards").is_none() && row.get("workReturn").is_none()));
+    }
+    assert!(mock.requests_of("new_session").is_empty());
+    assert!(mock.requests_of("prompt").is_empty());
+    sign_out().await;
+}
+
+#[tokio::test]
 async fn tool_catalog_is_turn_scoped_typed_and_never_executes_an_unconfirmed_write() {
     let _home = TestHome::new("schedule-limits");
     let (server, mock, who) = start().await;

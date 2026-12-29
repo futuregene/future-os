@@ -115,7 +115,11 @@ pub(super) async fn decide(
         Ok((catalog, recent))
     })
     .await?;
-    let mut input = json!({"text":turn.input["text"],"recent":recent,"quotes":bot::excerpts(&turn.input,"quotes")?,"recentWork":directory.recent(),"dispatchAvailable":turn.input["automatic"]});
+    let mut input = json!({
+        "text":turn.input["text"], "localTime":chrono::Local::now().to_rfc3339(),
+        "recent":recent, "quotes":bot::excerpts(&turn.input,"quotes")?,
+        "recentWork":directory.recent(), "dispatchAvailable":turn.input["automatic"]
+    });
     if turn.input["automatic"] == true {
         input["workerModels"] = turn.input["workerModels"].clone();
         input["mainModel"] = turn.input["mainModel"].clone();
