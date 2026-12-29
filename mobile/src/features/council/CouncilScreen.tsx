@@ -144,8 +144,9 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
     || (item.page === "chatCard" && (item.card.kind === "memory" || (paged && item.card.kind === "project"))));
   const projectId = focus?.page === "chatCard" ? (focus.card.kind === "project" ? focus.card.id : focus.card.projectId)
     : focus && "projectId" in focus ? focus.projectId : scanFocus;
-  const state = useCouncil(desktopId, scopeId, gate.desktopOnline && gate.readable && !gate.failed, remote.councilRequest, projectId, gate.refresh, base);
-  const chat = state.data?.chat;
+  const state = useCouncil(desktopId, scopeId, gate.desktopOnline && gate.readable && !gate.failed, remote.councilRequest, projectId, gate.refresh, base, !initial && gate.status?.chatHome === true);
+  const { opening } = state;
+  const chat = (state.data ?? opening)?.chat;
   const tab = selected === "chat" && !chat ? "today" : selected ?? (chat ? "chat" : "today");
   if (!paged && state.data?.moreHistory !== undefined) setPaged(true);
   const source = useSource({ desktopId, remote, fleetPairId: label ? gate.pairId : undefined, onOpenSession, renderChat, refresh: state.refresh, brief: route?.page === "focus" || (route?.page === "chatCard" && route.card.kind === "brief") });
@@ -182,7 +183,7 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
     return () => sub.remove();
   });
   const agentAvailable = !!state.data?.agentAvailable && remote.agentAvailable !== false;
-  const data = useMemo(() => state.data && { ...state.data, agentAvailable }, [state.data, agentAvailable]);
+  const data = useMemo(() => state.data ? { ...state.data, agentAvailable } : opening, [state.data, agentAvailable, opening]);
   const canOpen = (id: string) => !!id && !source.active && state.online && state.fresh && !state.busy && !state.loading && gate.allowed && gate.readable && !!desktopId
     && data?.scopeId === scopeId && remote.desktops.some(x => x.desktopId === desktopId) && data.sessions.some(x => x.id === id);
   const c: Controller | undefined = data && state.journal ? {
@@ -240,26 +241,26 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
         {initial ? <Text testID="fleet-destination" numberOfLines={1} style={[s.fill, s.deviceName, { textAlign: "right", paddingHorizontal: 8 }]}>{host}</Text> : <Pressable accessibilityRole="button" accessibilityLabel={`${w("工作电脑", "Work computer")} · ${host}`} onPress={() => setMenu("devices")} style={[s.row, s.fill, s.device]}>
           <Text numberOfLines={1} ellipsizeMode="middle" style={s.deviceName}>{host}</Text><ChevronDown size={15} color={ink.accent} />
         </Pressable>}
-        {!initial && !scan.generating && <Pressable ref={more} onLayout={measure} accessibilityRole="button" accessibilityLabel={w("更多", "More")} style={s.touch} onPress={() => setMenu("more")}><Ellipsis size={21} color={ink.ink} /></Pressable>}
+        {!initial && !scan.generating && <Pressable disabled={!!opening} ref={more} onLayout={measure} accessibilityRole="button" accessibilityLabel={w("更多", "More")} style={s.touch} onPress={() => setMenu("more")}><Ellipsis size={21} color={ink.ink} /></Pressable>}
       </View>
       {menu && <SelectionSheet visible title={menu === "devices" ? w("工作电脑", "Work computer") : menu === "intent" ? w("想做点什么？", "What would you like to do?") : w("更多", "More")}
         options={menuItems[menu]} selectedValue={menu === "devices" ? desktopId : null} onSelect={select} onClose={() => setMenu(undefined)} closeLabel={w("关闭", "Close")} emptyLabel={w("暂无可用设备", "No devices")} />}
       {source.warning}
       {state.storageError && <View style={s.note}><Text style={s.warn}>{w("无法读写草稿或发送记录，已停止发送。", "Cannot read or save drafts and receipts. Sending is disabled.")}</Text><Action label={w("重试存储", "Retry storage")} onPress={() => void state.restore()} /></View>}
       {legacyPartial && !readWarning && <Text style={[s.inset, s.hint]}>{w("记录按页显示，部分会话可能未载入。", "History is shown in pages. Some conversations may be missing.")}</Text>}
-      {(!state.online || (!state.fresh && !state.loading && !state.storageError) || (c && (!agentAvailable || state.aging || readWarning)) || pending > 0) && <View style={[s.note, s.row]}>
+      {(!state.online || (!state.fresh && !state.loading && !state.storageError) || (c && !opening && (!agentAvailable || state.aging || readWarning)) || pending > 0) && <View style={[s.note, s.row]}>
         <View style={s.fill}>
           {(!state.online || !state.fresh) && <Text style={s.warn}>{!gate.desktopOnline ? w("离线 · 仅保留本机草稿", "Offline · local drafts only") : w("未同步 · 暂停发送", "Not synced · sending paused")} {state.synced ? time(state.synced) : ""}</Text>}
           {c && state.fresh && state.online && state.aging && <Text style={s.hint}>{w("上次同步", "Last synced")} · {time(state.synced)}</Text>}
           {readWarning && <Text accessibilityLiveRegion="polite" style={s.warn}>{w("部分会话暂时无法核对，可能还有待办未显示。", "Only some records could be checked. Other work may still be in progress.")}</Text>}
-          {c && !agentAvailable && <Text style={s.warn}>{w("助手暂时离线，无法委托或答复。", "The assistant is offline. New work and replies are paused.")}</Text>}
+          {c && !opening && !agentAvailable && <Text style={s.warn}>{w("助手暂时离线，无法委托或答复。", "The assistant is offline. New work and replies are paused.")}</Text>}
           {pending > 0 && <Text style={s.warn}>{w(`${pending} 条消息尚未确认送达，不会重发`, `${pending} unconfirmed. Will not resend.`)}</Text>}
           {!gate.desktopOnline && reconnectError && <Text style={s.warn}>{w("重连失败", "Reconnect failed")}</Text>}
         </View>
         <Action label={gate.desktopOnline ? w("核对", "Check") : w("重连", "Reconnect")} icon={<RefreshCw color={ink.accent} size={14} />} disabled={state.busy}
           onPress={() => gate.desktopOnline ? refresh() : void remote.reconnect(desktopId).catch(() => setReconnectError(true))} />
       </View>}
-      {state.busy || (state.loading && !c) ? <ActivityIndicator color={ink.accent} /> : null}
+      {state.busy || (state.loading && (!c || opening)) ? <ActivityIndicator color={ink.accent} /> : null}
       {!!state.notice && <View style={[s.note, s.row]}><Text accessibilityLiveRegion="polite" style={[s.text, s.fill]}>{state.notice}</Text><Pressable style={s.touch} accessibilityRole="button" accessibilityLabel={w("关闭", "Close")} onPress={state.dismiss}><X color={ink.accent} size={18} /></Pressable></View>}
       {scan.generating ? <Generating scan={scan} /> : common && c && <View style={s.fill}>
         {!initial && <View style={[s.fill, route && !guide.visible && { display: "none" }]}>
@@ -279,7 +280,7 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
                 value={draft?.text ?? ""} onChangeText={text => c.edit(key, { text, ...(!draft && { autoIntent: true }) })} />
               <Pressable accessibilityRole="button" accessibilityLabel={w("核对目标与内容", "Review target and content")} style={[s.touch, s.primary, { borderRadius: 14 }]} onPress={() => push({ page: "compose", target: {} })}><ArrowUp size={21} color={ink.page} /></Pressable>
             </View>}
-            {(!keyboard || guide.visible) && <View style={s.row}>{tabs.map(([name, label, Icon, anchor]) => <Pressable key={name} testID={name === "activity" ? "council-activity" : `council-tab-${name}`} accessibilityLabel={name === "activity" ? label : undefined} ref={anchor} onLayout={measure} accessibilityRole="tab" accessibilityState={{ selected: tab === name }} onPress={() => { if (c.page && ((name !== tab && (name === "results" || tab === "results")) || name === "activity" || name === "chat" || (name === "today" && !c.journal.all))) c.setPage(0); setTab(name); }} style={[s.fill, s.touch]}>
+            {(!keyboard || guide.visible) && <View style={s.row}>{tabs.map(([name, label, Icon, anchor]) => <Pressable key={name} disabled={!!opening} testID={name === "activity" ? "council-activity" : `council-tab-${name}`} accessibilityLabel={name === "activity" ? label : undefined} ref={anchor} onLayout={measure} accessibilityRole="tab" accessibilityState={{ selected: tab === name }} onPress={() => { if (c.page && ((name !== tab && (name === "results" || tab === "results")) || name === "activity" || name === "chat" || (name === "today" && !c.journal.all))) c.setPage(0); setTab(name); }} style={[s.fill, s.touch]}>
               <Icon size={17} color={tab === name ? ink.accent : ink.muted} /><Text style={tab === name ? s.actionText : s.hint}>{label}</Text>
             </Pressable>)}</View>}
           </View>

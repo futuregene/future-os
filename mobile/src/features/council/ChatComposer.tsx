@@ -41,7 +41,7 @@ export function ChatComposer({ data, draft, target, editable, disabled, picking,
       ...(automatic && { automatic: true }), ...(draft.chatQuotes?.length && { quotes: draft.chatQuotes }) });
   };
   return <>
-    {!!projectId && <Pressable accessibilityRole="button" disabled={!editable || !chat} accessibilityLabel={w("更换项目", "Change project")}
+    {!!projectId && data && <Pressable accessibilityRole="button" disabled={!editable || !chat} accessibilityLabel={w("更换项目", "Change project")}
       accessibilityValue={{ text: project?.name }} style={[s.row, { padding: 6 }]} onPress={() => pick(true)}>
       <Text numberOfLines={1} style={[project ? s.accent : s.warn, { flexShrink: 1 }]}>{project?.name ?? w("项目不可用", "Unavailable")}</Text>
       <ChevronDown color={ink.muted} size={14} />
