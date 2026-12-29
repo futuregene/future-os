@@ -237,12 +237,12 @@ async fn no_call_or_charge_for_empty_invalid_stale_wrong_scope_or_over_budget() 
     assert!(ask(&who, rev, json!({}), &questions).await.is_err());
     assert_eq!(usage(&who), (0, 0));
     db.execute(
-        "UPDATE council_decider SET enabled=1, day=?, calls=99999",
+        "UPDATE council_decider SET enabled=1, day=?, calls=200, questions=6000",
         [council::now().div_euclid(86_400_000)],
     )
     .unwrap();
     assert!(ask(&who, rev, json!({}), &questions).await.is_err());
-    assert_eq!(usage(&who), (99999, 0));
+    assert_eq!(usage(&who), (200, 6000));
     auth_store::clear_future_key().unwrap();
     assert!(ask(&who, rev, json!({}), &questions).await.is_err());
     assert_eq!(server.requests().len(), 1);
