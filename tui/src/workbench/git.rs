@@ -231,8 +231,8 @@ mod tests {
             "the worktree this test runs in is a checkout: {name:?}"
         );
         assert!(!name.contains('\n'), "a branch name is one line: {name:?}");
-        let outside = tempfile::tempdir().expect("a temp dir");
-        assert_eq!(branch(outside.path()), "");
+        let (_root, outside) = crate::test_env::outside_repo();
+        assert_eq!(branch(&outside), "");
     }
 
     /// A checkout on a branch is named by one line of `.git/HEAD`, with no
@@ -295,7 +295,7 @@ mod tests {
         std::fs::write(git.join("HEAD"), "ref: refs/heads/\n").expect("an empty name");
         assert_eq!(branch_fast(repo.path()), None, "no name to show");
 
-        let plain = tempfile::tempdir().expect("a temp dir");
-        assert_eq!(branch_fast(plain.path()), None, "not a repository");
+        let (_root, plain) = crate::test_env::outside_repo();
+        assert_eq!(branch_fast(&plain), None, "not a repository");
     }
 }

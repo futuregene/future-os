@@ -774,10 +774,25 @@ fn fusion_policy_reaches_the_provider_and_does_not_leak_to_an_ordinary_run() {
             );
             let mut session = fixture.session;
             session.set_system_prompt("A custom system prompt.");
-            store.heartbeat("prompt-policy-fixture").unwrap();
-            session
-                .prompt("/fusion Think through this request", &[], &[], None, None)
-                .unwrap();
+            // Admission is synchronous: a task on this current-thread runtime
+            // cannot renew the Host lease while prompt() prepares the run.
+            // Publish once before admission, then tick like the real Host.
+            std::thread::scope(|scope| {
+                const HOST: &str = "prompt-policy-fixture";
+                store.heartbeat(HOST).unwrap();
+                // Dropping the sender wakes the scoped thread even on panic.
+                let (_stop, stopped) = std::sync::mpsc::channel::<()>();
+                scope.spawn(move || {
+                    while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                        stopped.recv_timeout(std::time::Duration::from_millis(500))
+                    {
+                        store.heartbeat(HOST).unwrap();
+                    }
+                });
+                session
+                    .prompt("/fusion Think through this request", &[], &[], None, None)
+                    .unwrap();
+            });
             wait_for_run_end(&session).await;
             session
                 .prompt("Ordinary follow-up", &[], &[], None, None)
@@ -1313,11 +1328,14 @@ async fn incomplete_reason_is_identical_in_live_event_and_sqlite_history() {
         session
             .prompt("synthetic request", &[], &[], None, None)
             .unwrap();
+        // The run publishes its terminal event before releasing its lease.
+        // Drain the original live subscription after that boundary: a missing
+        // or lagged event must fail, but a slow gap between frames must not.
+        wait_for_run_end(&session).await;
         let live = loop {
-            let event = tokio::time::timeout(std::time::Duration::from_secs(5), events.recv())
-                .await
-                .unwrap()
-                .unwrap();
+            let event = events.try_recv().unwrap_or_else(|error| {
+                panic!("{reason:?}: run finished without a live agent_end: {error}")
+            });
             if event.event_type == "agent_end" {
                 break serde_json::from_str::<serde_json::Value>(&event.data).unwrap();
             }

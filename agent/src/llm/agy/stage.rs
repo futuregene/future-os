@@ -10,10 +10,9 @@ pub(super) const STEP_BYTES: usize = 156_000;
 // (observed around 750KB in ACP, 1.5MB in print mode). Fail rather than
 // claiming to have restored a much larger history. Live turns are incremental.
 const ACP_BUDGET: usize = 560_000;
-const TEXT_BUDGET: usize = 1_120_000;
 
-pub(super) fn parts(input: &str, acp: bool, media: usize) -> Result<Vec<&str>> {
-    let max = if acp { ACP_BUDGET } else { TEXT_BUDGET };
+pub(super) fn parts(input: &str, media: usize) -> Result<Vec<&str>> {
+    let max = ACP_BUDGET;
     let reserve = media.saturating_mul(1024);
     ensure!(input.len().saturating_add(reserve)<=max,"agy cannot safely restore this much context in one request ({} UTF-8 bytes; safe limit {max}). Compact the conversation or split the input; nothing was sent",input.len());
     let mut rest = input;
@@ -68,11 +67,12 @@ mod tests {
     #[test]
     fn fragments_preserve_exact_utf8_and_reject_oversize_replay() {
         let msg = format!("AB{}Z", "汉".repeat(160_000));
-        let slices = parts(&msg, true, 1).unwrap();
+        let slices = parts(&msg, 1).unwrap();
         assert!(slices.iter().all(|s| s.len() <= STEP_BYTES));
         assert_eq!(slices.concat(), msg);
-        assert!(parts(&msg.repeat(2), true, 0).is_err());
-        assert!(parts(&msg.repeat(2), false, 0).is_ok());
-        assert!(parts(&msg.repeat(3), false, 0).is_err());
+        assert!(parts(&msg.repeat(2), 0).is_err());
+        let near = "a".repeat(ACP_BUDGET - 1);
+        assert!(parts(&near, 0).is_ok());
+        assert!(parts(&format!("{near}aa"), 0).is_err());
     }
 }

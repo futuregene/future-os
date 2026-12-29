@@ -277,6 +277,28 @@ describe("useThreadStore", () => {
     h.unmount();
   });
 
+  it("does not restore a deleted conversation from a late recent page or a stale selection", async () => {
+    const h = await mountStore();
+    const deleted = h.current.activeThread!;
+    let release!: (page: ReturnType<typeof pageOf>) => void;
+    listThreadsPage.mockReturnValueOnce(new Promise<ReturnType<typeof pageOf>>((resolve) => {
+      release = resolve;
+    }));
+    act(() => h.current.ensureScope("recent"));
+    listThreadsPage.mockResolvedValue(pageOf([thread("t2")]));
+    await act(async () => {
+      await h.current.refreshStore(undefined, { removedThreadIds: [deleted.id] });
+    });
+    expect(h.current.activeThreadId).toBe("t2");
+    await act(async () => release(pageOf([deleted, thread("t3")])));
+    expect(h.current.threads.map(t => t.id).sort()).toEqual(["t2", "t3"]);
+    expect(h.current.recentThreadIds?.has(deleted.id)).toBe(false);
+    act(() => h.current.selectThread(deleted));
+    expect(h.current.activeThreadId).toBe("t2");
+    expect(h.current.threads).not.toContain(deleted);
+    h.unmount();
+  });
+
   it("keeps a deleted open thread removed when a later refresh races it", async () => {
     const h = await mountStore();
     let releaseFirst!: (page: ReturnType<typeof pageOf>) => void;

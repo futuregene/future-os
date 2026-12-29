@@ -9,21 +9,22 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
  * missing chunk would leave every formula in the conversation blank for the rest of the
  * session, with no way to retry.
  */
-const state = vi.hoisted(() => ({ failNext: true }));
-
-vi.mock("katex", () => {
-  if (state.failNext)
-    throw new Error("chunk unavailable");
+function katexChunk() {
   return { default: { renderToString: (code: string) => `<span class="katex">${code}</span>` } };
-});
+}
 
 beforeEach(() => {
   vi.resetModules();
-  state.failNext = true;
+  // resetModules clears lazyKatex's cache, not a previously resolved mock
+  // factory. Register a fresh chunk for each test's dynamic imports.
+  vi.doMock("katex", katexChunk);
 });
 
 describe("loadKatex", () => {
   it("forgets a failed load so the next formula retries", async () => {
+    vi.doMock("katex", () => {
+      throw new Error("chunk unavailable");
+    });
     const lazy = await import("./lazyKatex");
     const first = lazy.loadKatex();
     await expect(first).rejects.toThrow();
@@ -34,14 +35,13 @@ describe("loadKatex", () => {
     await expect(second).rejects.toThrow();
 
     // And a chunk that does arrive is the one every later caller gets.
-    state.failNext = false;
+    vi.doMock("katex", katexChunk);
     const third = lazy.loadKatex();
     await expect(third).resolves.toHaveProperty("renderToString");
     expect(lazy.loadKatex()).toBe(third);
   });
 
   it("shares the one load between callers", async () => {
-    state.failNext = false;
     const lazy = await import("./lazyKatex");
     const a = lazy.loadKatex();
     const b = lazy.loadKatex();
@@ -55,7 +55,6 @@ describe("loadKatex", () => {
 
 describe("mathHtml", () => {
   it("paints the formula through KaTeX", async () => {
-    state.failNext = false;
     const lazy = await import("./lazyKatex");
     const katex = await lazy.loadKatex();
     expect(lazy.mathHtml(katex, "x^2", true)).toContain("x^2");

@@ -2573,6 +2573,39 @@ it("shows the same empty state on a supported remote desktop and creates there",
   expect(onCreateApp).not.toHaveBeenCalled();
 });
 
+it("ignores a previous desktop's late list even when the app IDs match", async () => {
+  let finish!: (value: AppsSnapshot) => void;
+  const slow = new Promise<AppsSnapshot>((resolve) => {
+    finish = resolve;
+  });
+  invokeCommand.mockImplementation(async (command, args) => {
+    if (command !== "remote_peer_request")
+      return undefined;
+    return (args as { desktopId: string }).desktopId === "desktop_studio"
+      ? slow
+      : snapshot([{ ...APPS[1]!, title: "Other desktop app" }]);
+  });
+  view(snapshot([]), { remotePeers: [remotePeer(), { ...remotePeer(), desktopId: "other", pairId: "pair2", name: "Other" }] });
+  await selectDesktop("desktop_studio");
+  await selectDesktop("other");
+  expect(card("Other desktop app")).toBeTruthy();
+  await act(async () => finish(snapshot(APPS)));
+  await flushRemote();
+  expect(container.textContent).not.toContain("Trade OS");
+  expect(card("Other desktop app")).toBeTruthy();
+});
+
+it("dismisses a remote delete confirmation when its desktop leaves instead of targeting a local namesake", async () => {
+  invokeCommand.mockResolvedValue(snapshot(APPS));
+  view(snapshot(APPS), { remotePeers: [remotePeer()] });
+  await selectDesktop("desktop_studio");
+  await click(card("Nebula").querySelector<HTMLButtonElement>("[data-app-delete]")!);
+  expect(container.querySelector("[role='dialog']")).not.toBeNull();
+  view(snapshot(APPS));
+  await flushRemote();
+  expect(container.querySelector("[role='dialog']")).toBeNull();
+});
+
 it("supports rename, pin, delete and reorder on a remote desktop's app list", async () => {
   const remoteApps = () => snapshot(APPS.map(app => ({ ...app })));
   const sent: Record<string, unknown>[] = [];
@@ -3025,5 +3058,119 @@ describe("lite apps", () => {
       apply: true,
     });
     expect(onReload).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("remote app modification", () => {
+  const liteApp: AppsSnapshot["apps"][number] = {
+    id: "quick-reference",
+    title: "Quick reference",
+    description: "Handy numbers",
+    icon: "book",
+    hasBackend: false,
+    pinned: false,
+    status: "ok",
+    lastOpened: null,
+    lite: {
+      title: "Around here",
+      components: [
+        { type: "text", title: "Cheat sheet", text: "First step" },
+      ],
+    },
+  };
+
+  function mockRemote(apps: AppsSnapshot["apps"]) {
+    invokeCommand.mockImplementation(async (command, args) => {
+      if (command === "remote_peer_request") {
+        const payload = args as { command: { appId?: string; type: string }; desktopId: string };
+        if (payload.command.type === "list_apps")
+          return snapshot(apps);
+        if (payload.command.type === "open_app") {
+          return {
+            appId: payload.command.appId,
+            html: "<!doctype html><html><body>trade</body></html>",
+            title: "Trade OS",
+            token: "tok-1",
+          };
+        }
+      }
+      return undefined;
+    });
+  }
+
+  it("sends a remote HTML app's modification through onSendRemoteModify", async () => {
+    mockRemote(APPS);
+    const onSendRemoteModify = vi.fn();
+    view(snapshot([]), {
+      onSendRemoteModify,
+      openRequest: { desktopId: "desktop_studio", id: "trade-os", nonce: 1 },
+      remotePeers: [remotePeer()],
+    });
+    await flushRemote();
+    const frame = container.querySelector<HTMLIFrameElement>("iframe[data-testid='remote-app-frame']")!;
+    expect(frame).not.toBeNull();
+
+    const modify = container.querySelector<HTMLButtonElement>("[data-testid='remote-app-modify-button']")!;
+    expect(modify).not.toBeNull();
+    await click(modify);
+    expect(container.querySelector("[data-testid='app-modify-app']")).not.toBeNull();
+
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent("message", {
+        data: { type: "future-app:comment", selector: "header h1", text: "Trade OS", comment: "Make it sticky" },
+        origin: "null",
+        source: frame.contentWindow,
+      }));
+      await Promise.resolve();
+    });
+    typeTextarea("Use a calmer color");
+    await click(container.querySelector<HTMLButtonElement>("[data-testid='app-modify-send']")!);
+
+    expect(onSendRemoteModify).toHaveBeenCalledTimes(1);
+    expect(onSendRemoteModify.mock.calls[0]?.[0]).toBe("desktop_studio");
+    expect(onSendRemoteModify.mock.calls[0]?.[1]).toBe("trade-os");
+    const prompt = String(onSendRemoteModify.mock.calls[0]?.[2] ?? "");
+    expect(prompt).toContain("Modify the app \"Trade OS\" (subdirectory `trade-os/`):");
+    expect(prompt).toContain("Element `header h1` (text: Trade OS):");
+    expect(prompt).toContain("Make it sticky");
+    expect(prompt).toContain("Use a calmer color");
+    expect(container.querySelector("[data-testid='app-modify-app']")).toBeNull();
+  });
+
+  it("passes the modify handler to a remote lite app", async () => {
+    mockRemote([...APPS, liteApp]);
+    const onSendRemoteModify = vi.fn();
+    view(snapshot([]), {
+      onSendRemoteModify,
+      openRequest: { desktopId: "desktop_studio", id: "quick-reference", nonce: 1 },
+      remotePeers: [remotePeer()],
+    });
+    await flushRemote();
+    const modify = container.querySelector<HTMLButtonElement>("[data-testid='lite-modify-button']")!;
+    expect(modify).not.toBeNull();
+    await click(modify);
+    const textarea = container.querySelector<HTMLTextAreaElement>("[data-testid='lite-modify-input']")!;
+    const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+    act(() => {
+      setValue.call(textarea, "Show today's spend");
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click(container.querySelector<HTMLButtonElement>("[data-testid='lite-modify-send']")!);
+    expect(onSendRemoteModify).toHaveBeenCalledTimes(1);
+    expect(onSendRemoteModify.mock.calls[0]?.[0]).toBe("desktop_studio");
+    expect(onSendRemoteModify.mock.calls[0]?.[1]).toBe("quick-reference");
+    expect(String(onSendRemoteModify.mock.calls[0]?.[2] ?? "")).toContain("Show today's spend");
+  });
+
+  it("hides the modify control when the paired host does not declare apps_edit_v1", async () => {
+    mockRemote(APPS);
+    view(snapshot([]), {
+      onSendRemoteModify: vi.fn(),
+      openRequest: { desktopId: "desktop_studio", id: "trade-os", nonce: 1 },
+      remotePeers: [{ ...remotePeer(), features: ["apps_v1"] }],
+    });
+    await flushRemote();
+    expect(container.querySelector("iframe[data-testid='remote-app-frame']")).not.toBeNull();
+    expect(container.querySelector("[data-testid='remote-app-modify-button']")).toBeNull();
   });
 });

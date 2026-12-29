@@ -112,6 +112,8 @@ pub struct IncomingCmd {
     pub reason: String,
     /// get_event_content_range: session/run scoped immutable event field and UTF-8 page coordinates.
     pub content_request: Option<serde_json::Value>,
+    /// council_request: host-scoped, versioned Council operation (council_v1).
+    pub council_request: serde_json::Value,
     /// Host-owned Fusion settings patch with expected_revision.
     pub fusion_settings: serde_json::Value,
     /// Persistent Mode control payload. On a new-session `prompt`, `{ action: "start" }` arms the first turn (persistent_prompt_v1).
@@ -225,6 +227,7 @@ impl Default for IncomingCmd {
             features: Vec::new(),
             reason: String::new(),
             content_request: None,
+            council_request: serde_json::Value::Null,
             fusion_settings: serde_json::Value::Null,
             persistent: serde_json::Value::Null,
             terminal_id: String::new(),

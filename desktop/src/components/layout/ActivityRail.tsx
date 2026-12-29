@@ -27,6 +27,7 @@ import {
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { APPS_GLYPH } from "../../features/apps/appIcons";
+import { CouncilIcon } from "../../features/council/CouncilIcon";
 import { useCommand } from "../../features/keyboard/commands";
 import { archivedRemoteShelves, filterArchivedRemoteShelves, groupMergedRows, mergeConversations, rowKey } from "../../features/remote-peer/mergeConversations";
 import { PeerIconGlyph } from "../../features/remote-peer/PeerIconGlyph";
@@ -68,7 +69,7 @@ import { RemoteConversationRow } from "./RemoteConversationRow";
 import { ThreadListItem } from "./ThreadListItem";
 import { buildThreadTree, buildTree, threadParentIds, visibleArchivedThreadRows, visibleThreadRows, visibleTreeRows } from "./threadTree";
 
-export type ActivitySection = "chat" | "workspace" | "skill" | "tasks" | "remote" | "apps" | "settings";
+export type ActivitySection = "chat" | "workspace" | "skill" | "tasks" | "remote" | "apps" | "council" | "settings";
 
 /** Development builds only: a packaged app strips the controls gated on this. */
 const DEV = import.meta.env.DEV;
@@ -89,6 +90,8 @@ interface ActivityRailProps {
    * empty state) is a place the user can always go to.
    */
   appsEnabled?: boolean;
+  councilEnabled?: boolean;
+  councilNewBriefs?: boolean;
   floating?: boolean;
   activeThreadId: string | null;
   hasUpdate?: boolean;
@@ -292,6 +295,8 @@ export function ActivityRail({
   activeThreadId,
   expanded,
   appsEnabled = false,
+  councilEnabled = false,
+  councilNewBriefs = false,
   floating,
   hasUpdate,
   threads,
@@ -361,6 +366,15 @@ export function ActivityRail({
 }: ActivityRailProps) {
   const { i18n, t } = useTranslation("layout");
   const railNav = useRailNav();
+  const councilDot = councilNewBriefs && (
+    <span
+      data-testid="council-new-briefs"
+      className="absolute -right-1 -top-1 size-2 rounded-full bg-success ring-1 ring-surface"
+      role="img"
+      aria-label={t("council:newBriefs")}
+      title={t("council:newBriefs")}
+    />
+  );
   const noMatchesText = t("activityRail.noMatches");
   // Pending approvals across all threads — badged on rail items so a background
   // conversation's approval is visible without opening it.
@@ -2067,6 +2081,8 @@ export function ActivityRail({
                     if (!entry.visible)
                       return null;
                     switch (entry.id) {
+                      case "council":
+                        return councilEnabled && <NavButton key="council" icon={CouncilIcon} indicator={councilDot} label={t("council:brand")} active={active === "council"} onClick={() => onChange("council")} />;
                       case "models":
                         return <NavButton key="models" icon={Sparkles} label={t("activityRail.models")} onClick={onOpenModels} />;
                       case "skills":
@@ -2783,6 +2799,21 @@ export function ActivityRail({
                   if (!entry.visible)
                     return null;
                   switch (entry.id) {
+                    case "council":
+                      return councilEnabled && (
+                        <IconButton
+                          key="council"
+                          icon={(
+                            <span className="relative inline-flex">
+                              <CouncilIcon className="size-4" />
+                              {councilDot}
+                            </span>
+                          )}
+                          label={councilNewBriefs ? `${t("council:brand")} · ${t("council:newBriefs")}` : t("council:brand")}
+                          active={active === "council"}
+                          onClick={() => onChange("council")}
+                        />
+                      );
                     case "models":
                       return (
                         <IconButton

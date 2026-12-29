@@ -31,6 +31,7 @@ export const PHONE_SETTINGS_ENTRIES: readonly MobileSettingsEntry[] = [
   { scope: "phone", page: "appearance", labelKey: "appearance.theme" },
   { scope: "phone", page: "appearance", labelKey: "appearance.fontSize" },
   { scope: "phone", page: "language", labelKey: "desktopSettings.language" },
+  { scope: "phone", page: "council", labelKey: "desktopSettings.council" },
   { scope: "phone", page: "followAccount", labelKey: "desktopSettings.followAccount" },
 ];
 
@@ -47,6 +48,7 @@ export const DEVICE_SETTINGS_ENTRIES: readonly MobileSettingsEntry[] = [
   // data (models, skills, providers, tasks), so the page name is the entry.
   { scope: "device", page: "models", labelKey: "desktopSettings.models" },
   { scope: "device", page: "fusion", labelKey: "desktopSettings.fusion" },
+  { scope: "device", page: "council", labelKey: "desktopSettings.council" },
   { scope: "device", page: "providers", labelKey: "desktopSettings.providers" },
   { scope: "device", page: "skills", labelKey: "desktopSettings.autoUpgradeSkills" },
   { scope: "device", page: "skills", labelKey: "desktopSettings.skillRecommend" },

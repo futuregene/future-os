@@ -31,6 +31,8 @@ let budget: ThreadMessageCacheBudget = defaultBudget();
 
 export interface ThreadMessageSnapshotCursor {
   before: number;
+  /** A disjoint tail can leave the next page between two cached ranges. */
+  gapBeforeId?: string;
   hasMore: boolean;
   truncated?: boolean;
   history?: HistoryStatus;

@@ -167,6 +167,21 @@ beforeEach(() => {
 });
 
 describe("runSendPipeline terminal-status handling", () => {
+  it("carries a new conversation's Computer Use opt-in to the first prompt", async () => {
+    vi.mocked(getRun).mockResolvedValue(storedRun({ status: "completed", endedAt: 2_000 }));
+    const setMessages = vi.fn<(value: SetStateAction<AgentMessage[]>) => void>();
+
+    await runSendPipeline(makeDeps(setMessages), {
+      content: "open the settings app",
+      attachments: [],
+      computerUseEnabled: true,
+    });
+
+    expect(sendPromptToFutureAgent).toHaveBeenCalledWith(expect.objectContaining({
+      computerUseEnabled: true,
+    }));
+  });
+
   it("keeps model-only reference context out of the user message", async () => {
     vi.mocked(getRun).mockResolvedValue(storedRun({ status: "completed", endedAt: 2_000 }));
     vi.mocked(buildReferenceContext).mockResolvedValue("Referenced FutureOS objects:\n1. file:utils/a.py");

@@ -561,7 +561,7 @@ const olderPage: GitGraphListing = {
 
 test("opening the sheet reads one page, and the next one waits for a scroll", async () => {
   listCommits.mockResolvedValueOnce({ ...listing, truncated: true, cursor: "at:5" });
-  listCommits.mockResolvedValue(olderPage);
+  listCommits.mockResolvedValueOnce(olderPage);
   await mount();
   // React Native's list reports the end as soon as it mounts, before anything is
   // measured. A sheet that read the next page then would cost a read every time
@@ -655,9 +655,6 @@ test("a desktop too old to page stops at the page it has, and says so", async ()
 });
 
 test("a commit whose patch cannot be read says so instead of spinning", async () => {
-  // A reader still on the first page: earlier cases leave a persistent page mock
-  // behind, and this one must start from the listing it presses.
-  listCommits.mockResolvedValueOnce(listing);
   getCommit.mockRejectedValueOnce(new Error("desktop unavailable"));
   await mount();
   act(() => rowPress("4c1a7e2").props.onPress());

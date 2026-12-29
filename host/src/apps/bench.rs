@@ -1053,7 +1053,7 @@ export function health() {
             r#"
 export const routes = {
   "GET /slow": async () => {
-    await new Promise((resolve) => setTimeout(resolve, 800));
+    await new Promise((resolve) => setTimeout(resolve, 5000));
     return { ok: true };
   },
 };
@@ -1062,9 +1062,12 @@ export function health() {
 }
 "#,
         );
+        // The per-request budget also covers the cold health request's fresh
+        // module import after unload, so keep it well above import time (and
+        // well below the sleeping route) to avoid timing out on health first.
         let mut list = || list_from_root(root.path());
-        let report =
-            run_at(root.path(), "slowapp", &options(1, 80), &mut list).expect("benchmark slow app");
+        let report = run_at(root.path(), "slowapp", &options(1, 1000), &mut list)
+            .expect("benchmark slow app");
         assert!(!report.ok, "{report:#?}");
         let api = report.api.expect("api report");
         let slow = &api.routes[0];

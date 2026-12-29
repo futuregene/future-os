@@ -1322,6 +1322,9 @@ async fn handle_event_from(
     // pipeline-owned run's end would wedge has_active_run forever.
     let is_terminal = matches!(event_type, "agent_end" | "error");
     if is_terminal {
+        if origin == EventOrigin::Live {
+            crate::council::terminal_event();
+        }
         crate::request_scope::release_run(session_id, run_id);
     }
 

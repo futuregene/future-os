@@ -33,7 +33,7 @@ import { APPS_LIST_GUIDE_KEY, hasSeenGuide, markGuideSeen } from "./appsGuideSta
 import { activateKeptAlive, forgetKeptAlive, keptAliveLimit, keptAliveSuspendMs, readKeptAliveEnvironment, underMemoryPressure } from "./keptAlive";
 import { LiteAppFrame } from "./LiteAppFrame";
 import { RemoteAppFrame } from "./RemoteAppFrame";
-import { fetchRemoteApps } from "./remoteAppsCache";
+import { clearRemoteAppsCache, fetchRemoteApps } from "./remoteAppsCache";
 
 const NO_KEPT_ALIVE_LIMIT = Number.POSITIVE_INFINITY;
 
@@ -137,6 +137,8 @@ interface AppsViewProps {
   /** Start a new app conversation on a paired desktop. */
   onCreateAppOnRemote?: (desktopId: string) => void;
   onSendModify: (appId: string, prompt: string, attachments?: MessageAttachment[]) => void | Promise<void>;
+  /** Send an in-app modification to an app on a paired desktop. */
+  onSendRemoteModify?: (desktopId: string, appId: string, prompt: string, attachments?: MessageAttachment[]) => void | Promise<void>;
   onReload: () => void;
   onToggleLeftPanel: () => void;
   /**
@@ -181,6 +183,7 @@ function AppsViewInner({
   onCreateApp,
   onCreateAppOnRemote,
   onSendModify,
+  onSendRemoteModify,
   onReload,
   onToggleLeftPanel,
   openRequest = null,
@@ -202,13 +205,19 @@ function AppsViewInner({
     ? capablePeers.find(peer => peer.desktopId === desktopId)
     : undefined;
   const remoteTarget = remotePeer?.desktopId ?? null;
+  // Identify this visit, including A → B → A. An old mutation can finish
+  // after navigation and try to start another list read for its former host.
+  const visit = useMemo(() => ({ desktop: remoteTarget }), [remoteTarget]);
+  const currentVisitRef = useRef<typeof visit | null>(null);
+  const listRequestRef = useRef(0);
   // A standby host refuses app commands with `superseded` until this client
   // takes control. Opening the apps page is an explicit request to use that
   // desktop, so take control before asking it for its list.
   const remoteStandby = remotePeer?.control === "standby";
-  const [remoteSnapshot, setRemoteSnapshot] = useState<AppsSnapshot | null>(null);
+  const [listedSnapshot, setListedSnapshot] = useState<AppsSnapshot | null>(null);
   /** The desktop `remoteSnapshot` belongs to, so a switch cannot read a stale list. */
   const [remoteSnapshotFor, setRemoteSnapshotFor] = useState<string | null>(null);
+  const remoteSnapshot = remoteSnapshotFor === remoteTarget ? listedSnapshot : null;
   const [remoteLoading, setRemoteLoading] = useState(false);
   const [remoteError, setRemoteError] = useState<string | null>(null);
   const [remoteOpenId, setRemoteOpenId] = useState<string | null>(null);
@@ -368,6 +377,10 @@ function AppsViewInner({
     || (remotePeer?.features.includes("apps_manage_v1") ?? false);
   const canEditActive = !remoteTarget
     || (remotePeer?.features.includes("apps_edit_v1") ?? false);
+  const remoteModify = remoteTarget && canEditActive && onSendRemoteModify
+    ? (appId: string, prompt: string, attachments?: MessageAttachment[]) =>
+        onSendRemoteModify(remoteTarget, appId, prompt, attachments)
+    : undefined;
   // Stable per desktop so opening the diagnostics dialog does not refetch on
   // every render; local uses the dialog's built-in `apps_status` adapter.
   const remoteDiagnosticsAdapter = useMemo<AppDiagnosticsAdapter | undefined>(
@@ -393,39 +406,64 @@ function AppsViewInner({
       setDesktopId("local");
   }, [desktopId, capablePeers]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    currentVisitRef.current = visit;
+    // A peer can disappear without going through chooseDesktop. Never carry
+    // its confirmation or edit form over to a local app with the same ID.
+    setDeleteTarget(null);
+    setDeleteBusy(false);
+    setDeleteError(null);
+    setEdit(null);
+    setPinBusy(null);
+    setPinError(null);
+    setDragId(null);
+    setDropTarget(null);
+    setRemoteLoading(false);
     setRemoteOpenId(null);
-    setRemoteSnapshot(null);
+    setListedSnapshot(null);
     setRemoteSnapshotFor(null);
     setSelectedRemoteId(null);
     setRemoteError(null);
     setRemoteNonce(0);
     setDiagnosticsOpen(false);
-  }, [remoteTarget]);
+    return () => {
+      currentVisitRef.current = null;
+      listRequestRef.current += 1;
+    };
+  }, [visit]);
 
   const loadRemote = useCallback(async (force = false) => {
-    if (!remoteTarget)
+    if (!remoteTarget || currentVisitRef.current !== visit)
       return;
+    const request = ++listRequestRef.current;
     setRemoteLoading(true);
     setRemoteError(null);
     try {
-      if (remoteStandby)
+      if (remoteStandby) {
         await takeoverRemotePeer(remoteTarget);
+        if (request !== listRequestRef.current)
+          return;
+      }
       // The palette and this page share the list cache: opening an app the
       // palette just listed reuses that read instead of asking the host again.
       const next = await fetchRemoteApps(remoteTarget, force);
-      setRemoteSnapshot(next);
+      if (request !== listRequestRef.current)
+        return;
+      setListedSnapshot(next);
       setRemoteSnapshotFor(remoteTarget);
       setRemoteError(next.error ?? null);
     }
     catch (caught) {
+      if (request !== listRequestRef.current)
+        return;
       setRemoteSnapshotFor(remoteTarget);
       setRemoteError(caught instanceof Error ? caught.message : String(caught));
     }
     finally {
-      setRemoteLoading(false);
+      if (request === listRequestRef.current)
+        setRemoteLoading(false);
     }
-  }, [remoteTarget, remoteStandby]);
+  }, [remoteTarget, remoteStandby, visit]);
 
   useEffect(() => {
     if (!active || !remoteTarget)
@@ -436,11 +474,11 @@ function AppsViewInner({
   // A draft app on the remote desktop flips its flag in the list snapshot once
   // the agent finishes it; keep that snapshot fresh while the placeholder shows.
   useEffect(() => {
-    if (!active || !remoteTarget || remoteOpen?.draft !== true)
+    if (!active || !remoteTarget || remoteLoading || remoteOpen?.draft !== true)
       return;
     const timer = window.setInterval(() => void loadRemote(true), 5000);
     return () => window.clearInterval(timer);
-  }, [active, remoteTarget, remoteOpen?.draft, loadRemote]);
+  }, [active, remoteTarget, remoteLoading, remoteOpen?.draft, loadRemote]);
 
   useEffect(() => {
     if (!remoteTarget || !remoteSnapshot || !remoteOpenId)
@@ -712,7 +750,7 @@ function AppsViewInner({
   function chooseDesktop(next: string) {
     setDesktopId(next);
     setRemoteOpenId(null);
-    setRemoteSnapshot(null);
+    setListedSnapshot(null);
     setRemoteSnapshotFor(null);
     setRemoteError(null);
     setEdit(null);
@@ -772,6 +810,18 @@ function AppsViewInner({
   const dragging = dragId !== null;
   const dragApp = dragId ? activeApps.find(app => app.id === dragId) : undefined;
 
+  async function refreshAfterWrite() {
+    if (!remoteTarget) {
+      onReload();
+      return;
+    }
+    if (currentVisitRef.current !== visit) {
+      clearRemoteAppsCache(remoteTarget);
+      return;
+    }
+    await loadRemote(true);
+  }
+
   async function togglePin(app: AppSummary) {
     if (remoteTarget && !canManageActive)
       return;
@@ -782,16 +832,15 @@ function AppsViewInner({
         await setRemoteAppPinned(remoteTarget, app.id, !app.pinned);
       else
         await setAppPinned(app.id, !app.pinned);
-      if (remoteTarget)
-        await loadRemote(true);
-      else
-        onReload();
+      await refreshAfterWrite();
     }
     catch (caught) {
-      setPinError(caught instanceof Error ? caught.message : String(caught));
+      if (currentVisitRef.current === visit)
+        setPinError(caught instanceof Error ? caught.message : String(caught));
     }
     finally {
-      setPinBusy(null);
+      if (currentVisitRef.current === visit)
+        setPinBusy(null);
     }
   }
 
@@ -829,13 +878,13 @@ function AppsViewInner({
         await updateRemoteAppMeta(remoteTarget, id, { title, description: description || null });
       else
         await updateAppMeta(id, title, description || null);
-      setEdit(current => (current && current.id === id ? null : current));
-      if (remoteTarget)
-        await loadRemote(true);
-      else
-        onReload();
+      if (currentVisitRef.current === visit)
+        setEdit(current => (current && current.id === id ? null : current));
+      await refreshAfterWrite();
     }
     catch (caught) {
+      if (currentVisitRef.current !== visit)
+        return;
       setEdit(current => (current && current.id === id
         ? { ...current, busy: false, error: caught instanceof Error ? caught.message : String(caught) }
         : current));
@@ -850,6 +899,10 @@ function AppsViewInner({
     try {
       if (remoteTarget) {
         await deleteRemoteApp(remoteTarget, deleteTarget.id);
+        if (currentVisitRef.current !== visit) {
+          clearRemoteAppsCache(remoteTarget);
+          return;
+        }
         if (remoteOpenId === deleteTarget.id)
           setRemoteOpenId(null);
         if (selectedRemoteId === deleteTarget.id)
@@ -859,6 +912,10 @@ function AppsViewInner({
       }
       else {
         await removeApp(deleteTarget.id);
+        if (currentVisitRef.current !== visit) {
+          onReload();
+          return;
+        }
         if (openId === deleteTarget.id) {
           setOpenId(null);
           writeStoredOpenId(null);
@@ -868,10 +925,12 @@ function AppsViewInner({
       }
     }
     catch (caught) {
-      setDeleteError(caught instanceof Error ? caught.message : String(caught));
+      if (currentVisitRef.current === visit)
+        setDeleteError(caught instanceof Error ? caught.message : String(caught));
     }
     finally {
-      setDeleteBusy(false);
+      if (currentVisitRef.current === visit)
+        setDeleteBusy(false);
     }
   }
 
@@ -885,18 +944,18 @@ function AppsViewInner({
         await moveRemoteApp(remoteTarget, id, pinnedTarget, index);
       else
         await moveApp(id, pinnedTarget, index);
-      if (remoteTarget)
-        await loadRemote(true);
-      else
-        onReload();
+      await refreshAfterWrite();
     }
     catch (caught) {
-      setPinError(caught instanceof Error ? caught.message : String(caught));
+      if (currentVisitRef.current === visit)
+        setPinError(caught instanceof Error ? caught.message : String(caught));
     }
     finally {
-      setPinBusy(null);
-      setDragId(null);
-      setDropTarget(null);
+      if (currentVisitRef.current === visit) {
+        setPinBusy(null);
+        setDragId(null);
+        setDropTarget(null);
+      }
     }
   }
 
@@ -1398,6 +1457,7 @@ function AppsViewInner({
                 fullscreen={fullscreen}
                 onBack={() => setRemoteOpenId(null)}
                 onFullscreenChange={changeFullscreen}
+                onSendModify={remoteModify}
               />
             </div>
           )

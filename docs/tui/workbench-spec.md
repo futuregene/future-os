@@ -552,10 +552,8 @@ needs no agent, no model and no credentials.
 
 ## 7. gRPC constraints
 
-Use the existing RPCs read-only. If a field the UI needs is missing from an
-existing message, **do not change proto**; mark it *needs adding* in the "gRPC
-impact" table of `docs/tui/dsh-tui-parity.md` and give the alternative (e.g.
-derive it from `get_state` / session-list events). Confirmed available: session
+The v1 workbench used existing RPCs without changing the protocol. Missing
+fields could be derived from `get_state` or session-list events. Available at the time: session
 list, usage/context, models, thinking, tool events, goal (local CLI state),
 skills (local directory).
 

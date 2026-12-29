@@ -68,9 +68,12 @@ impl Status {
             .discovered
             .iter()
             .filter(|m| {
-                self.selection
-                    .as_ref()
-                    .is_none_or(|ids| ids.contains(&m.id))
+                self.selection.as_ref().is_none_or(|ids| {
+                    ids.iter().any(|id| match adapter {
+                        CliAdapter::Agy => crate::llm::agy::selection_matches(&m.id, id),
+                        _ => id == &m.id,
+                    })
+                })
             })
             .cloned()
             .collect();

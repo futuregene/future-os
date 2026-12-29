@@ -65,14 +65,9 @@ surface: `future config get` contains no key material, and the settings document
 has no field for one. The account commands read that file themselves — the agent
 never needs to, and never should.
 
-## The account is the one remote read
+## Which queries use the network?
 
-`future account profile` and `future account balance` are the exception to
-"everything here is on this disk". They reach the Future platform over the
-network and need a login, so they fail offline and fail before `future auth
-login` — a configuration state to report, not a broken account. Both are free
-(reading a balance never spends credits), and a low balance is information to
-pass on rather than a reason to create a recharge order.
+`future account profile` and `future account balance` require a platform login and network access. Neither spends credits. `future skills list` fetches the skill catalogue and `future models refresh` contacts the platform too. `future models probe` sends real requests to the configured model endpoint and may incur charges; it is not an offline configuration check.
 
 ## Finding your own session
 

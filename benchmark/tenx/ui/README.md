@@ -335,8 +335,10 @@ python3 benchmark/tenx/ui/repro/run_capture.py capture-desktop \
   probe-enabled-approval-en-dark-1280 probe-enabled-approval-zh-light-1280 probe-enabled-approval-en-dark-430
 
 # Restore the tree (captures are written to benchmark/tenx/ui/captures/, ignored)
-git checkout -- desktop/shot/mock/data.ts desktop/shot/mock/backend.ts
-rm -f scripts/screenshots/scenarios.d/tenx-ui-audit.json scripts/screenshots/scenarios.d/tenx-ui-audit-probes.json scripts/screenshots/scenarios.d/tenx-ui-audit-probes2.json
+git apply -R benchmark/tenx/ui/repro/mock-knobs.diff
+# Remove only the fragments generated above, including the optional probes if run.
+scenes=scripts/screenshots/scenarios.d
+rm -f "$scenes/tenx-ui-audit.json" "$scenes/tenx-ui-audit-probes.json" "$scenes/tenx-ui-audit-probes2.json"
 # stop the harness server started above (the node child pid is printed by serve-desktop)
 ```
 

@@ -254,8 +254,8 @@ mod tests {
     async fn a_plain_directory_is_a_non_repository_on_both_reads() {
         let _home = HomeGuard::new("business-git-sheet-plain");
         crate::store::initialize_app_store().expect("app store");
-        let plain = tempfile::tempdir().expect("temp dir");
-        let session = thread_in(plain.path(), "sess_git_sheet_plain");
+        let (_root, plain) = crate::test_support::outside_repo();
+        let session = thread_in(&plain, "sess_git_sheet_plain");
 
         let sink = RecordingSink::default();
         execute(&command("list_git_commits", &session), &sink).await;

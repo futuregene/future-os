@@ -19,7 +19,7 @@ use super::{
 };
 use crate::models::Model;
 use anyhow::{ensure, Context, Result};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::{
     path::{Path, PathBuf},
     process::Stdio,
@@ -49,6 +49,37 @@ async fn frame(reader: &mut (impl AsyncBufRead + Unpin)) -> Result<Option<Value>
 pub(crate) const PROVIDER: &str = "agy-cli";
 pub(crate) const ENDPOINT: &str = "stdio://agy";
 const MAX_FRAME: usize = 16 * 1024 * 1024;
+const THINKING_LEVELS: [&str; 4] = ["low", "medium", "high", "xhigh"];
+
+pub(crate) fn split_variant(id: &str) -> Option<(&str, &str)> {
+    let (base, level) = id.rsplit_once('-')?;
+    (!base.is_empty() && THINKING_LEVELS.contains(&level)).then_some((base, level))
+}
+
+/// Saved adapter model selections may still name the old combined variant.
+pub(crate) fn selection_matches(model_id: &str, selected: &str) -> bool {
+    model_id == selected || split_variant(selected).is_some_and(|(base, _)| base == model_id)
+}
+
+/// Thinking level embedded in a legacy combined AGY model reference
+/// (`agy-cli/gemini-helium-high` or bare `gemini-helium-high`), when it names
+/// the given base model.
+pub(crate) fn legacy_variant_level<'a>(reference: &'a str, base: &str) -> Option<&'a str> {
+    let bare = match reference
+        .strip_prefix(PROVIDER)
+        .and_then(|rest| rest.strip_prefix('/'))
+    {
+        Some(bare) => bare,
+        None if reference.contains('/') => return None,
+        None => reference,
+    };
+    let (variant_base, level) = split_variant(bare)?;
+    (variant_base == base).then_some(level)
+}
+
+fn effort(level: &str) -> Option<&str> {
+    crate::llm::schema::effort_value(level)
+}
 
 fn executable() -> Option<PathBuf> {
     let path = std::env::var_os("PATH").unwrap_or_default();
@@ -81,9 +112,59 @@ fn validate_id(id: &str) -> bool {
         .validate("set_models", Some(&[id.to_owned()]))
         .is_ok()
 }
+fn context_window(id: &str) -> i32 {
+    if id == "gemini-4-neon"
+        || id == "gemini-helium"
+        || id.starts_with("gemini-4-neon-")
+        || id.starts_with("gemini-helium-")
+    {
+        512_000
+    } else {
+        128_000
+    }
+}
+
+fn strip_level_suffix<'a>(label: &'a str, level: &str) -> &'a str {
+    let names: &[&str] = match level {
+        "low" => &["Low"],
+        "medium" => &["Medium"],
+        "high" => &["High"],
+        "xhigh" => &["XHigh", "Extra"],
+        _ => &[],
+    };
+    for name in names {
+        let suffix = format!(" ({name})");
+        if let Some(stripped) = label.strip_suffix(&suffix) {
+            let stripped = stripped.trim_end();
+            if !stripped.is_empty() {
+                return stripped;
+            }
+        }
+    }
+    label
+}
+
+fn model(id: &str, label: &str, api: bool) -> Model {
+    let mut model = Model {
+        id: id.into(),
+        name: format!("Antigravity · {label}"),
+        provider: PROVIDER.into(),
+        base_url: ENDPOINT.into(),
+        api: "openai-completions".into(),
+        context_window: context_window(id),
+        max_tokens: crate::models::MAX_OUTPUT_TOKENS,
+        input: vec!["text".into()],
+        output: vec!["text".into()],
+        ..Default::default()
+    };
+    catalog::apply(&mut model, api);
+    model
+}
+
 fn catalogue(raw: &str, api: bool) -> Vec<Model> {
     let mut seen = std::collections::HashSet::new();
-    raw.lines()
+    let rows: Vec<(&str, &str)> = raw
+        .lines()
         .filter_map(|line| {
             let (id, label) = line.split_once('\t')?;
             if !validate_id(id)
@@ -94,30 +175,43 @@ fn catalogue(raw: &str, api: bool) -> Vec<Model> {
             {
                 return None;
             }
-            // Model IDs already include native effort. Do not combine variants or
-            // synthesize --effort values the current account did not advertise.
-            let context_window =
-                if id.starts_with("gemini-4-neon-") || id.starts_with("gemini-helium-") {
-                    512_000
-                } else {
-                    128_000
-                };
-            let mut model = Model {
-                id: id.into(),
-                name: format!("Antigravity · {label}"),
-                provider: PROVIDER.into(),
-                base_url: ENDPOINT.into(),
-                api: "openai-completions".into(),
-                context_window,
-                max_tokens: crate::models::MAX_OUTPUT_TOKENS,
-                input: vec!["text".into()],
-                output: vec!["text".into()],
-                ..Default::default()
-            };
-            catalog::apply(&mut model, api);
-            Some(model)
+            Some((id, label))
         })
-        .collect()
+        .collect();
+    // agy advertises every model/level combination as its own model ID. Group
+    // the native effort suffixes back into one base model so FutureOS offers
+    // the model and its thinking level as two independent choices.
+    let mut out: Vec<Model> = Vec::new();
+    let mut index: std::collections::HashMap<String, usize> = Default::default();
+    let mut levels: std::collections::HashMap<String, Vec<String>> = Default::default();
+    for (id, label) in rows {
+        if let Some((base, level)) = split_variant(id) {
+            levels
+                .entry(base.to_owned())
+                .or_default()
+                .push(level.to_owned());
+            if !index.contains_key(base) {
+                let label = strip_level_suffix(label, level);
+                index.insert(base.to_owned(), out.len());
+                out.push(model(base, label, api));
+            }
+        } else if let std::collections::hash_map::Entry::Vacant(slot) = index.entry(id.to_owned()) {
+            slot.insert(out.len());
+            out.push(model(id, label, api));
+        }
+    }
+    for (id, advertised) in levels {
+        if let Some(index) = index.get(&id) {
+            let m = &mut out[*index];
+            m.thinking_levels =
+                crate::llm::schema::normalize_thinking_levels(PROVIDER, &m.id, advertised);
+            m.reasoning = !m.thinking_levels.is_empty();
+            if m.thinking_levels.iter().any(|level| level == "high") {
+                m.default_thinking_level = Some("high".into());
+            }
+        }
+    }
+    out
 }
 async fn bounded(reader: impl tokio::io::AsyncRead + Unpin, max: u64) -> Result<Vec<u8>> {
     let mut v = vec![];
@@ -233,11 +327,6 @@ impl Output {
             .map_err(|_| anyhow::anyhow!("stream closed"))
     }
 }
-fn settings(dir: &Path) -> Value {
-    json!({"trustedWorkspaces":[dir],"agentMode":"","allowNonWorkspaceAccess":false,
-        "toolPermission":"strict","disableSlashCommands":true,"useG1Credits":false,
-        "permissions":{"deny":["command(*)","read_file(*)","write_file(*)","read_url(*)","execute_url(*)","mcp(*)","unsandboxed(*)"]}})
-}
 async fn dispatch(
     session: String,
     target: ResolvedModelTarget,
@@ -247,8 +336,9 @@ async fn dispatch(
     let path = executable().context("install agy and recheck the provider")?;
     let id = &target.model_id;
     ensure!(validate_id(id), "invalid model ID");
+    let effort = effort(&target.generation.thinking_level);
     let prompt = protocol::Prompt::new(&target, &request)?;
-    session::run(session, &path, id, prompt, out).await
+    session::run(session, &path, id, effort, prompt, out).await
 }
 pub(super) async fn stream(
     target: ResolvedModelTarget,

@@ -23,6 +23,22 @@ function mount() {
   return { client, ref, api, tree, request, requestRetry };
 }
 
+test("Council pins the machine, pages reads and never retries an uncertain answer", async () => {
+  const h = mount();
+  try {
+    await expect(h.api.councilRequest("other", { op: "status" })).rejects.toThrow("stale_desktop");
+    expect(h.requestRetry).not.toHaveBeenCalled();
+    await h.api.councilRequest("default", { op: "snapshot", scopeId: "scope", projectId: "project" });
+    expect(h.requestRetry).toHaveBeenCalledWith({ type: "council_request", councilRequest: { op: "snapshot", scopeId: "scope", projectId: "project" } }, "settings");
+    const answer = { op: "answer", scopeId: "scope", requestId: "r", sessionId: "s", questionId: "q", selectedIds: ["b"], text: "note" } as const;
+    h.request.mockRejectedValueOnce(new Error("timeout"));
+    await expect(h.api.councilRequest("default", { ...answer, selectedIds: [...answer.selectedIds] })).rejects.toThrow("timeout");
+    expect(h.request).toHaveBeenCalledWith({ type: "council_request", councilRequest: answer }, "settings", 60_000);
+    expect(h.request).toHaveBeenCalledTimes(1);
+    expect(h.requestRetry).toHaveBeenCalledTimes(1);
+  } finally { act(() => h.tree.unmount()); }
+});
+
 test("settings and skill changes are commands to the desktop, not phone preferences", async () => {
   const h = mount();
   try {

@@ -169,6 +169,17 @@ pub mod test_env {
     #[cfg(not(unix))]
     pub fn ensure_fd_headroom() {}
 
+    /// A plain directory even if the runner puts TMPDIR inside a checkout.
+    /// Both git and the fast HEAD reader walk ancestors, so stop discovery at
+    /// the fixture boundary, leaving the directory under test empty.
+    pub fn outside_repo() -> (tempfile::TempDir, PathBuf) {
+        let root = tempfile::tempdir().expect("fixture root");
+        std::fs::write(root.path().join(".git"), "gitdir: missing\n").expect("discovery boundary");
+        let plain = root.path().join("plain");
+        std::fs::create_dir(&plain).expect("plain directory");
+        (root, plain)
+    }
+
     /// An absolute path to the external tool `name`.
     ///
     /// A test that spawns a program must not let a *peer test's* legitimate — and

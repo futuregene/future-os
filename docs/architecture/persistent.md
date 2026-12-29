@@ -1,5 +1,7 @@
 # Persistent: in-session execution design and acceptance
 
+> **Historical design, now shelved.** A prototype was implemented and partially tested; see the [implementation record](persistent-implementation.md). This is not a current usage guide.
+
 > [中文](persistent.zh-CN.md) · 2026-12-21 · Proposal, not a shipped feature. Reviewed against `b124ce465`. Interfaces, defaults and gates below are proposed, not measurements.
 
 ## 1. Decision and scope

@@ -267,6 +267,16 @@ pub fn set_choice_cards_command(enabled: bool, session_id: String) -> RpcCommand
     }
 }
 
+/// This conversation's Computer Use opt-in. The same command backs the
+/// composer's switch once a session exists; the new-conversation first prompt
+/// carries it here because the draft has no session to write to yet.
+pub fn set_session_computer_use_command(enabled: bool, session_id: String) -> RpcCommand {
+    RpcCommand {
+        enabled,
+        ..base_command("set_session_computer_use", session_id)
+    }
+}
+
 pub fn set_sandbox_policy_command(
     policy: future_rpc::proto::SandboxPolicy,
     session_id: String,

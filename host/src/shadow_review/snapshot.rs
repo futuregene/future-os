@@ -879,22 +879,13 @@ mod tests {
 
     /// A successful git process whose answer is not the four-field
     /// `check-ignore -z` format must fail closed. Real git does not emit this;
-    /// a stand-in on `PATH` exercises the parser boundary without changing the
-    /// production command.
+    /// a stand-in emits malformed output through the real process boundary.
     #[cfg(unix)]
     #[test]
     fn filter_ignored_rejects_a_garbled_successful_git_answer() {
-        use std::os::unix::fs::PermissionsExt;
-        if crate::test_support::reexec_test() {
-            return;
-        }
-        let s = setup("filter-ignored-garbled");
+        let mut s = setup("filter-ignored-garbled");
         let index = s.repo.prepare_temp_index("filter-ignored-garbled").unwrap();
-        let fixture = tempfile::tempdir().unwrap();
-        let git = fixture.path().join("git");
-        std::fs::write(&git, "#!/bin/sh\nprintf 'orphan\\000'\n").unwrap();
-        std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let _path = crate::test_support::EnvGuard::set("PATH", fixture.path().as_os_str());
+        s.repo.git_fixture = Some("printf 'orphan\\000'");
 
         let error = filter_ignored(&s.repo, &index, &["keep.txt".to_string()])
             .expect_err("an unparseable answer must not mean 'nothing ignored'")
@@ -911,18 +902,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn stage_merges_the_paths_named_by_an_ignored_add_refusal() {
-        use std::os::unix::fs::PermissionsExt;
-        if crate::test_support::reexec_test() {
-            return;
-        }
-        let s = setup("stage-named-ignored");
+        let mut s = setup("stage-named-ignored");
         let index = s.repo.prepare_temp_index("stage-named-ignored").unwrap();
-        let fixture = tempfile::tempdir().unwrap();
-        let git = fixture.path().join("git");
-        std::fs::write(
-            &git,
-            r#"#!/bin/sh
-case " $* " in
+        s.repo.git_fixture = Some(
+            r#"case " $* " in
 *" check-ignore "*) exit 1 ;;
 *" add "*)
   printf '%s\n' 'The following paths are ignored by one of your .gitignore files:' 'ignored.txt' >&2
@@ -930,10 +913,7 @@ case " $* " in
 esac
 exit 0
 "#,
-        )
-        .unwrap();
-        std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let _path = crate::test_support::EnvGuard::set("PATH", fixture.path().as_os_str());
+        );
 
         let outcome = stage(&s.repo, &index, &["ignored.txt".to_string()])
             .expect("an ignored candidate is excluded rather than failing the snapshot");
@@ -961,46 +941,28 @@ exit 0
     /// deterministic `git add` — the production case is another process editing
     /// the Workspace's `.gitignore` mid-capture, which no test can schedule.
     ///
-    /// The script and its arming marker live outside the Workspace so they are
-    /// not candidates themselves; only `.gitattributes` (which routes `z.bin`
-    /// through the filter) is inside it.
-    ///
-    /// Unix-only, like the three callers: the fixture is a `#!/bin/sh` script
-    /// made executable through `PermissionsExt::from_mode`, and neither the
-    /// interpreter nor the mode bits exist on Windows — there the same premise
-    /// would need a `.cmd` filter, which git runs under a different shell. The
-    /// gate has to sit on the helper as well as on the callers: without it this
-    /// module's test code fails to compile on Windows, taking every crate that
-    /// depends on `future-host`'s lib tests with it.
+    /// Git runs the filter inline with its shell: the first execution of a new
+    /// script on macOS can consume the Git deadline before the filter starts.
+    /// Only `.gitattributes` is a candidate; the armed rules live outside.
     #[cfg(unix)]
     fn arm_a_staging_that_rewrites_the_ignore_rules(
         repo: &ShadowRepo,
         rules: &str,
     ) -> tempfile::TempDir {
-        use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir().unwrap();
-        let script = root.path().join("refuse-clean.sh");
         let marker = root.path().join("armed");
-        std::fs::write(
-            &script,
-            format!(
-                "#!/bin/sh\nif [ -e '{marker}' ]; then\n  rm -f '{marker}'\n  printf '{rules}' > .gitignore\n  exit 1\nfi\ncat\n",
-                marker = marker.display(),
-                rules = rules,
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        std::fs::write(&marker, b"").unwrap();
-        repo.git(
-            &[
-                "config",
-                "filter.refuse.clean",
-                &script.display().to_string(),
-            ],
-            None,
-        )
-        .unwrap();
+        std::fs::write(&marker, rules).unwrap();
+        let quoted = marker.display().to_string().replace('\'', "'\\''");
+        let filter = format!(
+            r#"marker='{quoted}'
+if [ -f "$marker" ]; then
+  cat "$marker" > .gitignore && rm -f "$marker"
+  exit 1
+fi
+cat"#
+        );
+        repo.git(&["config", "filter.refuse.clean", &filter], None)
+            .unwrap();
         repo.git(&["config", "filter.refuse.required", "true"], None)
             .unwrap();
         std::fs::write(

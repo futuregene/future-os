@@ -871,6 +871,21 @@ pub async fn probe_windows_sandbox() -> Result<WindowsSandboxProbeResult, crate:
         .map_err(|error| format!("Invalid Windows sandbox probe response: {error}").into())
 }
 
+/// Whether the machine-wide Computer Use switch is on, read without touching
+/// the helper. The new-conversation composer needs this before an Agent session
+/// exists; `get_computer_use_status` probes and may launch the helper, which is
+/// too much for deciding whether to draw the per-conversation switch.
+pub async fn get_computer_use_setting() -> Result<serde_json::Value, crate::Error> {
+    let mut client = connect_agent().await?;
+    let response = client
+        .execute_command(base_command("get_computer_use_setting", String::new()))
+        .await
+        .map_err(|status| format!("get_computer_use_setting failed: {status}"))?
+        .into_inner()
+        .ok_or_rpc_error("Future Agent could not read the Computer Use setting.")?;
+    Ok(future_rpc::decode::response_data(&response))
+}
+
 /// Read the Computer Use setting, helper installation, and OS permission status
 /// from the Agent. A disabled setting is answered passively without launching
 /// the helper.

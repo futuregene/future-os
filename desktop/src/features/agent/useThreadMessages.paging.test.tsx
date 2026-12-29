@@ -92,6 +92,39 @@ describe("on-demand history", () => {
     act(() => root.unmount());
   });
 
+  it("fills the gap between a warm transcript and a disjoint newer tail in page order", async () => {
+    const turns = (first: number, last: number) => {
+      const data = history(Array.from({ length: last - first + 1 }, (_, i) => `u${first + i}`), first - 1, first > 1);
+      data.entries.forEach((row, i) => {
+        row.createdAtMs += (first + i) * 1000;
+      });
+      return data;
+    };
+    page.mockResolvedValueOnce(turns(1, 2));
+    const first = createRoot(document.createElement("div"));
+    await act(async () => first.render(<Harness />));
+    act(() => first.unmount());
+    page.mockResolvedValueOnce(turns(14, 23));
+    const root = createRoot(document.createElement("div"));
+    await act(async () => root.render(<Harness />));
+    expect(current.messages[0]?.content).toBe("u1");
+    expect(current.hasOlderHistory).toBe(true);
+    page.mockResolvedValueOnce(turns(4, 13));
+    await act(async () => current.loadOlderHistory());
+    expect(current.messages.map(row => row.content)).toEqual(["u1", "u2", ...turns(4, 23).entries.map(row => row.id)]);
+    act(() => root.unmount());
+    // Navigating away again must preserve the gap's position as well as its cursor.
+    page.mockResolvedValueOnce(turns(14, 23)).mockResolvedValueOnce(turns(1, 3));
+    const remount = createRoot(document.createElement("div"));
+    await act(async () => remount.render(<Harness />));
+    await act(async () => {
+      const all = await current.loadAllHistoryForSearch(new AbortController().signal);
+      expect(all.map(message => message.content)).toEqual(turns(1, 23).entries.map(row => row.id));
+    });
+    expect(current.hasOlderHistory).toBe(false);
+    act(() => remount.unmount());
+  });
+
   it("fills the entire history cache for search and reuses it on the next query", async () => {
     page.mockResolvedValueOnce(history(["u3"], 20));
     const root = createRoot(document.createElement("div"));

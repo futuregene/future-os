@@ -16,14 +16,10 @@
  * still installed *and* the ref is already warm, and a timer firing there takes
  * the return at 375.
  *
- * **Why the load here resolves outside `act()`.** Measured, not assumed (see
- * §8.20 of `docs/testing/module-desktop.md`): `act()` flushes the passive
- * cleanup of the queued commit before it returns, so the timer is gone before it
- * can fire — the *harness*, not the machine, closes the window. The app itself
- * renders outside `act()`, so this file mounts its own root, fake-timers only
- * `setTimeout`/`clearTimeout`/`Date` (React's own scheduling stays real) and
- * drains the load's microtask chain by hand. This is the construction
- * `useFutureLoginFlow.staleTick.test.ts` used for `D41`.
+ * **Why the timer fires inside the same `act()` as the load.** `act()` flushes
+ * the passive cleanup of the queued commit before it returns. Fire the timer
+ * before leaving that scope, then assert the committed result after it returns.
+ * Counting real event-loop turns instead can observe a preempted React render.
  *
  * **What the assertion is.** `setLoadingIndicator(true)` has exactly **one**
  * call site — inside this timer, past the guard — so the observable difference
@@ -35,7 +31,7 @@
  * "loading"), not merely on a line having been executed: a `DA:1` read alone
  * would not distinguish "returned early" from "the timer never fired".
  */
-import { createElement } from "react";
+import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { loadThreadHistory } from "./history/loadThreadHistory";
@@ -72,11 +68,6 @@ vi.mock("./threadRunProjection", () => ({
   mergeStreamingPreview: (messages: unknown) => messages,
 }));
 
-// The module's usual harness (`src/test/renderHook.ts`) turns this on at import
-// time and wraps renders in `act()`; the non-`act()` ordering is the point here,
-// so it must be off.
-(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = false;
-
 const DELAY_MS = 200;
 
 function history(ids: string[], nextOffset: number, hasMore = false) {
@@ -100,18 +91,9 @@ function Harness() {
   return null;
 }
 
-/** One real turn of the event loop: React's commit and its passive effects. */
-function loopTurn(): Promise<void> {
-  return new Promise(resolve => setImmediate(resolve));
-}
-
-async function settle(turns = 4) {
-  for (let i = 0; i < turns; i += 1)
-    await loopTurn();
-}
-
 beforeEach(() => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
   clearThreadMessageSnapshots();
   latest.mockResolvedValue(null);
   runs.mockResolvedValue([]);
@@ -120,7 +102,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.clearAllMocks();
-  (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = false;
+  vi.unstubAllGlobals();
 });
 
 /**
@@ -136,15 +118,16 @@ async function mountWithPendingLoad() {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
-  root.render(createElement(Harness));
-  await settle();
+  await act(async () => {
+    root.render(createElement(Harness));
+  });
   expect(page).toHaveBeenCalledTimes(1);
   expect(current.loadingThread).toBe(true);
   expect(current.loadingIndicator).toBe(false);
   return {
     resolve: () => resolvePage?.(history(["u1"], 0, false)),
     unmount: () => {
-      root.unmount();
+      act(() => root.unmount());
       container.remove();
     },
   };
@@ -164,12 +147,14 @@ it("diagnostic: this harness's read path reaches `loaded`, not loadThreadHistory
 it("control: with the snapshot still cold, the timer's own branch shows the indicator", async () => {
   const mounted = await mountWithPendingLoad();
 
-  vi.advanceTimersByTime(DELAY_MS - 1);
-  await settle(1);
+  act(() => {
+    vi.advanceTimersByTime(DELAY_MS - 1);
+  });
   expect(current.loadingIndicator).toBe(false);
 
-  vi.advanceTimersByTime(1);
-  await settle(2);
+  act(() => {
+    vi.advanceTimersByTime(1);
+  });
   // The contrast the next test needs: the same timer, the same delay, and the
   // indicator comes on — because `hasWarmSnapshotRef.current` was false.
   expect(current.loadingIndicator).toBe(true);
@@ -180,36 +165,25 @@ it("control: with the snapshot still cold, the timer's own branch shows the indi
 it("covers line 375: the timer fires inside the load's own window, with the ref already warm", async () => {
   const mounted = await mountWithPendingLoad();
 
-  vi.advanceTimersByTime(DELAY_MS - 1);
-  await settle(1);
+  act(() => {
+    vi.advanceTimersByTime(DELAY_MS - 1);
+  });
   expect(current.loadingIndicator).toBe(false);
 
-  // The load lands. Line 252 writes `hasWarmSnapshotRef` now; line 256 only
-  // *queues* `setBlockingLoad(false)`, whose commit (and passive cleanup) is a
-  // macrotask that no microtask drain can reach.
-  mounted.resolve();
-  for (let i = 0; i < 30; i += 1)
-    await Promise.resolve();
+  await act(async () => {
+    mounted.resolve();
+    // Drain the load's promise chain, but keep React's queued commit inside
+    // this scope so the passive cleanup cannot disarm the show timer yet.
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(failed).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(1);
+    vi.advanceTimersByTime(1);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(current.loadingThread).toBe(true);
+    expect(current.loadingIndicator).toBe(false);
+  });
 
-  // Witness that the read ran to the end of `loadThreadHistory` before the last
-  // millisecond is allowed to pass — otherwise this test could "pass" on a load
-  // that never completed, i.e. by the timer firing into a cold ref and the
-  // indicator assertion below failing for a different reason.
-  expect(failed).toHaveBeenCalledTimes(1);
-
-  // The last millisecond of the delay, before that commit's cleanup can run.
-  vi.advanceTimersByTime(1);
-
-  // The last committed render still reports the loading state — i.e. the
-  // callback read a warm ref while the state the effect keys on was unchanged.
-  // This is the window the waived reason denied.
-  expect(current.loadingThread).toBe(true);
-  // The assertion the guard buys (single caller of `setLoadingIndicator(true)`):
-  // a warm snapshot arriving must not flash the indicator. Delete the return at
-  // 375 and the timer falls through to `setLoadingIndicator(true)`.
-  expect(current.loadingIndicator).toBe(false);
-
-  await settle();
+  // Without the guard the committed indicator would stay on for its minimum.
   expect(current.loadingThread).toBe(false);
   expect(current.loadingIndicator).toBe(false);
   expect(current.messages.map(message => message.content)).toEqual(["u1"]);

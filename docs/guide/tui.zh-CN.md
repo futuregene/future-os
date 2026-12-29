@@ -1,15 +1,13 @@
 # FutureOS 终端界面（TUI）
 
-`future tui` 是全屏终端界面：它占有整块屏幕、重绘绝对行、用「画过什么」来解析鼠标点击。
-它取代了之前的行内 TUI（把行追加进终端自身的 scrollback、只对尾部做 diff）——那套界面、
-它的代码和它的页面都已删除，不是标记弃用。
-
-设计契约见 [`docs/tui/workbench-spec.zh-CN.md`](../tui/workbench-spec.zh-CN.md)。
+`future tui` 是全屏终端客户端。下面介绍当前用法；早期界面设计见[工作台规格](../tui/workbench-spec.zh-CN.md)。
 
 ## 怎么跑
 
+**先启动 Agent。** 打开桌面应用，或在另一个终端运行 `future host` 或 `future agent` 并保持运行。TUI 只连接已有服务，不会启动或重启 Agent。连接失败时，检查两边使用的 `FUTURE_HOME` 是否一致，再运行 `future doctor`。下方演示程序不需要 Agent。
+
 ```bash
-future tui                          # 终端界面（启动目录就是新会话的默认工作区）
+future tui                          # 在项目目录启动，即可将其用作工作区
 future tui --session <id>           # 打开指定会话
 future tui --continue               # 最近活跃的那个
 future tui "看看这个挂掉的测试"      # 启动时直接发第一条消息

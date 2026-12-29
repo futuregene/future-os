@@ -1,0 +1,95 @@
+import type { CouncilEntry } from "@future-os/remote-protocol";
+import type { Desk } from "./navigation";
+import { councilOutcomes } from "@future-os/remote-protocol";
+import { ChevronRight, Package } from "lucide-react";
+import { useState } from "react";
+import { useTranslation } from "react-i18next";
+import { formatDateTime } from "../../lib/date";
+import { BriefState } from "./BriefState";
+import { HistoryPager } from "./HistoryPager";
+import { briefEntries } from "./orbitState";
+
+function context(desk: Desk, entry: CouncilEntry) {
+  const { projects, sessions } = desk.board.snapshot;
+  const project = projects.find(p => p.id === entry.projectId);
+  const sources = sessions.filter(s => s.id === entry.sessionId);
+  return [project?.name, sources.length === 1 ? sources[0]!.title : undefined];
+}
+
+function Deliveries({ desk, entries }: { desk: Desk; entries: CouncilEntry[] }) {
+  const { i18n } = useTranslation("council");
+  return (
+    <div className="cc-panel cc-group cc-results">
+      {entries.map(entry => (
+        <button className="cc-item cc-output" data-tone={entry.status} type="button" key={entry.id} onClick={() => desk.go({ kind: "entry", entry })}>
+          <span className="cc-grow">
+            <span className="cc-row">
+              <b dir="auto">{entry.title}</b>
+              <BriefState tone={entry.status} />
+            </span>
+            <span className="cc-excerpt" dir="auto">{entry.evidence}</span>
+            <small>{[entry.buildId, ...new Set(context(desk, entry)), formatDateTime(new Date(entry.updatedAtMs).toISOString(), i18n.language)].filter(Boolean).join(" · ")}</small>
+          </span>
+          <ChevronRight size={16} />
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export function Results({ desk }: { desk: Desk }) {
+  const { t } = useTranslation("council");
+  const [query, setQuery] = useState("");
+  const { deliveries, excerpts, previews } = councilOutcomes(briefEntries(desk.board));
+  const matches = (entry: CouncilEntry) => [entry.title, entry.text, entry.evidence, entry.buildId, ...context(desk, entry)].join(" ").toLowerCase().includes(query.trim().toLowerCase());
+  const results = deliveries.filter(matches);
+  const replies = excerpts.filter(matches);
+  const available = previews.filter(matches);
+  return (
+    <section className="cc-outcomes">
+      <div className="cc-row cc-filters">
+        <h2>
+          <Package size={18} />
+          {t("outputCount", { n: results.length })}
+        </h2>
+        <input aria-label={t("searchResults")} className="cc-grow" type="search" placeholder={t("searchResults")} value={query} onChange={e => setQuery(e.target.value)} />
+      </div>
+      <HistoryPager board={desk.board} />
+      {results.length ? <Deliveries desk={desk} entries={results} /> : <p>{t(query.trim() ? "empty" : "noOutputs")}</p>}
+      {!!available.length && (
+        <section className="cc-available">
+          <h2 className="cc-heading">{t("readyToView")}</h2>
+          <div className="cc-panel cc-group">
+            {available.map(entry => (
+              <button className="cc-item" type="button" key={entry.id} onClick={() => desk.go({ kind: "entry", entry })}>
+                <span className="cc-grow">
+                  <b dir="auto">{entry.title}</b>
+                  <span className="cc-excerpt" dir="auto">{entry.artifacts!.map(item => item.title).join(" · ")}</span>
+                  <small>{context(desk, entry).filter(Boolean).join(" · ")}</small>
+                </span>
+                <ChevronRight size={16} />
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+      {!!replies.length && (
+        <section className="cc-replies">
+          <h2 className="cc-heading">{t("excerpts")}</h2>
+          <div className="cc-panel cc-group">
+            {replies.map(entry => (
+              <button className="cc-item" type="button" key={entry.id} onClick={() => desk.go({ kind: "entry", entry })}>
+                <span className="cc-grow">
+                  <b dir="auto">{entry.title}</b>
+                  <span className="cc-excerpt" dir="auto">{entry.text}</span>
+                  <small>{context(desk, entry).filter(Boolean).join(" · ")}</small>
+                </span>
+                <ChevronRight size={16} />
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+    </section>
+  );
+}

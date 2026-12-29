@@ -1812,6 +1812,58 @@ export async function updateRemoteAppMeta(
   );
 }
 
+/** Where a remote in-app modification should be sent, resolved by the host. */
+export interface RemoteAppModifyTarget {
+  workspace: {
+    id: string;
+    name: string;
+    path: string;
+    description?: string | null;
+  };
+  /** Existing conversation bound to the app, when it is short enough to reuse. */
+  sessionId: string | null;
+  threadId: string | null;
+}
+
+/**
+ * Resolve the app workspace and reusable conversation for modifying one remote
+ * app (`apps_edit_v1`). The host answers with the workspace and, when the app
+ * has a bound conversation whose context is not too long, its session id; an
+ * empty session id asks the caller to start a new conversation in the app's
+ * workspace.
+ */
+export async function prepareRemoteAppModify(
+  desktopId: string,
+  appId: string,
+): Promise<RemoteAppModifyTarget> {
+  const raw = await requestRemotePeer<Record<string, unknown> | null>(
+    desktopId,
+    { type: "prepare_app_modify", appId },
+    "list",
+  );
+  const workspace = raw && typeof raw.workspace === "object" && raw.workspace !== null
+    ? raw.workspace as Record<string, unknown>
+    : null;
+  if (
+    !workspace
+    || typeof workspace.id !== "string"
+    || typeof workspace.name !== "string"
+    || typeof workspace.path !== "string"
+  ) {
+    throw new Error("remote app modification target was empty");
+  }
+  return {
+    workspace: {
+      id: workspace.id,
+      name: workspace.name,
+      path: workspace.path,
+      description: typeof workspace.description === "string" ? workspace.description : null,
+    },
+    sessionId: typeof raw?.sessionId === "string" && raw.sessionId ? raw.sessionId : null,
+    threadId: typeof raw?.threadId === "string" && raw.threadId ? raw.threadId : null,
+  };
+}
+
 /** Pin or unpin one remote app (`apps_manage_v1`). */
 export async function setRemoteAppPinned(
   desktopId: string,

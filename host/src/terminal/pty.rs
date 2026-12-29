@@ -983,9 +983,11 @@ mod tests {
             .spawn()
             .expect("spawn the shell to tear down");
         let victim_pid = victim.id() as i32;
-        // The escaped job, in the victim's session as the sweep sees it.
-        let mut member = std::process::Command::new("/bin/sh")
-            .args(["-c", "exec sleep 60"])
+        // Keep the escaped job alive until signalled, not until a timer expires:
+        // on macOS the first launch of the fixture `ps` can outlast `sleep`.
+        // The pipe closes on unwind, so even a failed test leaves no sleeper.
+        let mut member = std::process::Command::new("/bin/cat")
+            .stdin(std::process::Stdio::piped())
             .spawn()
             .expect("spawn the escaped member");
         let member_pid = member.id() as i32;
@@ -1015,9 +1017,10 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(20));
         };
+        use std::os::unix::process::ExitStatusExt;
         assert!(
-            !member_status.success(),
-            "the reported session member must have been signalled, not left running"
+            matches!(member_status.signal(), Some(libc::SIGTERM | libc::SIGKILL)),
+            "the reported session member must have been signalled, got {member_status}"
         );
         assert!(
             !victim_status.success(),

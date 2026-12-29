@@ -616,13 +616,16 @@ flicker or switch tabs frequently.
 
 ### 5.2 Left navigation
 
+Use **Settings → Appearance → Sidebar navigation** to choose which shortcuts appear and in what order. The expanded and collapsed rail share the same preference. New Chat stays first; the other feature shortcuts can be moved or hidden.
+
 The left navigation supports:
 
 - New Chat.
+- Council (when enabled, immediately after New Chat by default; hiding the shortcut does not disable Council or change the startup page).
 - Models (jumps straight to the models page — see 5.7).
 - Skills (live as a standalone nav entry with installed-count badge and
   first-time guidance — see 4.8).
-- Remote (both directions; the entry is always shown, because connecting out to
+- Remote (both directions; available even when signed out, because connecting out to
   another computer needs no account — see 5.3).
 - The pinned section (all pinned conversations).
 - Workspace list (the section header carries a collapse toggle and a "new

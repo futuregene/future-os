@@ -487,9 +487,14 @@ fn suspected_tool_text_is_not_exposed_as_partial_output() {
 #[tokio::test]
 async fn cold_discovery_rechecks_an_initially_public_only_list() {
     use std::os::unix::fs::PermissionsExt;
+    // Every child changes directory to HOME. Keep it alive across both snapshots.
+    if crate::test_support::reexec_env_test() {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let cli = dir.path().join("opencode");
     std::fs::write(&cli,r##"#!/bin/sh
+if [ "$1" = --fixture-ready ]; then exit 0; fi
 if [ "$1" = models ]; then
   echo opencode/public
   if [ -e "$0.warm" ]; then echo opencode-go/sub; fi
@@ -499,6 +504,14 @@ else
 fi
 "##).unwrap();
     std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+    // The cold state is the catalogue, not the OS loading a newly written
+    // executable. Verify readiness without consuming the public-only snapshot.
+    assert!(std::process::Command::new(&cli)
+        .arg("--fixture-ready")
+        .status()
+        .unwrap()
+        .success());
+    assert!(!cli.with_extension("warm").exists());
     let rows = catalog(&cli).await.unwrap();
     assert_eq!(
         rows.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),

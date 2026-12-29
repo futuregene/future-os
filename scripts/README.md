@@ -196,7 +196,7 @@ roll-up, and `policy-defaults-finding.md` (the one prose finding).
 Scripts that generate or verify the documentation itself.
 
 - `check-docs.py` — structural documentation check: placement, bilingual pairing,
-  local links, wiki targets and fences.
+  index parity, local links, wiki targets, script paths and fences.
 - `check-channel-matrix.py` — verifies the provider matrix document against the provider registry.
 - `generate_models.py` — fetches the model catalogs and regenerates the built-in model list
   and the wiki model pages.

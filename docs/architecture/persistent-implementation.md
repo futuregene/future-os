@@ -1,8 +1,10 @@
 # Persistent Mode Implementation and Acceptance Record
 
+> **Historical acceptance record, not current instructions.** `future persistent`, `/persistent` and the `∞` composer control are not available to start Persistent Mode. The commands, paths, defaults and results below refer to the prototype. The model-specific `--thinking persistent` level does not enable automatic continuation. See [Agent run control](../../agent/src/rpc/commands/run_control.rs).
+
 Design: [Persistent Mode technical design](persistent.md). Date: 2026-12-21.
 
-## Implemented Scope
+## Prototype scope
 
 | Layer | Files | Content |
 |---|---|---|

@@ -119,6 +119,17 @@ describe("sendPromptToFutureAgent", () => {
     expect(mocks.invokeCommand).toHaveBeenCalledTimes(2);
   });
 
+  it("carries a new conversation's Computer Use opt-in only when the draft asked for one", async () => {
+    mocks.invokeCommand.mockResolvedValue({ content: "", sessionId: "s1" });
+
+    await sendPromptToFutureAgent({ message: "hi", threadId: "t1", computerUseEnabled: true });
+    expect(mocks.invokeCommand.mock.calls[0]![1].request).toHaveProperty("computerUseEnabled", true);
+
+    mocks.invokeCommand.mockClear();
+    await sendPromptToFutureAgent({ message: "hi", threadId: "t1" });
+    expect(mocks.invokeCommand.mock.calls[0]![1].request).not.toHaveProperty("computerUseEnabled");
+  });
+
   it("registers an acceptance channel only when the caller wants to know, and fires it once", async () => {
     mocks.invokeCommand.mockResolvedValue({ content: "", sessionId: "s1" });
     const onAccepted = vi.fn();

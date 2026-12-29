@@ -59,7 +59,7 @@ jest.mock("../../../i18n/LanguageSettings", () => ({ LanguageSettings: () => nul
 jest.mock("lucide-react-native", () => ({
   Check: "Check",
   Square: "Square",
-  Archive: "Archive", Blocks: "Blocks", Boxes: "Boxes", CalendarClock: "CalendarClock", KeyRound: "KeyRound", MessageSquare: "MessageSquare", MessagesSquare: "MessagesSquare", ShieldCheck: "ShieldCheck",
+  Archive: "Archive", Blocks: "Blocks", Boxes: "Boxes", CalendarClock: "CalendarClock", KeyRound: "KeyRound", MessageSquare: "MessageSquare", MessagesSquare: "MessagesSquare", Mountain: "Mountain", ShieldCheck: "ShieldCheck",
   ArrowLeft: "ArrowLeft",
   Monitor: "Monitor",
   ChevronRight: "ChevronRight",

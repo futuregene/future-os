@@ -48,13 +48,23 @@ const CLOSE_TAG: &str = "</futureos-choice>";
 /// whose last reply merely *quotes* a card (inside a fenced document) must not
 /// read as one either.
 pub fn reply_offers_choice(text: &str) -> bool {
+    with_final_choice(text, |_, _| ()).is_some()
+}
+
+/// Normalized prose and body of the *same* card that earned the run's badge.
+/// A second fence scanner can accidentally import choices from quoted examples.
+pub fn final_choice_parts(text: &str) -> Option<(String, String)> {
+    with_final_choice(text, |prefix, body| (prefix.join("\n"), body.join("\n")))
+}
+
+fn with_final_choice<T>(text: &str, read: impl FnOnce(&[&str], &[&str]) -> T) -> Option<T> {
     let normalized = normalize_choice_tags(text);
     let lines: Vec<&str> = normalized.lines().collect();
-    choice_card_ends(&lines)
-        // Only whitespace may follow the closing fence: the card is the reply's
-        // last word, and a card quoted mid-reply is not a question to answer.
-        .last()
-        .is_some_and(|end| lines[end + 1..].iter().all(|line| line.trim().is_empty()))
+    let body = last_choice(&lines)?;
+    lines[body.end + 1..]
+        .iter()
+        .all(|line| line.trim().is_empty())
+        .then(|| read(&lines[..body.start - 1], &lines[body]))
 }
 
 /// Does any block in the reply read as a card, at the end or not? `true` here
@@ -65,7 +75,7 @@ pub fn reply_offers_choice(text: &str) -> bool {
 pub fn contains_choice_card(text: &str) -> bool {
     let normalized = normalize_choice_tags(text);
     let lines: Vec<&str> = normalized.lines().collect();
-    !choice_card_ends(&lines).is_empty()
+    last_choice(&lines).is_some()
 }
 
 /// Did the reply spell the card's language and end up with no card at all?
@@ -166,10 +176,10 @@ fn is_choice_fence(info: &str) -> bool {
     folded == CHOICE_LANGUAGE
 }
 
-/// Closing-fence line indices of every choice card in `lines`, in order.
-fn choice_card_ends(lines: &[&str]) -> Vec<usize> {
+/// The last valid body, excluding both delimiters.
+fn last_choice(lines: &[&str]) -> Option<std::ops::Range<usize>> {
     let mut open: Option<Fence> = None;
-    let mut ends: Vec<usize> = Vec::new();
+    let mut last = None;
     for (index, line) in lines.iter().enumerate() {
         match &open {
             None => {
@@ -182,14 +192,14 @@ fn choice_card_ends(lines: &[&str]) -> Vec<usize> {
                     if is_choice_fence(&fence.info)
                         && card_body_offers_choice(&lines[fence.body_start..index])
                     {
-                        ends.push(index);
+                        last = Some(fence.body_start..index);
                     }
                     open = None;
                 }
             }
         }
     }
-    ends
+    last
 }
 
 /// `text` with closed `<futureos-choice>` tag pairs rewritten into the fence

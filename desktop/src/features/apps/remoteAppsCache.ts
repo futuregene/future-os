@@ -30,20 +30,27 @@ export async function fetchRemoteApps(desktopId: string, force = false): Promise
     if (cached && Date.now() - cached.fetchedAt < REMOTE_APPS_CACHE_TTL_MS)
       return cached.snapshot;
   }
+  // A read started before a mutation cannot confirm that mutation. Supersede
+  // it and let ordinary readers join the new request, not the stale cache.
+  if (force)
+    cache.delete(desktopId);
   const pending = inFlight.get(desktopId);
-  if (pending)
+  if (pending && !force)
     return pending;
   const request = listRemoteApps(desktopId)
     .then((snapshot) => {
-      cache.set(desktopId, { snapshot, fetchedAt: Date.now() });
+      if (inFlight.get(desktopId) === request)
+        cache.set(desktopId, { snapshot, fetchedAt: Date.now() });
       return snapshot;
     })
     .catch((caught) => {
-      cache.delete(desktopId);
+      if (inFlight.get(desktopId) === request)
+        cache.delete(desktopId);
       throw caught;
     })
     .finally(() => {
-      inFlight.delete(desktopId);
+      if (inFlight.get(desktopId) === request)
+        inFlight.delete(desktopId);
     });
   inFlight.set(desktopId, request);
   return request;

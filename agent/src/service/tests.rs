@@ -245,6 +245,15 @@ async fn accepted_run_cancels_persists_and_releases_its_monitor_before_stop() {
             lease.epoch,
         )])
         .unwrap();
+    // Settle the fixture's schema, session and start marker before measuring
+    // the drain. The cancellation and its terminal write still race shutdown.
+    persistence.barrier().unwrap();
+    let db = &handle.state.session_manager.storage().unwrap().db;
+    if !db.is_nfs() {
+        let (busy, frames, copied) = db.checkpoint_for_test().unwrap();
+        assert_eq!(busy, 0);
+        assert_eq!(copied, frames);
+    }
     let task_runtime = runtime.clone();
     let task_lease = lease.clone();
     runtime

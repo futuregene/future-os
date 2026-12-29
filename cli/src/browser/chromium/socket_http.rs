@@ -213,30 +213,13 @@ mod imp {
             assert_eq!(parse_http_response(b"not http at all"), None);
         }
 
-        /// A socket the caller can talk to exactly once, answering with `reply`
-        /// and then closing. The path is returned so the test can unlink it.
-        ///
-        /// Every test in this module calls this, and they run in parallel: four
-        /// calls are in flight at once. The clock alone does not tell them
-        /// apart — two of them can read the same tick and then `bind` fails with
-        /// `AlreadyExists(17)` before the behaviour under test is reached, which
-        /// is a broken fixture rather than a failing assertion. A process-wide
-        /// sequence number alongside the clock and the process id makes the path
-        /// unique per call.
+        /// A private directory keeps concurrent binds unique without putting
+        /// a timestamp and pid into the limited Unix socket address space.
         #[cfg(unix)]
-        async fn serve_and_close(reply: &'static [u8]) -> (SocketSpec, std::path::PathBuf) {
-            use std::sync::atomic::{AtomicU64, Ordering};
+        async fn serve_and_close(reply: &'static [u8]) -> (SocketSpec, tempfile::TempDir) {
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
-            static NEXT: AtomicU64 = AtomicU64::new(0);
-            let nanos = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("clock")
-                .as_nanos();
-            let seq = NEXT.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
-                "future-socket-http-{}-{nanos}-{seq}.sock",
-                std::process::id()
-            ));
+            let dir = tempfile::tempdir().expect("socket directory");
+            let path = dir.path().join("http.sock");
             let listener = tokio::net::UnixListener::bind(&path).expect("bind");
             let spec = SocketSpec::Path(path.display().to_string());
             tokio::spawn(async move {
@@ -261,7 +244,7 @@ mod imp {
                 // to tell apart from a timeout.
                 let _ = stream.shutdown().await;
             });
-            (spec, path)
+            (spec, dir)
         }
 
         /// A peer that closes without answering is reported as that, not as a
@@ -270,10 +253,9 @@ mod imp {
         #[cfg(unix)]
         #[tokio::test]
         async fn get_reports_a_peer_that_closed_without_answering() {
-            let (spec, path) = serve_and_close(b"").await;
+            let (spec, _dir) = serve_and_close(b"").await;
             let error = get(&spec, "/json/version").await.unwrap_err();
             assert!(error.contains("closed without a response"), "{error}");
-            let _ = std::fs::remove_file(&path);
         }
 
         /// A body that under-runs its own framing is incomplete, and saying so
@@ -281,7 +263,7 @@ mod imp {
         #[cfg(unix)]
         #[tokio::test]
         async fn get_reports_an_under_run_body_as_incomplete() {
-            let (spec, path) =
+            let (spec, _dir) =
                 serve_and_close(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nab").await;
             let error = get(&spec, "/json/version").await.unwrap_err();
             assert!(error.contains("incomplete HTTP response"), "{error}");
@@ -289,7 +271,6 @@ mod imp {
                 error.contains("bytes)"),
                 "the byte count of what did arrive is the evidence: {error}"
             );
-            let _ = std::fs::remove_file(&path);
         }
 
         /// Chunked bodies end when the peer closes, so the reader has to accept
@@ -298,11 +279,10 @@ mod imp {
         #[cfg(unix)]
         #[tokio::test]
         async fn get_reads_an_unframed_body_to_eof() {
-            let (spec, path) = serve_and_close(b"HTTP/1.1 200 OK\r\n\r\nplain").await;
+            let (spec, _dir) = serve_and_close(b"HTTP/1.1 200 OK\r\n\r\nplain").await;
             let (status, body) = get(&spec, "/json/version").await.expect("read");
             assert_eq!(status, 200);
             assert_eq!(body, b"plain".to_vec());
-            let _ = std::fs::remove_file(&path);
         }
 
         /// A head that frames a body but has no parseable status line passes the
@@ -311,10 +291,9 @@ mod imp {
         #[cfg(unix)]
         #[tokio::test]
         async fn get_reports_a_malformed_status_line() {
-            let (spec, path) = serve_and_close(b"BOGUS\r\nContent-Length: 0\r\n\r\n").await;
+            let (spec, _dir) = serve_and_close(b"BOGUS\r\nContent-Length: 0\r\n\r\n").await;
             let error = get(&spec, "/json/version").await.unwrap_err();
             assert!(error.contains("malformed HTTP response"), "{error}");
-            let _ = std::fs::remove_file(&path);
         }
 
         #[test]

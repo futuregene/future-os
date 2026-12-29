@@ -56,6 +56,7 @@ interface HookSpies {
 const children = vi.hoisted(() => ({
   activityRail: null as unknown,
   agentThread: null as unknown,
+  council: null as unknown,
   appsView: null as unknown,
   appShellDialogs: null as unknown,
   contextPanel: null as unknown,
@@ -434,11 +435,31 @@ vi.mock("./hooks/useRemotePeers", () => ({
     catalogs: mocks.remotePeers?.catalogs ?? [],
     error: null,
     loading: false,
+    launching: mocks.store.peersLaunching === true,
     peers: mocks.remotePeers?.peers ?? [],
     refresh: mocks.hooks.refreshRemotePeers,
     refreshPeers: mocks.hooks.refreshRemotePeerLabels,
   }),
 }));
+vi.mock("../../features/council/useCouncil", () => ({
+  useCouncil: (signedIn: boolean) => ({
+    enabled: signedIn && mocks.store.councilEnabled === true,
+    book: mocks.store.councilBook,
+    peer: mocks.store.councilPeer,
+    target: mocks.store.councilPeer ? "paired" : "",
+    problem: mocks.store.councilProblem,
+    startup: mocks.store.councilStartup,
+  }),
+}));
+vi.mock("../../features/council/CouncilView", async () => {
+  const { createElement } = await import("react");
+  return {
+    CouncilView: (props: { onSettings: () => void; parked: boolean }) => {
+      children.council = props;
+      return createElement("button", { "data-child": "council", "hidden": props.parked, "onClick": props.onSettings });
+    },
+  };
+});
 vi.mock("../../features/apps/useApps", () => ({
   // The shell decides when the list is active; this suite only hands it a
   // snapshot so the palette's app rows and open request can be measured.
@@ -670,6 +691,7 @@ function resetStore(overrides: Record<string, unknown> = {}) {
     threadDialogs: {
       ...threadDialogFns,
       archiveDialog: null,
+      batchArchiveDialog: null,
       batchDeleteDialog: null,
       confirmArchive: vi.fn(async () => {}),
       confirmBatchArchive: vi.fn(async () => {}),
@@ -1232,6 +1254,121 @@ describe("app shell layout", () => {
     act(() => railButton(view.container, "rail:tasks").click());
     expect(view.container.querySelector("[data-child=\"tasks-view\"]")).not.toBeNull();
     expect(view.container.querySelector("[data-child=\"context-panel\"]")).toBeNull();
+    view.unmount();
+  });
+
+  it("ignores a renderer reload even with a verified Council startup preference", () => {
+    const descriptor = Object.getOwnPropertyDescriptor(performance, "getEntriesByType");
+    Object.defineProperty(performance, "getEntriesByType", { configurable: true, value: () => [{ type: "reload" }] });
+    try {
+      mocks.store.councilEnabled = true;
+      mocks.store.councilStartup = true;
+      const view = mount(<AppShell />);
+      expect(children.activityRail).toMatchObject({ active: "chat" });
+      expect(view.container.querySelector("[data-child=council]")).toBeNull();
+      view.unmount();
+    }
+    finally {
+      if (descriptor)
+        Object.defineProperty(performance, "getEntriesByType", descriptor);
+      else
+        Reflect.deleteProperty(performance, "getEntriesByType");
+    }
+  });
+
+  it.each([false, true])("opens Council on an idle launch once, never again after leaving (paired: %s)", async (paired) => {
+    if (paired) {
+      mocks.store.councilPeer = { desktopId: "studio" };
+      mocks.store.peersLaunching = true;
+    }
+    mocks.store.councilProblem = paired ? "revoked" : "checking";
+    const view = mount(<AppShell />);
+    if (paired) {
+      mocks.store.councilProblem = "offline";
+      view.rerender(<AppShell />);
+      mocks.store.peersLaunching = false;
+      mocks.store.councilProblem = "checking";
+      view.rerender(<AppShell />);
+    }
+    mocks.store.councilEnabled = true;
+    mocks.store.councilProblem = undefined;
+    mocks.store.councilStartup = true;
+    view.rerender(<AppShell />);
+    await waitForView(view.container, "[data-child=council]");
+    act(() => (children.council as { onExit: () => void }).onExit());
+    view.rerender(<AppShell />);
+    expect(view.container.querySelector("[data-child=council]")).toBeNull();
+    view.unmount();
+  });
+
+  it.each(["input", "chat", "thread", "settings", "new-chat", "offline"])("does not take focus after %s during launch", (action) => {
+    mocks.store.councilProblem = action === "offline" ? "offline" : "checking";
+    const view = mount(<AppShell />);
+    act(() => {
+      if (action === "input")
+        window.dispatchEvent(new Event("input"));
+      if (action === "chat" || action === "settings")
+        rail().onChange(action);
+      if (action === "thread")
+        rail().onSelectThread(chatThread);
+      if (action === "new-chat")
+        rail().onNewChat();
+    });
+    mocks.store.councilEnabled = true;
+    mocks.store.councilProblem = undefined;
+    mocks.store.councilStartup = true;
+    view.rerender(<AppShell />);
+    expect(view.container.querySelector("[data-child=council]")).toBeNull();
+    expect(children.activityRail).toMatchObject({ active: "chat" });
+    view.unmount();
+  });
+
+  it("opens Council without conversation panels, routes settings and leaves on sign-out", async () => {
+    const view = mount(<AppShell />);
+    expect(children.activityRail).toMatchObject({ councilEnabled: false });
+    mocks.store.councilEnabled = true;
+    view.rerender(<AppShell />);
+    expect(children.activityRail).toMatchObject({ councilEnabled: true });
+    act(() => rail().onChange("council"));
+    await waitForView(view.container, "[data-child=council]");
+    expect(view.container.querySelector("[data-child=context-panel], [data-child=activity-rail], [data-child=agent-thread]")).toBeNull();
+    act(() => view.container.querySelector<HTMLButtonElement>("[data-child=council]")!.click());
+    expect(children.settingsDialog).toMatchObject({ initialTab: "council", open: true });
+    mocks.store.futureSessionStatus = "signed_out";
+    view.rerender(<AppShell />);
+    expect(view.container.querySelector("[data-child=council]")).toBeNull();
+    expect(children.activityRail).toMatchObject({ councilEnabled: false });
+    view.unmount();
+  });
+
+  it.each([false, true])("keeps the same Council reader only during a bound conversation visit (remote: %s)", async (remote) => {
+    mocks.store.councilEnabled = true;
+    mocks.store.councilBook = {};
+    if (remote)
+      mocks.store.councilPeer = { desktopId: "studio" };
+    const view = mount(<AppShell />);
+    await act(async () => rail().onChange("council"));
+    await waitForView(view.container, "[data-child=council]");
+    const reader = view.container.querySelector<HTMLButtonElement>("[data-child=council]")!;
+    async function visit() {
+      const source = children.council as { onOpenLocal: (thread: StoredThread) => void; onOpenRemote: (id: string, session: string) => void };
+      await act(async () => remote ? source.onOpenRemote("studio", "t1") : source.onOpenLocal(chatThread));
+    }
+    await visit();
+    expect(reader.hidden).toBe(true);
+    expect(reader.isConnected).toBe(true);
+    const back = "[data-testid=council-return]";
+    await act(async () => view.container.querySelector<HTMLButtonElement>(back)!.click());
+    expect(reader.hidden).toBe(false);
+    expect(view.container.querySelector("[data-child=council]")).toBe(reader);
+    expect(view.container.querySelector(back)).toBeNull();
+    await visit();
+    if (remote)
+      mocks.store.councilBook = {};
+    else mocks.store.threadStore = { ...(mocks.store.threadStore as object), activeThread: thread("t1", { agentSessionId: "other" }) };
+    view.rerender(<AppShell />);
+    expect(view.container.querySelector(back)).toBeNull();
+    expect(reader.isConnected).toBe(false);
     view.unmount();
   });
 
@@ -2351,6 +2488,23 @@ describe("app shell workspace handlers", () => {
     };
     const view = mount(<AppShell />);
     expect(mocks.agentConnectionArgs?.entitledModels).toEqual(["future-free"]);
+    view.unmount();
+  });
+
+  it("starts the CLI adapter setup conversation with the adapter's prompt", async () => {
+    const view = mount(<AppShell />);
+    act(() => railButton(view.container, "rail:settings").click());
+    const settings = children.settingsDialog as { onStartCliSetup: (adapter: "codex" | "opencode" | "agy") => void };
+    await act(async () => {
+      settings.onStartCliSetup("opencode");
+    });
+    expect(mocks.hooks.startNewConversation).toHaveBeenCalledWith(expect.objectContaining({
+      content: i18n.t("settings:providers.opencode.setup.autoPrompt"),
+      mode: "chat",
+      modelId: "future/m1",
+      thinkingLevel: "medium",
+    }));
+    expect((children.settingsDialog as { open: boolean }).open).toBe(false);
     view.unmount();
   });
 
@@ -4440,6 +4594,52 @@ describe("app shell keyboard commands", () => {
     // Beta has the newer activity; alpha must still reuse alpha's own conversation.
     expect(mocks.hooks.stagePromptForThread).toHaveBeenCalledWith(alphaThread.id, "Make the header blue", undefined);
     expect(mocks.hooks.startNewConversation).not.toHaveBeenCalled();
+    view.unmount();
+  });
+
+  it("sends a paired desktop's app modification through that host's app workspace", async () => {
+    mocks.store.appSettings = {
+      ...(mocks.store.appSettings as Record<string, unknown>),
+      appsEnabled: true,
+    };
+    mocks.invoke.mockImplementation(async (command: string, args: unknown) => {
+      if (command === "remote_peer_request") {
+        const payload = args as { command: { type: string } };
+        if (payload.command.type === "prepare_app_modify")
+          return { workspace: { id: "ws-remote-apps", name: "应用", path: "/host/apps" }, sessionId: null, threadId: null };
+        if (payload.command.type === "prompt")
+          return { sessionId: "sess-new", threadId: "thread-new" };
+      }
+      return undefined;
+    });
+    const view = mount(<AppShell />);
+    act(() => rail().onChange("apps"));
+    await vi.waitFor(() => expect(children.appsView).toBeTruthy());
+    const onSendRemoteModify = (children.appsView as {
+      onSendRemoteModify: (desktopId: string, appId: string, prompt: string) => Promise<void>;
+    }).onSendRemoteModify;
+    await act(async () => {
+      await onSendRemoteModify("desktop_studio", "trade-os", "Make the header blue");
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(mocks.invoke).toHaveBeenCalledWith("remote_peer_request", {
+      command: { appId: "trade-os", type: "prepare_app_modify" },
+      desktopId: "desktop_studio",
+      lane: "list",
+    });
+    expect(mocks.invoke).toHaveBeenCalledWith("remote_peer_request", {
+      command: expect.objectContaining({
+        busyPolicy: "enqueue_coalescing",
+        message: "Make the header blue",
+        mode: "workspace",
+        sessionId: "",
+        type: "prompt",
+        workspaceId: "ws-remote-apps",
+      }),
+      desktopId: "desktop_studio",
+      lane: "new",
+    });
     view.unmount();
   });
 

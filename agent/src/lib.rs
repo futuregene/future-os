@@ -168,8 +168,7 @@ pub(crate) mod test_support {
             .unwrap_or_else(|poison| poison.into_inner())
     }
 
-    /// Isolate tests that replace process-wide shell state and cached probes.
-    #[cfg(not(target_os = "windows"))]
+    /// Isolate tests that replace process-wide environment or service state.
     pub(crate) fn reexec_env_test() -> bool {
         let thread = std::thread::current();
         let name = thread.name().expect("named libtest thread");

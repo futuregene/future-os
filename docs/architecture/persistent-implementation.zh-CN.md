@@ -1,8 +1,10 @@
 # Persistent Mode 实现与验收记录
 
+> **历史验收记录，不是现行操作指南。** 当前版本无法通过 `future persistent`、`/persistent` 或输入框的 `∞` 启动持续执行。下文的命令、路径、默认值和测试结果属于当时的原型。`--thinking persistent` 是模型相关的思考档位，不会开启自动续跑。见 [Agent 运行控制](../../agent/src/rpc/commands/run_control.rs)。
+
 对应设计：[Persistent Mode 技术设计](persistent.zh-CN.md)。日期：2026-12-21。
 
-## 已落地范围
+## 原型实现范围
 
 | 层 | 文件 | 内容 |
 |---|---|---|

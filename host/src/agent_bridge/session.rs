@@ -6,7 +6,8 @@ use std::collections::HashMap;
 
 use super::client::{
     fork_command, get_state_command, new_session_command, set_cwd_command,
-    set_permission_level_command, set_sandbox_policy_command, RpcResponseExt,
+    set_permission_level_command, set_sandbox_policy_command, set_session_computer_use_command,
+    RpcResponseExt,
 };
 use crate::store;
 
@@ -257,6 +258,29 @@ pub async fn set_agent_sandbox_policy_tier(
             .into_inner()
             .ok_or_rpc_error("Future Agent rejected the fallback sandbox policy.")?;
     }
+    Ok(())
+}
+
+/// Carry a new conversation's Computer Use opt-in to the session its first
+/// prompt creates (or reuses). The draft switch on the new-conversation screen
+/// has no session to write to, so the value travels with the first message and
+/// is applied here — before the run, whose tool gate and prompt are built from
+/// the session's flag. A refusal fails the prompt: silently running without the
+/// capability the reader opted into would be a different request.
+pub(super) async fn set_agent_computer_use(
+    client: &mut super::client::AgentClient,
+    session_id: &str,
+    enabled: bool,
+) -> Result<(), crate::Error> {
+    client
+        .execute_command(set_session_computer_use_command(
+            enabled,
+            session_id.to_string(),
+        ))
+        .await
+        .map_err(|error| format!("Unable to set Future Agent Computer Use: {error}"))?
+        .into_inner()
+        .ok_or_rpc_error("Future Agent rejected the Computer Use switch.")?;
     Ok(())
 }
 

@@ -49,6 +49,7 @@ describe("sidebar navigation settings", () => {
     expect(fixed.closest("div[class*='gap-4']")?.textContent).toContain("New Chat");
     expect(fixed.closest("div[class*='gap-4']")?.textContent).toContain("Fixed");
     expect(switches().map(entry => entry.getAttribute("aria-label"))).toEqual([
+      "Show Council",
       "Show Models",
       "Show Skills",
       "Show Scheduled tasks",
@@ -57,9 +58,25 @@ describe("sidebar navigation settings", () => {
     ]);
     expect(buttonByLabel("Move New Chat up")).toBeNull();
     expect(buttonByLabel("Move New Chat down")).toBeNull();
-    // Models is the first adjustable entry, so it cannot move further up.
-    expect(buttonByLabel("Move Models up")!.disabled).toBe(true);
+    // Council is the first adjustable entry, so it cannot move further up.
+    expect(buttonByLabel("Move Council up")!.disabled).toBe(true);
     expect(buttonByLabel("Move Remote down")!.disabled).toBe(true);
+  });
+
+  it("preserves a hidden Council entry at its new position after reopening", async () => {
+    await i18n.changeLanguage("zh");
+    render();
+    act(() => buttonByLabel("下移军机处")!.click());
+    act(() => buttonByLabel("显示军机处")!.click());
+    const saved = JSON.parse(localStorage.getItem(RAIL_NAV_STORAGE_KEY)!);
+    expect(saved[1]).toEqual({ id: "council", visible: false });
+    act(() => root.render(null));
+    await i18n.changeLanguage("en");
+    render();
+    expect(switches()[1]).toBe(buttonByLabel("Show Council"));
+    expect(buttonByLabel("Show Council")!.getAttribute("aria-checked")).toBe("false");
+    act(() => buttonByLabel("Move Council up")!.click());
+    expect(buttonByLabel("Move Council up")!.disabled).toBe(true);
   });
 
   it("toggles an entry off and stores it", () => {
@@ -73,12 +90,12 @@ describe("sidebar navigation settings", () => {
     render();
     act(() => buttonByLabel("Move Remote up")!.click());
     expect(JSON.parse(localStorage.getItem(RAIL_NAV_STORAGE_KEY)!).map((entry: { id: string }) => entry.id))
-      .toEqual(["models", "skills", "tasks", "remote", "apps"]);
+      .toEqual(["council", "models", "skills", "tasks", "remote", "apps"]);
     // The moved entry's own buttons follow it, and the new last entry cannot move down.
     expect(buttonByLabel("Move Apps down")!.disabled).toBe(true);
     act(() => buttonByLabel("Move Apps up")!.click());
     expect(JSON.parse(localStorage.getItem(RAIL_NAV_STORAGE_KEY)!).map((entry: { id: string }) => entry.id))
-      .toEqual(["models", "skills", "tasks", "apps", "remote"]);
+      .toEqual(["council", "models", "skills", "tasks", "apps", "remote"]);
   });
 
   it("restores an arrangement rendered later", () => {
@@ -91,6 +108,7 @@ describe("sidebar navigation settings", () => {
     ]));
     render();
     expect(switches().map(entry => entry.getAttribute("aria-label"))).toEqual([
+      "Show Council",
       "Show Remote",
       "Show Scheduled tasks",
       "Show Apps",

@@ -2,6 +2,8 @@
 
 [中文](experience-10x.zh-CN.md) · [Technical design and work breakdown](tenx-design.md) · 2026-12-21 · Proposal against `2ca4fa21d`. No implementation or new benchmark results.
 
+> This page preserves the original targets. See [later D1–D6 checks and memory experiments](../../benchmark/tenx/README.md) for measurements, not evidence of overall acceptance.
+
 ## Start with one task
 
 **Open a long conversation on desktop, type while reading it, then pick it up on a phone.** This journey crosses storage, Agent, Host, transport, rendering and user decisions. Measure waiting, memory and mistakes along that same path before optimizing six separate scores.

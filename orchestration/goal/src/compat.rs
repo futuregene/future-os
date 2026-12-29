@@ -267,6 +267,15 @@ fn acquire_active_state_lock_with_waits(
     empty_wait: Duration,
     live_wait: Duration,
 ) -> Result<PathBuf> {
+    acquire_with_poll(goal_dir, empty_wait, live_wait, std::thread::sleep)
+}
+
+fn acquire_with_poll(
+    goal_dir: &Path,
+    empty_wait: Duration,
+    live_wait: Duration,
+    mut sleep: impl FnMut(Duration),
+) -> Result<PathBuf> {
     fs::create_dir_all(goal_dir)?;
     let lock_path = goal_dir.join(ACTIVE_STATE_LOCK);
     // Each deadline is tied to one observed lock file (by identity), not to the
@@ -298,7 +307,7 @@ fn acquire_active_state_lock_with_waits(
                 if std::time::Instant::now() >= started + live_wait {
                     bail!("{ACTIVE_STATE_LOCK} held by pid {pid}");
                 }
-                std::thread::sleep(LIVE_HOLDER_POLL);
+                sleep(LIVE_HOLDER_POLL);
             }
             LockState::Dead => {
                 live_watch = None;
@@ -339,7 +348,7 @@ fn acquire_active_state_lock_with_waits(
                         empty_watch = None;
                     }
                 } else {
-                    std::thread::sleep(LIVE_HOLDER_POLL);
+                    sleep(LIVE_HOLDER_POLL);
                 }
             }
         }
@@ -813,10 +822,9 @@ mod tests {
         assert!(lock_path(dir.path()).exists());
     }
 
-    /// The `MAX_LOCK_ATTEMPTS` contention bail (line 270) needs a path that
-    /// `create_new` refuses while the classification still reads the file as
-    /// gone. `create_new(true)` *is* `O_CREAT|O_EXCL`, so **a dangling symlink**
-    /// is exactly that: the create fails with `AlreadyExists` (contention,
+    /// The `MAX_LOCK_ATTEMPTS` contention bail needs a path where publishing
+    /// a lock (hard link or direct `create_new`) fails while the classification
+    /// still reads the file as gone. A dangling symlink gives `AlreadyExists` (contention,
     /// `create_is_contention`) while `read_to_string` follows the link, finds no
     /// target and answers `NotFound` → `LockState::Released`, which `continue`s
     /// **without sleeping**. The loop therefore burns the whole
@@ -853,21 +861,17 @@ mod tests {
             "the classification must follow the link into nothing"
         );
 
-        let started = std::time::Instant::now();
-        let error = acquire_active_state_lock(dir.path()).unwrap_err();
+        // Each attempt writes, links and removes a real temp file. Even a
+        // sleepless loop can take seconds on a busy disk; observe the poll
+        // directly so even one accidental sleep fails the test.
+        let error = acquire_with_poll(dir.path(), EMPTY_LOCK_WAIT, LIVE_HOLDER_WAIT, |delay| {
+            panic!("the Released arm must not sleep for {delay:?}");
+        })
+        .unwrap_err();
         let message = format!("{error:#}");
         assert!(
             message.contains("could not acquire"),
             "the bail, not an earlier failure: {message}"
-        );
-        // `Released` continues without sleeping, so 512 attempts are cheap: a
-        // slow acquire here would mean a sleep crept into that arm. The elapsed
-        // time is bound first so it is not a format argument evaluated only on
-        // failure (the shape this ledger files as `unreachable-by-construction`).
-        let elapsed = started.elapsed();
-        assert!(
-            elapsed < Duration::from_secs(5),
-            "the sleepless `Released` arm took {elapsed:?}"
         );
         // The link was never a lock: nothing was created at its target, and it
         // is still a dangling link afterwards.

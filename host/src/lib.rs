@@ -112,5 +112,6 @@ pub mod cli_tool;
 pub mod application;
 pub mod computer_use;
 
+pub mod council;
 pub mod fusion;
 pub mod persistent;

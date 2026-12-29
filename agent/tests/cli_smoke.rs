@@ -36,15 +36,69 @@ fn isolate(command: &mut Command, home: &std::path::Path) {
         .env("RUST_LOG", "info")
         .env_remove("FUTURE_AGENT_SOCKET")
         .env_remove("FUTURE_AGENT_GRPC_ADDR");
+    // Hydration must not depend on the developer's interactive shell (its rc
+    // files can be arbitrarily slow); keep startup deterministic under load.
+    #[cfg(unix)]
+    command.env("SHELL", "/bin/sh");
+}
+
+/// Kill and reap a spawned agent even when an assertion fails first, so a test
+/// failure cannot leave an orphaned server behind until its profile timer fires.
+struct AgentChild(std::process::Child);
+
+impl std::ops::Deref for AgentChild {
+    type Target = std::process::Child;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for AgentChild {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl Drop for AgentChild {
+    fn drop(&mut self) {
+        if self.0.try_wait().ok().flatten().is_none() {
+            let _ = self.0.kill();
+        }
+        let _ = self.0.wait();
+    }
+}
+
+/// Run the real binary once off the service path so the measured startup below
+/// does not pay for a cold executable image on a loaded machine.
+fn warm_agent(home: &std::path::Path) {
+    let output = agent(home)
+        .arg("--version")
+        .output()
+        .expect("warm future-agent binary");
+    assert!(
+        output.status.success(),
+        "future-agent --version failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// A complete instance metadata document, distinguishing a file that merely
+/// exists from one whose JSON writer has finished.
+fn parse_metadata(path: &std::path::Path) -> Result<serde_json::Value, String> {
+    let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
+    serde_json::from_slice(&bytes).map_err(|error| format!("{error}; read {} bytes", bytes.len()))
 }
 
 #[test]
 fn agent_is_singleton_per_user_even_on_different_ports() {
     let home = isolated_home();
-    let mut first = agent(home.path())
-        .args(["--grpc-addr", "127.0.0.1:0", "--profile-seconds", "30"])
-        .spawn()
-        .expect("spawn first agent");
+    warm_agent(home.path());
+    let mut first = AgentChild(
+        agent(home.path())
+            .args(["--grpc-addr", "127.0.0.1:0", "--profile-seconds", "30"])
+            .spawn()
+            .expect("spawn first agent"),
+    );
     let lock_path = home.path().join(".future/agent/agent-instance.lock");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while !lock_path.exists() {
@@ -59,19 +113,22 @@ fn agent_is_singleton_per_user_even_on_different_ports() {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     let metadata_path = home.path().join(".future/agent/agent-instance.json");
-    while !metadata_path.exists() {
-        assert!(
-            first.try_wait().expect("poll first agent").is_none(),
-            "first agent exited before publishing instance metadata"
-        );
-        assert!(
-            std::time::Instant::now() < deadline,
-            "first agent did not publish instance metadata"
-        );
+    let identity = loop {
+        match parse_metadata(&metadata_path) {
+            Ok(identity) => break identity,
+            Err(error) => {
+                assert!(
+                    first.try_wait().expect("poll first agent").is_none(),
+                    "first agent exited before publishing instance metadata: {error}"
+                );
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "first agent did not publish instance metadata: {error}"
+                );
+            }
+        }
         std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    let identity: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&metadata_path).unwrap()).unwrap();
+    };
     assert_eq!(identity["pid"], first.id());
 
     let second = agent(home.path())
@@ -143,13 +200,16 @@ fn future_home_env_runs_a_second_isolated_instance() {
     // state root that is not derived from that home at all.
     let home = isolated_home();
     let isolated = isolated_home();
-    let mut default_agent = agent(home.path())
-        .args(["--profile-seconds", "60"])
-        .env_remove("FUTURE_HOME")
-        .env_remove("XDG_RUNTIME_DIR")
-        .env_remove("FUTURE_AGENT_SOCKET")
-        .spawn()
-        .expect("spawn default agent");
+    warm_agent(home.path());
+    let mut default_agent = AgentChild(
+        agent(home.path())
+            .args(["--profile-seconds", "60"])
+            .env_remove("FUTURE_HOME")
+            .env_remove("XDG_RUNTIME_DIR")
+            .env_remove("FUTURE_AGENT_SOCKET")
+            .spawn()
+            .expect("spawn default agent"),
+    );
     let default_socket = home.path().join(".future/run/agent.sock");
     wait_for(
         "the default instance's endpoint",
@@ -157,13 +217,15 @@ fn future_home_env_runs_a_second_isolated_instance() {
         || default_socket.exists(),
     );
 
-    let mut isolated_agent = agent(home.path())
-        .env("FUTURE_HOME", isolated.path())
-        .args(["--profile-seconds", "60"])
-        .env_remove("XDG_RUNTIME_DIR")
-        .env_remove("FUTURE_AGENT_SOCKET")
-        .spawn()
-        .expect("spawn isolated agent");
+    let mut isolated_agent = AgentChild(
+        agent(home.path())
+            .env("FUTURE_HOME", isolated.path())
+            .args(["--profile-seconds", "60"])
+            .env_remove("XDG_RUNTIME_DIR")
+            .env_remove("FUTURE_AGENT_SOCKET")
+            .spawn()
+            .expect("spawn isolated agent"),
+    );
     let isolated_socket = isolated.path().join("run/agent.sock");
     wait_for(
         "the isolated instance's endpoint",

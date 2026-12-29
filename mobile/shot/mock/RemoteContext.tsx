@@ -1,3 +1,7 @@
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import { councilTourKey } from "@future-os/remote-protocol";
+import { councilFleetHost, councilScene, councilShotRequest } from "./council";
+import { shotLanguage } from "./language";
 import { applyFusionSettings, fusionSettingsModels, initialFusionSettings } from "../../../scripts/screenshots/fixtures/fusion-settings";
 import type { FusionSettingsPatch } from "@future-os/thread-projection";
 import { fusionProgressFixture } from "../../../scripts/screenshots/fixtures/fusion-progress";
@@ -102,6 +106,33 @@ const warned = new Set<string>();
  * Both are opt-in through the URL (`?draft=attachments`, `?approval=1`).
  */
 seedComposerDraft(window.location.search);
+const councilParams = new URLSearchParams(window.location.search);
+if (councilParams.get("council") === "1") {
+  if (councilParams.get("tour") === "1") void AsyncStorage.removeItem(councilTourKey);
+  else void AsyncStorage.setItem(councilTourKey, "1");
+}
+const council = councilScene(shotLanguage === "zh");
+const mixedCouncil = councilParams.get("council") === "1" && councilParams.get("fleet") === "1";
+const councilDesktops = fleetDesktops.slice(0, 3);
+const offlineRequest = async () => { throw new Error("not_connected"); };
+function councilHistory(sessionId: string, host?: ReturnType<typeof councilFleetHost>) {
+  const history = host?.history ?? council;
+  const session = history.sessions.find(x => x.id === sessionId);
+  if (!session) return;
+  const cover = session.id === "cover";
+  const zh = shotLanguage === "zh";
+  const prompt = host?.edition === "summer"
+    ? (cover ? (zh ? "帮我选一张夏刊头图。" : "Help me choose the summer lead photo.")
+      : (zh ? "请做一版夏刊跨页预览。" : "Please preview the summer spread."))
+    : cover ? (zh ? "春刊两张封面都不错。打样前，先帮我比较印费。" : "I like both spring covers. Compare printing costs before we order a proof.")
+    : (zh ? "请帮我核对春刊内页。" : "Please check the spring page proofs.");
+  const q = session.question;
+  const reply = q ? [q.context, q.background, q.title, ...q.options.map(o => `${o.label} · ${o.note}`)].join("\n\n") : history.entries[0]!.text;
+  return timelineFromEntries([prompt, reply].map((text, i) => ({
+    id: `editorial-${sessionId}-${i}`, kind: "message", role: i ? "assistant" : "user", createdAtMs: session.updatedAtMs + i,
+    runId: session.runId ?? "cover-run", blocks: [{ kind: "text", text }],
+  })) as HistoryEntry[]);
+}
 
 /** Fixed at module load: the value only needs to look recent. */
 const BOOT_TIME = Date.now();
@@ -224,14 +255,22 @@ export function RemoteProvider({ children }: PropsWithChildren) {
   // already draws a merged list — the picker's "all desktops", a machine glyph per
   // row — but the default demo is one machine, which is the one shape that page
   // cannot show.
+  const councilDemo = new URLSearchParams(window.location.search).get("council") === "1";
+  const councilRequest = useMemo(() => councilShotRequest(shotLanguage === "zh"), []);
+  // Only the combined demo has actual independent Council runtimes. The last
+  // pairing is offline: no request handler or cached Council documents.
+  const hosts = useMemo(() => mixedCouncil ? new Map(councilDesktops.slice(0, 2).map(({ desktopId }, i) =>
+    [desktopId, councilFleetHost(shotLanguage === "zh", desktopId, i ? "summer" : "spring")])) : undefined, []);
   const fleetDemo = new URLSearchParams(window.location.search).get("fleet") === "1";
   // `?single=1` leaves the phone with one pairing. It is the state where the
   // list has no other machine to fall back to, so `?held=1&single=1` is the one
   // that asks for the takeover page instead of the conversations.
-  const singlePairing = new URLSearchParams(window.location.search).get("single") === "1";
+  // The original Council fixture represents a single host. Do not let a
+  // second generic demonstration pairing count the same inbox twice.
+  const singlePairing = councilParams.get("single") === "1" || (councilDemo && councilParams.get("peers") !== "1");
   // The machine's name is the user's own label, and it is drawn in the chat's
   // top bar — so a frame pinned to English needs one in English too.
-  const pairedDesktops = (fleetDemo
+  const pairedDesktops = (mixedCouncil ? councilDesktops : fleetDemo
     ? fleetDesktops
     : singlePairing
       ? demoDesktops.slice(0, 1)
@@ -240,6 +279,7 @@ export function RemoteProvider({ children }: PropsWithChildren) {
   );
   const [modelId, setModelId] = useState(parserDemo ? "future/deepseek-flash" : "future/deepseek-v4-pro");
   const [thinkingLevel, setThinkingLevel] = useState("medium");
+  const selectionEpoch = useRef(0);
   const [selectedSessionId, setSelectedSessionId] = useState(
     // `?session=<id>` opens that conversation directly. A capture that is about
     // the conversation itself then does not have to walk the list first (whose
@@ -250,6 +290,7 @@ export function RemoteProvider({ children }: PropsWithChildren) {
   const [draftMode, setDraftMode] = useState<"chat" | "workspace">("chat");
   const [draftWorkspaceId, setDraftWorkspaceId] = useState("");
   const newConversation = async (mode: "chat" | "workspace" = "chat", workspaceId = "") => {
+    selectionEpoch.current++;
     setSelectedSessionId("");
     setDraftMode(mode);
     setDraftWorkspaceId(workspaceId);
@@ -274,6 +315,7 @@ export function RemoteProvider({ children }: PropsWithChildren) {
     new URLSearchParams(window.location.search).get("cua") === "on",
   );
   const [desktopId, setDesktopId] = useState(pairedDesktops[0]?.desktopId ?? "");
+  const host = hosts?.get(desktopId);
   // The phone's own labels for its desktops (name and icon): stored state here
   // so the device page and the list it sits on move together, as they do once
   // the real store answers.
@@ -348,12 +390,25 @@ export function RemoteProvider({ children }: PropsWithChildren) {
   ].map(row => (listMarks ? withListMarks(row) : row));
   // The catalogue and the conversation a capture opens come from one branch, so
   // `?parser=1` cannot pair the TUI's transcript with the dopamine rail.
-  const activeSessions = fleetDemo
+  const councilCatalogs = hosts && desktops.map(({ desktopId: id, name }) => {
+    const machine = hosts.get(id);
+    return {
+      desktopId: id, label: name ?? id, status: machine ? "connected" : "offline",
+      sessions: machine?.sessions.map(session => ({
+        sessionId: session.id, threadId: `th_${session.id}`, title: session.title, mode: "workspace" as const,
+        workspaceId: "editorial", workspaceName: session.cwd, createdAt: session.updatedAtMs - 600_000,
+        streaming: session.status === "running", lastMessageAt: session.updatedAtMs,
+      })) ?? [],
+      workspaces: machine ? [{ id: "editorial", name: "Editorial", path: "/Editorial" }] : [],
+    };
+  });
+  const currentCatalog = councilCatalogs?.find(catalog => catalog.desktopId === desktopId);
+  const activeSessions = currentCatalog ? currentCatalog.sessions : fleetDemo
     ? fleetActiveSessions
     : parserDemo
       ? parserSessions
       : catalogue;
-  const activeWorkspaces = fleetDemo
+  const activeWorkspaces = currentCatalog ? currentCatalog.workspaces : fleetDemo
     ? fleetWorkspaces(pairedDesktops[0]?.desktopId ?? "")
     : parserDemo
       ? parserWorkspaces
@@ -376,7 +431,7 @@ export function RemoteProvider({ children }: PropsWithChildren) {
   // away: the phone keeps its pairing and its cached catalogue, but the badge
   // and its sheet have to say the connection is gone and offer a retry. Every
   // other capture runs against a live desktop, so this is opt-in.
-  const connectionDropped = new URLSearchParams(window.location.search).get("connection") === "dropped";
+  const connectionDropped = hosts ? !host : new URLSearchParams(window.location.search).get("connection") === "dropped";
   // `?revoked=1` is the other ending: the desktop unpaired this phone (or the
   // platform refused to renew the credentials). The pairing is gone, so the page
   // must say so and offer to drop it — a retry against a dead pairing cannot
@@ -431,10 +486,10 @@ export function RemoteProvider({ children }: PropsWithChildren) {
     ]));
   }, [scriptedCompaction, renderMode, olderLoaded, parserDemo]);
   const timeline = useMemo(
-    () => draft ? timelineFromEntries([]) : (selectedSessionId === "" || selectedSessionId === primarySessionId
+    () => draft ? timelineFromEntries([]) : (councilDemo ? councilHistory(selectedSessionId, host) : undefined) ?? (selectedSessionId === "" || selectedSessionId === primarySessionId
       ? baseTimeline
       : { ...baseTimeline, items: baseTimeline.items.slice(0, 2) }),
-    [baseTimeline, draft, selectedSessionId, primarySessionId],
+    [baseTimeline, draft, selectedSessionId, primarySessionId, councilDemo, host],
   );
 
   // Switching desktops moves the whole pairing, as the real `switchDesktop`
@@ -499,6 +554,7 @@ export function RemoteProvider({ children }: PropsWithChildren) {
 
   const value = withFallback({
     // Connection
+    councilRequest: hosts ? host?.request ?? offlineRequest : councilRequest,
     desktopReadable: !connectionDropped && !pairingRevoked && !heldByAnother,
     phase: pairingRevoked ? "revoked" : connectionDropped ? "stopped" : "ready",
     error: null,
@@ -563,6 +619,7 @@ export function RemoteProvider({ children }: PropsWithChildren) {
         ? workspace
         : { ...workspace, pinned: workspacePins[workspace.id] },
     ),
+    ...(hosts && { hasMoreSessions: false, remainingSessionRoots: 0, loadingMoreSessions: false }),
     unreadSessions: new Set<string>(["sess_dopamine_review"]),
     models: new URLSearchParams(window.location.search).has("manyModels")
       ? manyDemoModels
@@ -576,7 +633,7 @@ export function RemoteProvider({ children }: PropsWithChildren) {
      * it does on a phone paired to one desktop.
      */
     catalogs: {
-      catalogs: fleetDemo
+      catalogs: councilCatalogs ?? (fleetDemo
         ? fleetCatalogs
         : [{
           desktopId,
@@ -586,24 +643,27 @@ export function RemoteProvider({ children }: PropsWithChildren) {
           // be down. The merged list draws only `connected` machines.
           status: "connected" as const,
           sessions: activeSessions,
-        }],
+        }]),
       // `?peers=1` gives the second paired desktop a live connection, the state
       // that puts the dialog below on its machine step; every other capture
       // wants the ordinary one-machine phone this file describes above. `?fleet=1`
       // lists the other four machines instead, all connected.
-      machines: fleetDemo ? fleetOtherMachines : peerMachines,
+      machines: councilCatalogs ? councilCatalogs.filter(row => row.desktopId !== desktopId).map(({ desktopId: id, label, status }) => ({
+        desktopId: id, label, status, active: false, control: status === "connected" ? "active" : undefined,
+        icon: desktops.find(d => d.desktopId === id)?.icon,
+      })) : fleetDemo ? fleetOtherMachines : peerMachines,
       refresh: async () => {},
       reconnect: () => {},
-      commandsFor: (id: string) => (fleetDemo || (withPeers && id === peerId) ? peerCommands : null),
+      commandsFor: (id: string) => ((hosts ? hosts.has(id) : fleetDemo) || (withPeers && id === peerId) ? peerCommands : null),
       takeControlFor: async () => undefined,
-      readWorkspaces: async (id: string) => (fleetDemo ? fleetWorkspaces(id) : activeWorkspaces),
+      readWorkspaces: async (id: string) => councilCatalogs?.find(catalog => catalog.desktopId === id)?.workspaces ?? (fleetDemo ? fleetWorkspaces(id) : activeWorkspaces),
     },
     skillsRevision: 0,
     desktopSettingsRevision: fusionSettings.revision,
 
     // Conversation
     selectedSessionId,
-    selectedTitle: activeSessions.find(session => session.sessionId === selectedSessionId)?.title ?? "",
+    selectedTitle: (councilDemo && !hosts ? council.sessions.find(x => x.id === selectedSessionId)?.title : undefined) ?? activeSessions.find(session => session.sessionId === selectedSessionId)?.title ?? "",
     draft,
     draftMode,
     draftWorkspaceId,
@@ -662,6 +722,7 @@ export function RemoteProvider({ children }: PropsWithChildren) {
       "compaction_v1",
       "fusion_v1",
       "fusion_settings_v1",
+      ...(councilDemo ? ["council_v1"] : []),
       "fork_v1",
       "tasks_v1",
       "computer_use_v1",
@@ -685,8 +746,22 @@ export function RemoteProvider({ children }: PropsWithChildren) {
     requestComputerUsePermissions: async () => computerUseStatus(),
     openComputerUseSettings: async () => computerUseStatus(),
 
+    captureConversationOperation: () => {
+      const epoch = selectionEpoch.current;
+      return () => selectionEpoch.current === epoch;
+    },
     // Actions the harness drives for real
+    openSessionOnDesktop: async (id: string, sessionId: string, guard?: { pairId: string; current(): boolean }) => {
+      const desktop = desktops.find(item => item.desktopId === id);
+      if (!desktop || (hosts && !hosts.has(id))) throw new Error("desktop_unavailable");
+      if (guard && (guard.pairId !== desktop.pairId || !guard.current())) throw new Error("stale_desktop");
+      setDesktopId(id);
+      selectionEpoch.current++;
+      setDraft(false);
+      setSelectedSessionId(sessionId);
+    },
     selectSession: async (sessionId: string) => {
+      selectionEpoch.current++;
       setDraft(false);
       setSelectedSessionId(sessionId);
     },
@@ -706,6 +781,7 @@ export function RemoteProvider({ children }: PropsWithChildren) {
       await newConversation(mode, workspaceId);
     },
     closeConversation: () => {
+      selectionEpoch.current++;
       setDraft(false);
       setSelectedSessionId("");
     },
@@ -915,13 +991,35 @@ export function RemoteProvider({ children }: PropsWithChildren) {
     loadingOlderTimeline: false,
   }), [timeline, withOlder, olderLoaded]);
 
+  // A scope changes which machine answers, not the active chat. Only
+  // openSessionOnDesktop moves the active ID, selection and shared timeline.
+  const scopes = new Map<string, MockValue>();
+  for (const catalog of councilCatalogs ?? []) {
+    const id = catalog.desktopId;
+    if (id === desktopId) { scopes.set(id, value); continue; }
+    const machine = hosts?.get(id);
+    const online = !!machine;
+    const phase = online ? "ready" : "stopped";
+    const pairId = desktops.find(item => item.desktopId === id)!.pairId;
+    scopes.set(id, withFallback({
+      ...value, credentials: { ...demoCredentials, expectedDesktopId: id, pairId },
+      phase, desktopOnline: online, desktopReadable: online, agentAvailable: online, hasConnectedContent: online,
+      presence: { online, pairId, control: "active", agentAvailable: online, disconnected: !online },
+      connectionPresentation: buildConnectionPresentation({ phase, desktopOnline: online, agentAvailable: online, desktopDisconnected: !online }),
+      councilRequest: machine?.request ?? offlineRequest,
+      sessions: catalog.sessions, workspaces: catalog.workspaces, selectedSessionId: "", selectedTitle: "", draft: false,
+    }));
+  }
   return (
-    <ControlsContext.Provider value={value}>
-      <TimelineContext.Provider value={timelineValue}>{children}</TimelineContext.Provider>
-    </ControlsContext.Provider>
+    <ScopesContext.Provider value={scopes}>
+      <ControlsContext.Provider value={value}>
+        <TimelineContext.Provider value={timelineValue}>{children}</TimelineContext.Provider>
+      </ControlsContext.Provider>
+    </ScopesContext.Provider>
   );
 }
 
+const ScopesContext = createContext<Map<string, MockValue> | null>(null);
 const ControlsContext = createContext<MockValue | null>(null);
 const TimelineContext = createContext<MockValue | null>(null);
 
@@ -935,17 +1033,10 @@ export function useRemoteControls(): any {
   return value;
 }
 
-/**
- * The machine a device page names.
- *
- * The real `DesktopScope` hands its subtree the named machine's own surface,
- * read from that machine's runtime. The harness holds *one* machine's data (one
- * catalogue, one settings snapshot, one `desktopId`), so this is the identity:
- * the page renders its machine's real rows, over the demo desktop the phone is
- * on, with no connection step in between — which is the state being captured.
- */
-export function DesktopScope({ children }: { desktopId: string; children?: ReactNode }) {
-  return children ?? null;
+/** Ordinary demos share one surface; mixed Council binds the requested runtime. */
+export function DesktopScope({ desktopId, children }: { desktopId: string; children?: ReactNode }) {
+  const machine = useContext(ScopesContext)?.get(desktopId);
+  return machine ? <ControlsContext.Provider value={machine}>{children}</ControlsContext.Provider> : children ?? null;
 }
 
 /** Compatibility surface for consumers that render the transcript. */

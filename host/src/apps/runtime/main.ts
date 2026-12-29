@@ -2015,7 +2015,10 @@ const RUNTIME_JS_ETAG = `W/"${createHash("sha1").update(RUNTIME_JS_BUFFER).diges
 async function replaceAsync(text: string, pattern: RegExp, replacer: (...match: string[]) => Promise<string>): Promise<string> {
   const matches = Array.from(text.matchAll(pattern));
   if (matches.length === 0) return text;
-  const replacements = await Promise.all(matches.map(match => replacer(...(match as unknown as string[]))));
+  // The replacer also receives its match index: replacements finish in
+  // readFile completion order, so anything a replacer parks outside the
+  // returned string (like deferred scripts) needs the document position.
+  const replacements = await Promise.all(matches.map((match, index) => replacer(...(match as unknown as string[]), String(index))));
   let out = "";
   let last = 0;
   matches.forEach((match, index) => {
@@ -2846,8 +2849,11 @@ async function buildRemoteBundle(
   // can see a partial document. Park deferred classic scripts and emit them at
   // the end of `<body>` instead; module scripts are deferred by the parser
   // whether inline or external, so they stay where they are.
-  const deferredScripts: string[] = [];
-  html = await replaceAsync(html, /<script\b([^>]*)\bsrc\s*=\s*["']([^"']+)["']([^>]*)>\s*<\/script>/gi, async (_tag, before, src, after) => {
+  // Parked with their document index: the replacer awaits file reads and the
+  // replacements complete in completion order, so pushing directly would
+  // reorder the scripts. Emit them sorted by position instead.
+  const deferredScripts: Array<{ index: number; html: string }> = [];
+  html = await replaceAsync(html, /<script\b([^>]*)\bsrc\s*=\s*["']([^"']+)["']([^>]*)>\s*<\/script>/gi, async (_tag, before, src, after, index) => {
     let attrs = (before + " " + after).replace(/\s+/g, " ").trim();
     const file = assetFile(appDir, src, dirname(entryFile), sharedDir);
     if (!file) return _tag;
@@ -2859,7 +2865,7 @@ async function buildRemoteBundle(
     const deferred = !isModule && /(?:^|\s)(?:defer|async)(?:=(?:"[^"]*"|'[^']*'|\S+))?(?=\s|$)/i.test(attrs);
     if (deferred) {
       attrs = attrs.replace(/(?:^|\s)(?:defer|async)(?:=(?:"[^"]*"|'[^']*'|\S+))?(?=\s|$)/gi, " ").replace(/\s+/g, " ").trim();
-      deferredScripts.push("<script" + (attrs ? " " + attrs : "") + ">" + safe + "</script>");
+      deferredScripts.push({ index: Number(index), html: "<script" + (attrs ? " " + attrs : "") + ">" + safe + "</script>" });
       return "";
     }
     return "<script" + (attrs ? " " + attrs : "") + ">" + safe + "</script>";
@@ -2871,7 +2877,7 @@ async function buildRemoteBundle(
     return data ? before + data + quote : full;
   });
   if (deferredScripts.length > 0) {
-    const block = deferredScripts.join("");
+    const block = deferredScripts.sort((a, b) => a.index - b.index).map(entry => entry.html).join("");
     html = /<\/body\s*>/i.test(html)
       ? html.replace(/<\/body\s*>/i, (match) => block + match)
       : html + block;

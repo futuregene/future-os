@@ -51,6 +51,11 @@ pub async fn probe_windows_sandbox(
 }
 
 #[tauri::command]
+pub async fn get_computer_use_setting() -> Result<serde_json::Value, crate::AppError> {
+    agent_bridge::get_computer_use_setting().await
+}
+
+#[tauri::command]
 pub async fn get_computer_use_status() -> Result<serde_json::Value, crate::AppError> {
     agent_bridge::get_computer_use_status().await
 }
@@ -343,6 +348,7 @@ mod tests {
                 thinking_level: None,
                 busy_policy: String::new(),
                 choice: None,
+                computer_use_enabled: None,
             },
             Some(channel),
         )
@@ -513,6 +519,7 @@ mod tests {
                 thinking_level: None,
                 busy_policy: String::new(),
                 choice: None,
+                computer_use_enabled: None,
             },
             None,
         )
@@ -599,6 +606,7 @@ mod tests {
                     thinking_level: None,
                     busy_policy: String::new(),
                     choice: None,
+                    computer_use_enabled: None,
                 },
                 Some(channel),
             ),
@@ -646,6 +654,7 @@ mod tests {
                 thinking_level: None,
                 busy_policy: String::new(),
                 choice: None,
+                computer_use_enabled: None,
             },
             None,
         )
@@ -663,6 +672,13 @@ pub async fn get_fusion(
     offset: Option<i64>,
 ) -> Result<serde_json::Value, crate::AppError> {
     future_host::fusion::query_for_run(run_id, tool_call_id, step_id, offset).await
+}
+
+#[tauri::command]
+pub async fn council_request(
+    input: serde_json::Value,
+) -> Result<serde_json::Value, crate::AppError> {
+    future_host::council::local(input).await
 }
 
 #[tauri::command]

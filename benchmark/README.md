@@ -9,6 +9,9 @@ Routine generated model outputs use ignored `runs/`, `results/`, `reports/`,
 under `autoreview/baselines/2026-11-20-prompt-v6/` is versioned together with its
 frozen 140-case suite, original responses and SHA-256 integrity lock.
 
+- [10× verification](tenx/README.md): desktop and mobile regression checks,
+  memory measurements and UI accessibility reports.
+
 - [Fusion](fusion/README.md): reasoning without external tools, for improving the
   discussion protocol and producing reproducible comparisons.
 

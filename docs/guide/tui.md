@@ -1,16 +1,13 @@
 # FutureOS Terminal UI (TUI)
 
-`future tui` is a full-screen terminal UI: it owns the screen, repaints absolute
-rows and resolves mouse clicks against what it painted. It replaced the earlier
-inline TUI (which appended rows into the terminal's scrollback and diffed the
-tail); that UI, its code and its page are gone, not deprecated.
-
-The design contract is [`docs/tui/workbench-spec.md`](../tui/workbench-spec.md).
+`future tui` is the full-screen terminal client. This guide covers current behaviour; the [workbench specification](../tui/workbench-spec.md) records the earlier design.
 
 ## Running it
 
+**Start an agent first.** Open the desktop app or leave `future host` or `future agent` running in another terminal. The TUI only attaches; it never starts or restarts an agent. If it cannot connect, check that both processes use the same `FUTURE_HOME` and run `future doctor`. The demo programs below do not need an agent.
+
 ```bash
-future tui                          # the terminal UI (its start directory is the new conversation's workspace)
+future tui                          # start in the project directory to use it as the workspace
 future tui --session <id>           # open a specific conversation
 future tui --continue               # the most recently active one
 future tui "look at this failing test"   # send a first message on start

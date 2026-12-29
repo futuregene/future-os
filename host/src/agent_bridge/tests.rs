@@ -2092,6 +2092,7 @@ mod pipeline_tests {
             thinking_level: None,
             busy_policy: "enqueue_coalescing".to_string(),
             choice: None,
+            computer_use_enabled: None,
         })
         .await
         .expect_err("an empty prompt is not a turn");
@@ -2143,6 +2144,7 @@ mod pipeline_tests {
             thinking_level: None,
             busy_policy: String::new(),
             choice: None,
+            computer_use_enabled: None,
         })
         .await
         .expect("prompt");
@@ -2181,6 +2183,7 @@ mod pipeline_tests {
             thinking_level: None,
             busy_policy: String::new(),
             choice: None,
+            computer_use_enabled: None,
         })
         .await
         .expect_err("an empty fusion task is not a turn");
@@ -2214,6 +2217,7 @@ mod pipeline_tests {
                 thinking_level: None,
                 busy_policy: String::new(),
                 choice: None,
+                computer_use_enabled: None,
             })
         };
 
@@ -2294,6 +2298,7 @@ mod pipeline_tests {
             thinking_level: None,
             busy_policy: String::new(),
             choice: None,
+            computer_use_enabled: None,
         })
         .await
         .expect_err("a preserved history without its Agent session is not continuable");
@@ -2356,6 +2361,7 @@ mod pipeline_tests {
             thinking_level: None,
             busy_policy: String::new(),
             choice: None,
+            computer_use_enabled: None,
         })
         .await
         .expect_err("an empty Agent session beside a GUI archive is refused");
@@ -2440,6 +2446,7 @@ mod pipeline_tests {
             thinking_level: None,
             busy_policy: String::new(),
             choice: None,
+            computer_use_enabled: None,
         })
         .await
         .expect("an archive that matches its Agent session is not a reason to refuse");
@@ -2499,6 +2506,7 @@ mod pipeline_tests {
             thinking_level: Some("high".to_string()),
             busy_policy: String::new(),
             choice: None,
+            computer_use_enabled: None,
         })
         .await
         .expect("prompt");
@@ -2530,6 +2538,13 @@ mod pipeline_tests {
         assert_eq!(new_session.level, "high");
         assert!(fixture.mock.requests_of("set_model").is_empty());
         assert!(fixture.mock.requests_of("set_thinking_level").is_empty());
+        assert!(
+            fixture
+                .mock
+                .requests_of("set_session_computer_use")
+                .is_empty(),
+            "a send without the opt-in must not touch the session's Computer Use switch"
+        );
         let prompt = &fixture.mock.requests_of("prompt")[0];
         assert_eq!(prompt.message, message);
         assert_eq!(
@@ -2545,6 +2560,65 @@ mod pipeline_tests {
                 .unwrap_or_else(|e| e.into_inner())
                 .contains_key("sess-p1"),
             "session observer registered"
+        );
+    }
+
+    /// The new-conversation composer's Computer Use switch has no agent session
+    /// when it is flipped, so its value rides the first prompt. The Host must
+    /// apply it to the session the prompt creates — before the prompt, because
+    /// the run's tool gate and prompt are built from the flag — and the same
+    /// send without the field must leave the switch alone.
+    #[tokio::test]
+    async fn a_new_conversation_computer_use_opt_in_is_applied_before_the_first_prompt() {
+        let fixture = pipeline_fixture("pipe-cu-opt-in", "CU opt-in");
+        let (message, thread_id, run_id) = prompt_args(&fixture);
+
+        fixture
+            .mock
+            .push_data("new_session", serde_json::json!({"sessionId": "sess-cu"}));
+        fixture.mock.push_stream(StreamScript::Events(
+            vec![
+                stream_event(&run_id, 0, "text_chunk", r#"{"text":"done"}"#),
+                stream_event(&run_id, 1, "agent_end", r#"{"reason":"complete"}"#),
+            ],
+            None,
+        ));
+
+        let response = agent_prompt_with_model_context(AgentPromptRequest {
+            message,
+            model_context: String::new(),
+            attachments: None,
+            thread_id: thread_id.clone(),
+            session_id: None,
+            run_id: Some(run_id.clone()),
+            model_id: None,
+            thinking_level: None,
+            busy_policy: String::new(),
+            choice: None,
+            computer_use_enabled: Some(true),
+        })
+        .await
+        .expect("prompt");
+
+        assert!(response.complete);
+        let switches = fixture.mock.requests_of("set_session_computer_use");
+        assert_eq!(switches.len(), 1, "the opt-in reaches the created session");
+        assert_eq!(switches[0].session_id, "sess-cu");
+        assert!(switches[0].enabled, "the opt-in is on");
+        // The command must have landed before the prompt: the prompt's run is
+        // what reads the session's Computer Use flag.
+        let requests = fixture.mock.requests();
+        let switch_at = requests
+            .iter()
+            .position(|request| request.r#type == "set_session_computer_use")
+            .expect("switch request");
+        let prompt_at = requests
+            .iter()
+            .position(|request| request.r#type == "prompt")
+            .expect("prompt request");
+        assert!(
+            switch_at < prompt_at,
+            "the switch must be applied before the prompt: {switch_at} vs {prompt_at}"
         );
     }
 

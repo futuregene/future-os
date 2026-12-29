@@ -901,6 +901,11 @@ mod tests {
     /// its job (the lock is what makes it a singleton).
     #[test]
     fn unbootable_instance_metadata_does_not_stop_startup() {
+        // Even migration installs the process-wide AgentService. Its drain
+        // would reject concurrent LLM streams after their HTTP POST succeeded.
+        if crate::test_support::reexec_env_test() {
+            return;
+        }
         let home = crate::test_support::TestHome::new();
         let config = crate::utils::default_config_dir();
         std::fs::create_dir_all(&config).unwrap();

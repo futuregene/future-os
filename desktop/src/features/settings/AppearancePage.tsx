@@ -31,7 +31,7 @@ export function AppearancePage({ bellOnComplete, onToggleBellOnComplete }: {
   const fontSize = useFontSize();
   const railNav = useRailNav();
 
-  const railEntryLabel = (id: RailNavEntryId) => tLayout(`activityRail.${id}`);
+  const railEntryLabel = (id: RailNavEntryId) => id === "council" ? t("council:brand") : tLayout(`activityRail.${id}`);
 
   return (
     <div className="space-y-6">
@@ -126,7 +126,7 @@ export function AppearancePage({ bellOnComplete, onToggleBellOnComplete }: {
             return (
               <SettingsRow
                 key={entry.id}
-                description={entry.id === "apps" ? t("railNav.appsRequires") : undefined}
+                description={entry.id === "council" ? t("railNav.councilRequires") : entry.id === "apps" ? t("railNav.appsRequires") : undefined}
                 title={label}
               >
                 <div className="flex items-center gap-1">

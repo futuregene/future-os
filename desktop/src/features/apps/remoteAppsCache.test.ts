@@ -56,6 +56,19 @@ describe("fetchRemoteApps", () => {
     expect(listRemoteApps).toHaveBeenCalledTimes(4);
   });
 
+  it("a post-mutation refresh supersedes an older pending list, even in the cache", async () => {
+    let finish!: (value: AppsSnapshot) => void;
+    listRemoteApps.mockReturnValueOnce(new Promise((resolve) => {
+      finish = resolve;
+    })).mockResolvedValueOnce(snapshot("After edit"));
+    const earlier = fetchRemoteApps("desktop_a");
+    const refresh = fetchRemoteApps("desktop_a", true);
+    finish(snapshot("Before edit"));
+    await earlier;
+    expect((await refresh).apps[0]?.title).toBe("After edit");
+    expect((await fetchRemoteApps("desktop_a")).apps[0]?.title).toBe("After edit");
+  });
+
   it("can be cleared as a whole or per desktop", async () => {
     listRemoteApps.mockResolvedValue(snapshot("Demo"));
     await fetchRemoteApps("desktop_a");

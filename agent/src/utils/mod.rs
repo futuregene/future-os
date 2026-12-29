@@ -1243,13 +1243,17 @@ mod util_tests {
 
     #[test]
     fn is_future_managed_dir_detects_future_root() {
-        // `home_dir()` reads HOME and `is_future_managed_dir` reads FUTURE_HOME, and every
-        // fixture that redirects either one holds this lock while it does. Taking it here
-        // keeps the two reads on one environment: without it a concurrent `HomeGuard`
-        // section can be entered between them, and the test then compares a path under
-        // the developer's home with a FutureOS root under a temp dir.
-        let _guard = crate::test_support::home_env_lock();
+        // `home_dir()` reads HOME and `is_future_managed_dir` reads FUTURE_HOME. The
+        // fixture owns both values (and holds the process-wide home lock), and the
+        // override is removed so this compares the default root under its own HOME:
+        // an inherited FUTURE_HOME pointing elsewhere must not decide the answer.
+        let fixture = crate::test_support::TestHome::new();
+        let _no_override = crate::test_support::EnvVar::remove("FUTURE_HOME");
         let home = home_dir();
+        assert_eq!(
+            home,
+            crate::sandbox::paths::canonicalize_lenient(fixture.path())
+        );
         assert!(is_future_managed_dir(
             &home
                 .join(".future")
@@ -1428,17 +1432,19 @@ mod util_tests {
 
     #[test]
     fn default_config_dir_exists() {
-        // This is the one accessor here whose value depends on `FUTURE_HOME`
-        // (`default_session_dir`'s assertion only checks its leaf, and
-        // `default_settings_paths_are_valid` checks a filename): a concurrent
-        // test that redirects the root under `test_support::home_env_lock()`
-        // makes `$HOME/.future` become its temp directory, and `.contains(".future")`
-        // then fails for a reason that has nothing to do with this function.
-        // Every other reader of a home-derived path in this crate takes this
-        // lock; this test was the one that did not (observed failing once in a
-        // gate run under parallel load).
-        let _guard = crate::test_support::home_env_lock();
+        // The accessor resolves `FUTURE_HOME`, or `$HOME/.future` when no override
+        // is set. Own both inputs (the fixture takes the process-wide home lock)
+        // and drop the override so an inherited root without `.future` in its path
+        // cannot decide this expectation.
+        let fixture = crate::test_support::TestHome::new();
+        let _no_override = crate::test_support::EnvVar::remove("FUTURE_HOME");
         let dir = default_config_dir();
+        assert_eq!(
+            dir,
+            crate::sandbox::paths::canonicalize_lenient(fixture.path())
+                .join(".future")
+                .join("agent")
+        );
         assert!(dir.to_string_lossy().contains(".future"));
     }
 

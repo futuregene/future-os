@@ -88,7 +88,7 @@ runner `.cmd` 脚本、把原始输出整理成旁证文件的几个分析脚本
 
 生成或校验文档本身的脚本。
 
-- `check-docs.py` — 文档结构检查：目录归属、双语配对、本地链接、wiki 目标与代码围栏。
+- `check-docs.py` — 文档结构检查：目录归属、双语配对、索引语言一致性、本地链接、wiki 目标、脚本路径与代码围栏。
 - `check-channel-matrix.py` — 校验渠道矩阵文档与 provider 注册表的一致性。
 - `generate_models.py` — 拉取模型目录，重新生成内置模型清单与 wiki 模型页。
 

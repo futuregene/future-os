@@ -4,6 +4,7 @@ mod approval;
 mod broadcaster;
 pub(crate) mod commands;
 mod control_plane;
+pub mod council;
 pub use control_plane::ControlPlane;
 mod export_html;
 mod prompt_helpers;
@@ -451,7 +452,14 @@ fn get_state_internal(
 ) -> Option<serde_json::Value> {
     let session = state.get_session(session_id)?;
     let sess = session.read();
+    Some(serde_json::to_value(session_state(state, &sess, requested_run_id)).unwrap_or_default())
+}
 
+fn session_state(
+    state: &AppState,
+    sess: &ServerSession,
+    requested_run_id: Option<&str>,
+) -> payloads::GetStatePayload {
     // Resolve context window: use the cached model registry from AppState.
     // Avoids repeated blocking network I/O from Registry::new() on every poll.
     let registry = state.model_registry.read();
@@ -637,7 +645,7 @@ fn get_state_internal(
 
     // Typed payload (audit item 1): canonical camelCase keys from the
     // GetStatePayload struct.
-    let payload = serde_json::to_value(payloads::GetStatePayload {
+    payloads::GetStatePayload {
         agent_instance_id: state.agent_instance_id.clone(),
         model: sess.model.clone(),
         image_support,
@@ -721,9 +729,7 @@ fn get_state_internal(
         // A blocked journal is otherwise invisible: the session reads as idle
         // and healthy while every prompt fails at the journal flush barrier.
         event_journal_error: sess.broadcaster.persistence_error(),
-    })
-    .unwrap_or_default();
-    Some(payload)
+    }
 }
 
 /// The files one queued prompt carries, as the queue reports them.
