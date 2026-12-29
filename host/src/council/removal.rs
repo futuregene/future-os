@@ -14,9 +14,9 @@ pub(super) fn init(db: &Connection) -> Result<()> {
          CREATE INDEX IF NOT EXISTS council_review_by_session ON council_review_enrolled(session);
          CREATE INDEX IF NOT EXISTS council_review_by_project ON council_review_enrolled(project);
          CREATE INDEX IF NOT EXISTS council_project_origins ON council_receipts(entry_id)
-            WHERE operation IN ('saveProject','createFromSessions');
-         CREATE INDEX IF NOT EXISTS council_streams_by_position ON council_suggested_streams(position);",
-    ).map_err(storage)
+            WHERE operation IN ('saveProject','createFromSessions');",
+    )
+    .map_err(storage)
 }
 
 fn duty_blocked(duties: &[Value], pid: &str, members: &[Value]) -> bool {
@@ -89,7 +89,7 @@ pub(super) fn remove(tx: &Transaction<'_>, req: &Value) -> Result<Value> {
                     .is_some_and(|n| n.trim().to_lowercase() == key)
         });
         suggestions::unlink(tx, pid, unique.then_some(name), &members)?;
-        // DELETE fires the normal binding epoch, page, workstream and learning
+        // DELETE fires the normal binding epoch, page and learning
         // triggers. Keep the revision intact until the ledger's final CAS.
         if tx
             .execute("DELETE FROM council_memberships WHERE project_id=?", [pid])

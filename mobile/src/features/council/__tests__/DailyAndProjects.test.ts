@@ -104,14 +104,15 @@ test("project history stays focused across child routes, with no phantom member 
 test("portrait sources are actual project work, not inferred from a matching name in another project", async () => {
   pages(); const entry = response.entries[0]!;
   response.entries.push({ ...entry, projectId: "other", id: "wrong", title: "Other project" });
-  response.projects[0]!.portrait = { focus: ["Design", "Paper"], workCount: 7, delivered: 2,
+  response.projects[0]!.portrait = { workCount: 7, delivered: 2,
     recent: [entry, { id: "wrong", title: "Other project" }, { id: "not-here", title: "Unloaded idea" }] };
-  await project(); expect(messages()).toContain("Design  ·  Paper"); expect(messages()).toContain("Work 7 · Delivered 2");
+  Object.assign(response.projects[0]!.portrait, { focus: ["Design", "Paper"] });
+  await project(); expect(messages()).not.toContain("Design  ·  Paper"); expect(messages()).toContain("Work 7 · Delivered 2");
   expect(messages()).toContain("Source not loaded"); expect(messages()).not.toContain("not-here");
   expect(tree.root.findAllByProps({ accessibilityLabel: "Source · Other project" })).toHaveLength(0);
   checkPressFeedback("Source · Spring page proofs");
   await press("Source · Spring page proofs"); expect(action("View project")).toBeDefined(); await press("Back");
-  await press("Cover 1"); expect(messages()).not.toContain("Unloaded idea"); expect(mutations()).toEqual([]);
+  expect(messages()).toContain("Unloaded idea"); expect(mutations()).toEqual([]);
 });
 
 test("protected filing only offers visible idle non-members and requires a live, one-shot, informed confirmation", async () => {

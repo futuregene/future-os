@@ -139,28 +139,16 @@ fn only_clean_short_evidence_and_complete_unique_answers() {
 }
 
 #[test]
-fn optional_directions_cannot_change_or_cross_assignments() {
+fn request_and_response_are_limited_to_project_assignments() {
     let docs = (1..=5).map(doc).collect::<Vec<_>>();
     let inputs = docs.iter().collect::<Vec<_>>();
     let mut answer = json!({"projects":[["OrbitDesk","layout"],["Maps","navigation"]], "by_id":{"1":1,"2":1,"3":1,"4":2,"5":0}});
-    assert!(decode(&answer.to_string(), &inputs)
-        .unwrap()
-        .streams
-        .is_empty());
-    answer["directions"] = json!([
-        ["手机排版", [1, 2]],
-        ["跨项目", [1, 2, 4]],
-        ["已暂缓", [2, 3, 5]],
-        ["假编号", [1, 0, 99]],
-        ["移动端", [3, 3]],
-        ["收起", [1, 2]],
-        null,
-        ["/secret/file", [1, 2]]
-    ]);
     let plan = decode(&answer.to_string(), &inputs).unwrap();
     assert_eq!(plan.groups[0].ids.len(), 3);
-    assert_eq!(plan.streams.len(), 2);
-    assert_eq!(plan.streams[&docs[0].id], ["手机排版"]);
+    assert_eq!(plan.groups[1].ids, [docs[3].id.clone()]);
+    assert!(!GOAL.contains("directions"));
+    answer["directions"] = json!([["Other", [1, 2]]]);
+    assert!(decode(&answer.to_string(), &inputs).is_none());
 }
 
 #[tokio::test]

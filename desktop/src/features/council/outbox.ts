@@ -69,7 +69,6 @@ export function lockKey(change: CouncilMutation) {
     case "setDecider":
     case "setAutoOrganize":
     case "createFromSessions": return JSON.stringify([change.op]);
-    case "workstream": return JSON.stringify([change.op, change.projectId]);
     case "saveProject": return JSON.stringify([change.op, change.id]);
     case "savePolicy": return JSON.stringify([change.op, change.policy.revision, change.policy.frozen]);
     case "feedback": return JSON.stringify([change.op, change.sourceId, change.revision]);

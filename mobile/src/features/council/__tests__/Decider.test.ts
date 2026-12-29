@@ -39,7 +39,7 @@ it("only enables Decider by explicit informed consent, versioned separately from
   await act(async () => control()!.onValueChange(true)); expect(mutations()).toEqual([]);
   const alert = jest.mocked(AppAlert.alert).mock.calls[0]!;
   expect(alert[0]).toBe("Enable Decider?");
-  for (const fact of ["Studio", "history scans", "automatic filing", "cleaned workspace names, titles", "excerpts from your requests", "project names, goals, descriptions", "workstream names", "Future platform", "account credits"]) expect(alert[1]).toContain(fact);
+  for (const fact of ["Studio", "history scans", "automatic filing", "cleaned workspace names, titles", "excerpts from your requests", "project names, goals and descriptions", "Future platform", "account credits"]) expect(alert[1]).toContain(fact);
   for (const text of [alert[1], messages()]) {
     expect(text).toContain("without a suggestion request");
     expect(text).toContain("eligible models for new work");

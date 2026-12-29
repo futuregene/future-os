@@ -155,7 +155,7 @@ test("removing a merged suggestion confirms the full original row, never its edi
   const shot = await scanDemo("ready"); const confirm = dialogs();
   await mount(screen()); await tab(1); api.mockImplementationOnce(shot).mockImplementationOnce(shot); await flush();
   expect(has("council-dismiss-suggestion-0")).toBe(true);
-  await press("New · FutureOS · 93 chats"); expect(messages()).toContain("Mobile experience · Remote connections");
+  await press("New · FutureOS · 93 chats"); expect(messages()).not.toContain("Mobile experience · Remote connections");
   await input("Project name", "Renamed"); await press("FutureOS · Work notes 93");
   await press("New · Renamed · 92 chats");
   expect(field("Project name")).toBeUndefined();
@@ -194,7 +194,7 @@ test("only a detachable project can be removed with sessions, with a revision-bo
   expect(action("Delete project").props.disabled).toBe(false);
   await press("Delete project"); expect(mutations()).toEqual([]);
   const detail = jest.mocked(AppAlert.alert).mock.calls.at(-1)![1];
-  expect(detail).toContain("grouping, workstreams and project memory"); expect(detail).toContain("Conversations and files will be kept");
+  expect(detail).toContain("grouping and project memory"); expect(detail).toContain("Conversations and files will be kept");
   setResponse({ ...response, projects: [{ ...project, revision: 2, detachable: true }] }); await more("refresh");
   await confirm(); expect(mutations()).toEqual([]);
   await press("Delete project"); setResponse({ ...response, projects: [], discovery: scan("ready") });
@@ -442,7 +442,7 @@ test("the initial minimum applies to distinct checked, stamped sessions, never t
   ] })]);
 });
 
-test("an existing project gets a named, non-editable addition with exact scope and no workstream metadata in the write", async () => {
+test("an existing project gets a named, non-editable addition with exact scope", async () => {
   const confirm = dialogs();
   const shot = councilShotRequest(false, "?councilDiscovery=1");
   setResponse(await shot("mac", { op: "snapshot", scopeId: "shot" }));
@@ -450,7 +450,7 @@ test("an existing project gets a named, non-editable addition with exact scope a
   api.mockResolvedValueOnce(await shot("mac", { op: "discoverProjects", action: "poll", generation: "sample", scopeId: "shot" }));
   await flush();
   await press("Add to Trail journal · 1 chat");
-  expect(messages()).toMatch(/Suggested workstreams\s+·\s+Print/);
+  expect(messages()).toContain("Spring paper stock");
   expect(field("Project name")).toBeUndefined(); expect(action("Create project")).toBeUndefined();
   expect(action("Add to Trail journal").props.disabled).toBe(false);
   await press("Add to Trail journal"); expect(mutations()).toEqual([]);

@@ -125,8 +125,8 @@ async fn deliberate_backfill_is_review_only_until_one_atomic_confirmation() {
 #[tokio::test]
 async fn optional_service_abstains_and_a_later_revision_can_join_a_manual_project() {
     let _home = TestHome::new("decider-follow");
-    let (server, mock, scope, who, p) = setup().await;
-    let mut db = open(&who.path).unwrap();
+    let (server, mock, scope, who, _) = setup().await;
+    let db = open(&who.path).unwrap();
     allow(&scope).await;
     db.execute_batch(
         "UPDATE council_discovery SET state='ready';UPDATE council_organizer SET enabled=1",
@@ -181,21 +181,18 @@ async fn optional_service_abstains_and_a_later_revision_can_join_a_manual_projec
         ledger::membership(&db).unwrap()["projects"][0]["sessionIds"],
         json!(["s"])
     );
-    mutate(&mut db,|tx|workstreams::apply(tx,&json!({"op":"workstream","action":"create","requestId":"test","name":"Print","revision":1,"projectId":p["id"]}))).unwrap();
-    fresh();
+    let reads = mock.requests_of("get_session_entries").len();
     due(&db);
     mock.default_data("get_session_presence", presence(9));
-    choose(&server, 1, Some(0));
     crate::council::discovery::organize::tick(&who)
         .await
         .unwrap();
-    let mut view = ledger::membership(&db).unwrap();
-    workstreams::enrich(&db, &mut view).unwrap();
+    assert_eq!(mock.requests_of("get_session_entries").len(), reads);
+    assert_eq!(calls(&server).len(), 3);
     assert_eq!(
-        view["projects"][0]["workstreams"][0]["sessionIds"],
+        ledger::membership(&db).unwrap()["projects"][0]["sessionIds"],
         json!(["s"])
     );
-    assert_eq!(calls(&server).len(), 4);
     sign_out().await;
 }
 

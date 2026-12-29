@@ -4,37 +4,9 @@ use super::*;
 use sha2::{Digest, Sha256};
 
 pub(super) fn init(db: &Connection) -> Result<()> {
-    // This table also marks the transition from per-chat keywords to a
-    // project summary. Only tidy provisional labels, never established projects.
-    if db
-        .table_exists(None, "council_discovery_key")
-        .map_err(storage)?
-    {
-        return Ok(());
-    }
-    let tx = db.unchecked_transaction().map_err(storage)?;
-    if !tx
-        .table_exists(None, "council_discovery_key")
-        .map_err(storage)?
-    {
-        tx.execute_batch("CREATE TABLE council_discovery_key(singleton INTEGER PRIMARY KEY CHECK(singleton=1), fingerprint BLOB NOT NULL);
-            CREATE TRIGGER council_discovery_forget_key AFTER DELETE ON council_suggestions
-            BEGIN DELETE FROM council_discovery_key; END;").map_err(storage)?;
-        let ready:bool=tx.query_row("SELECT state='ready' AND NOT EXISTS(SELECT 1 FROM council_find) FROM council_discovery",[],|r|r.get(0)).map_err(storage)?;
-        if ready {
-            let mut prior = snapshot(&tx)?;
-            directions::compact(&mut prior);
-            for id in prior.groups.iter().flat_map(|g| &g.ids) {
-                let labels = prior.streams.get(id).map(Vec::as_slice).unwrap_or_default();
-                tx.execute(
-                    "UPDATE council_suggested_streams SET names=? WHERE session=?",
-                    params![json!(labels).to_string(), id],
-                )
-                .map_err(storage)?;
-            }
-        }
-    }
-    tx.commit().map_err(storage)
+    db.execute_batch("CREATE TABLE IF NOT EXISTS council_discovery_key(singleton INTEGER PRIMARY KEY CHECK(singleton=1), fingerprint BLOB NOT NULL);
+        CREATE TRIGGER IF NOT EXISTS council_discovery_forget_key AFTER DELETE ON council_suggestions
+        BEGIN DELETE FROM council_discovery_key; END;").map_err(storage)
 }
 
 pub(super) fn key(
@@ -100,16 +72,11 @@ fn load(db: &Connection, generation: &str, key: &[u8]) -> Result<Option<planner:
 
 fn snapshot(db: &Connection) -> Result<planner::Plan> {
     let mut plan = planner::Plan::default();
-    let mut q = db.prepare("SELECT g.name,s.session,s.names FROM council_suggestions g JOIN council_suggested_streams s USING(position) ORDER BY g.position,s.rowid").map_err(storage)?;
+    let mut q = db.prepare("SELECT g.name,s.session FROM council_suggestions g JOIN council_suggestion_members s USING(position) ORDER BY g.position,s.rowid").map_err(storage)?;
     let mut rows = q.query([]).map_err(storage)?;
     while let Some(row) = rows.next().map_err(storage)? {
         let name: String = row.get(0).map_err(storage)?;
         let session: String = row.get(1).map_err(storage)?;
-        let raw: String = row.get(2).map_err(storage)?;
-        plan.streams.insert(
-            session.clone(),
-            serde_json::from_str(&raw).map_err(|_| STORAGE)?,
-        );
         if plan.groups.last().is_none_or(|g| g.name != name) {
             plan.groups.push(cluster::Group {
                 name,
@@ -124,20 +91,6 @@ fn snapshot(db: &Connection) -> Result<planner::Plan> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn upgrade_tidies_pending_labels_without_a_paid_rescan() {
-        let db = crate::council::open(std::path::Path::new(":memory:")).unwrap();
-        db.execute_batch(r#"DROP TRIGGER council_discovery_forget_key; DROP TABLE council_discovery_key;
-            UPDATE council_discovery SET state='ready';
-            INSERT INTO council_suggestions VALUES(0,'Atlas','[]'),(1,'Atlas','[]');
-            INSERT INTO council_suggested_streams VALUES('s',0,'["手机排版","时候","读凭据"]'),('t',1,'["收起","读凭据","手机排版","孤立片段"]');"#).unwrap();
-        init(&db).unwrap();
-        init(&db).unwrap();
-        let plan = snapshot(&db).unwrap();
-        assert_eq!(plan.groups[0].ids, ["s", "t"]);
-        assert_eq!(plan.streams["s"], ["手机排版"]);
-        assert_eq!(plan.streams["t"], ["手机排版"]);
-    }
     #[test]
     fn only_the_same_full_input_can_reuse_reviewed_batches() {
         let mut db = crate::council::open(std::path::Path::new(":memory:")).unwrap();
@@ -160,7 +113,6 @@ mod tests {
                 title: "Topic".into(),
                 turns: vec!["private source".to_string()],
                 workspace: None,
-                fixed: None,
                 incremental: false,
             });
         }
@@ -170,7 +122,6 @@ mod tests {
                 name: "Atlas".into(),
                 ids: inv.docs.iter().map(|d| d.id.clone()).collect(),
             }],
-            streams: HashMap::from([("s00".into(), vec!["Mobile design".into()])]),
         };
         let counts = Counts {
             method: Some("defaultModel".into()),
@@ -193,7 +144,6 @@ mod tests {
         let plan = load(&db, &next, &digest).unwrap().unwrap();
         assert_eq!(plan.groups.len(), 1);
         assert_eq!(plan.groups[0].ids.len(), 67);
-        assert_eq!(plan.streams["s00"], ["Mobile design"]);
         assert_ne!(digest, key("a", 2, "other", &inv, &review));
         assert_ne!(digest, key("a", 3, "model", &inv, &review));
         assert_ne!(digest, key("b", 2, "model", &inv, &review));

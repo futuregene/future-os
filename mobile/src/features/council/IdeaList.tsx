@@ -22,7 +22,7 @@ function distinct(group: Suggestion) {
     else if (councilSessionStamp(previous) !== councilSessionStamp(session)) byId.set(session.id, { ...previous, submitStamp: undefined, assignStamp: undefined });
   }
   const sessions = [...byId.values()];
-  const key = JSON.stringify([group.generation, group.projectId, group.projectRevision, group.name, group.workstreams,
+  const key = JSON.stringify([group.generation, group.projectId, group.projectRevision, group.name,
     sessions.map(x => [x.id, councilSessionStamp(x)])]);
   return { ...group, sessions, key };
 }
@@ -79,7 +79,7 @@ export function IdeaList({ c, groups, generation, minNewSessions, stale, toolbar
     {bulk && collision && <Text style={s.warn}>{w("项目名称重复，请改名。", "Choose different project names.")}</Text>}
     {rows.map((row, index) => {
       const { group, edit, title, adding, changed, duplicate, minimum, selected, large, unsupported, invalid, input } = row;
-      const { key, sessions, workstreams } = group;
+      const { key, sessions } = group;
       const open = review.open === key;
       const label = adding ? w(`加入「${title}」`, `Add to ${title}`) : w(`新建 · ${input.name || group.name}`, `New · ${input.name || group.name}`);
       const size = row.versioned || edit.excluded.length ? selected.length : sessions.length;
@@ -129,7 +129,6 @@ export function IdeaList({ c, groups, generation, minNewSessions, stale, toolbar
         {open && <Card>
           {!adding && <Field label={w("项目名称", "Project name")} value={title} onChangeText={name => update({ name })} maxLength={120} />}
           {changed && <Text style={s.warn}>{w("项目已变更或暂停，请先核对。", "Project changed or paused. Refresh before adding conversations.")}</Text>}
-          {!!workstreams?.length && <Text style={s.hint}>{w("建议方向", "Suggested workstreams")} · {workstreams.join(" · ")}</Text>}
           {duplicate && <Text style={s.warn}>{w("已有同名项目，请换个名称。", "That project name is already in use.")}</Text>}
           {minimum > 1 && selected.length < minimum && <Text style={s.warn}>{w(`请至少选择 ${minimum} 段会话。`, `Select at least ${minimum} chats.`)}</Text>}
           {unsupported && <Text style={s.warn}>{w("请先更新工作电脑上的应用。", "Update the app on your computer first.")}</Text>}

@@ -982,7 +982,7 @@ describe("council decisions and evidence", () => {
     expect(detail.textContent).not.toContain(en.steer.timeline);
   });
 
-  it("keeps memory, workstream management, participation and paging out of project detail", async () => {
+  it("keeps memory, participation and paging out of project detail", async () => {
     local.phasePreferences = [{ projectId: "issue", phase: "review", participation: "lead", revision: 3 }];
     await render();
     await click("Projects");
@@ -992,7 +992,6 @@ describe("council decisions and evidence", () => {
     expect(detail.textContent).not.toContain(en.participate);
     expect(detail.textContent).not.toContain(en.phasePrefs);
     expect(detail.textContent).not.toContain(en.memory);
-    expect(detail.textContent).not.toContain(en.stream.manage);
   });
 
   it("loads the selected project scope without exposing host-local memory or participation controls", async () => {
@@ -1820,92 +1819,33 @@ describe("work settings", () => {
   });
 });
 
-describe("project workstreams", () => {
-  const all = "[data-workstream='']";
-  const layout = "[data-workstream='layout']";
-  const routes = "[data-workstream='routes']";
-  const selected = () => find(".cc-streams [aria-pressed=true]").dataset.workstream;
-  async function open() {
-    await render();
-    await click("Projects");
-    await openProject();
-  }
-
-  it("counts each current conversation once and restores the filter, position and draft after reading a session or brief", async () => {
-    const project = local.projects[0]!;
-    project.workstreams![0]!.sessionIds.push("cover", "search");
-    project.workstreams!.push({ id: "empty", name: "Empty", sessionIds: ["gone"] });
-    project.sessionIds.push("other");
-    local.sessions.push({ ...local.sessions[0]!, id: "other", title: "Unsorted", question: { ...local.sessions[0]!.question!, title: "Unsorted question" } });
-    local.entries.push({ ...local.entries[1]!, id: "other-result", title: "Unsorted result", sessionId: "other" });
-    await open();
-    expect(selected()).toBe("");
-    expect([all, layout, routes].map(s => find(s).lastChild!.textContent)).toEqual(["3", "1", "2"]);
-    expect(find(".cc-detail").textContent).toContain("Unsorted question");
-    expect(find(".cc-detail").textContent).toContain("Unsorted result");
-    await tap(layout);
-    expect(find(".cc-detail").textContent).not.toContain("Unsorted");
-    expect(find(".cc-history").children).toHaveLength(1);
-    expect(find(".cc-history").textContent).toContain("Page design · Route stories");
-    expect(find(".cc-detail").textContent).toContain(local.entries[1]!.title);
-    await change(text, "Keep this draft");
-    find(".cc-scroll").scrollTop = 123;
-    await tap(".cc-history button");
-    expect(container.querySelector(".cc-session-streams, .cc-stream-manager")).toBeNull();
-    await click("Back");
-    expect(selected()).toBe("layout");
-    expect(find(".cc-scroll").scrollTop).toBe(123);
-    expect(find<HTMLTextAreaElement>(text).value).toBe("Keep this draft");
-    await tap(".cc-detail > .cc-item:nth-of-type(2)");
-    expect(find(".cc-brief h1").textContent).toBe(local.sessions[0]!.question!.title);
-    await click("Back");
-    expect(selected()).toBe("layout");
-    await tap(routes);
-    expect(find(".cc-history").children).toHaveLength(2);
-    await tap("[data-workstream='empty']");
-    expect(find(".cc-detail").querySelector(".cc-item")).toBeNull();
-    expect(find(".cc-history").textContent).toBe(en.stream.empty);
-    await tap(all);
-    expect(find(".cc-history").textContent).toContain("Unsorted");
-    expect(mutations()).toEqual([]);
-  });
-
-  it("drops a stale automatic filter without moving the project and never leaks filters across hosts", async () => {
-    const project = local.projects[0]!;
-    await open();
-    await tap(layout);
-    project.workstreams!.shift();
-    project.workstreamRevision = 7;
-    await click("Refresh");
-    expect(selected()).toBe("");
-    expect(find(".cc-history").textContent).toContain(local.sessions[0]!.title);
-    expect(container.querySelector(".cc-stream-manager, .cc-session-streams")).toBeNull();
-    await change(host, peerKey(device));
-    await click("Projects");
-    await openProject(remote.projects[0]);
-    expect(selected()).toBe("");
-    expect(mutations()).toEqual([]);
-  });
-
-  it("keeps filters local to each host without storing names", async () => {
-    await open();
-    await tap(layout);
-    await change(host, peerKey(device));
-    await click("Projects");
-    await openProject(remote.projects[0]);
-    expect(selected()).toBe("");
-    expect(JSON.stringify(localStorage)).not.toContain("Page design");
-    expect(mutations()).toEqual([]);
-  });
-
-  it("hides filtering and membership on old hosts even if names remain in a partial projection", async () => {
-    delete local.projects[0]!.workstreamRevision;
-    await open();
-    expect(container.querySelector(".cc-streams, .cc-stream-manager")).toBeNull();
-    expect(find(".cc-history").textContent).not.toContain("Page design");
-    await tap(".cc-history button:last-child");
-    expect(container.querySelector(".cc-session-streams")).toBeNull();
-  });
+it("shows all project members, questions and results even with legacy labels, and keeps the draft on return", async () => {
+  const project = local.projects[0]!;
+  Object.assign(project, { workstreamRevision: 4, workstreams: [{ id: "layout", name: "Old label", sessionIds: ["cover", "search"] }] });
+  project.sessionIds.push("other");
+  local.sessions.push({ ...local.sessions[0]!, id: "other", title: "Unsorted", question: { ...local.sessions[0]!.question!, title: "Unsorted question" } });
+  local.entries.push({ ...local.entries[1]!, id: "other-result", title: "Unsorted result", sessionId: "other" });
+  await render();
+  await click(en.projects);
+  await openProject();
+  const detail = find(".cc-detail");
+  expect(detail.querySelector("[data-workstream]")).toBeNull();
+  expect(detail.textContent).not.toContain("Old label");
+  expect(detail.textContent).toContain("Unsorted question");
+  expect(detail.textContent).toContain("Unsorted result");
+  expect(detail.textContent).toContain(local.entries[1]!.title);
+  const history = find(".cc-history");
+  expect(history.textContent).not.toContain(local.sessions[1]!.title);
+  for (const session of local.sessions.filter(item => project.sessionIds.includes(item.id)))
+    expect(history.textContent).toContain(session.title);
+  await change(text, "Keep this draft");
+  find(".cc-scroll").scrollTop = 123;
+  await tap(".cc-history button:last-child");
+  expect(find(".cc-detail h1").textContent).toBe("Unsorted");
+  await click(en.back);
+  expect(find(".cc-scroll").scrollTop).toBe(123);
+  expect(find<HTMLTextAreaElement>(text).value).toBe("Keep this draft");
+  expect(mutations()).toEqual([]);
 });
 
 describe("projects, delivered work and care", () => {
@@ -2834,7 +2774,7 @@ describe("desktop Council screenshot fixtures", () => {
     const projectId = saved.receipt!.entryId!;
     const request = { op: "discoverProjects", scopeId, action: "restart", generation: "spring" } as const;
     const existing = read({ ...request, projectId: "issue", projectRevision: 2 });
-    expect(existing.discovery?.groups[0]?.workstreams).toContain("Page design");
+    expect(existing.discovery?.groups[0]).toMatchObject({ projectId: "issue", projectRevision: 2 });
     const scoped = read({ ...request, projectId, projectRevision: 1, generation: existing.discovery!.generation });
     expect(scoped.discovery?.targetId).toBe(projectId);
     expect(scoped.discovery?.groups[0]?.name).toBe("Trail map");
@@ -4356,7 +4296,7 @@ describe("history discovery", () => {
       expect(mutations()).toEqual([]);
       await click(en.cancel);
       await tap(".cc-idea-toggle");
-      expect(find(".cc-idea").textContent).toContain("Mobile experience · Remote connections");
+      expect(find(".cc-idea").textContent).not.toContain("Mobile experience · Remote connections");
       await change(".cc-idea input", "Renamed");
       await tap(".cc-idea input[type=checkbox]");
       await tap(".cc-idea-toggle");
@@ -4416,7 +4356,7 @@ describe("history discovery", () => {
     await click(en.refresh);
     await click(en.removeProject);
     expect(find(".cc-detail").textContent).toContain("Conversations and files are kept.");
-    expect(find(".cc-detail").textContent).toContain("project grouping, workstreams and project memory");
+    expect(find(".cc-detail").textContent).toContain("project grouping and project memory");
     project.revision++;
     await click(en.refresh);
     expect(container.textContent).not.toContain(`Confirm: ${en.removeProject}`);
@@ -4777,7 +4717,7 @@ describe("history discovery", () => {
     expect(find(".cc-discovery").textContent).toContain(en.scan.none);
   });
 
-  it.each(["en", "zh"])("previews the %s demo directions and confirms the exact existing project, revision and generation", async (lang) => {
+  it.each(["en", "zh"])("previews the %s demo conversations and confirms the exact existing project, revision and generation", async (lang) => {
     const original = window.location.href;
     try {
       window.history.replaceState({}, "", `?council=1&lang=${lang}&suggestions=1`);
@@ -4793,7 +4733,7 @@ describe("history discovery", () => {
     const project = local.projects[0]!;
     const label = `Add to ${project.name} (1)`;
     await tap(".cc-idea-toggle");
-    expect(find(".cc-idea").textContent).toContain(project.workstreams!.map(s => s.name).join(" · "));
+    expect(find(".cc-idea").textContent).toContain(local.discovery!.groups[0]!.sessions[0]!.title);
     expect(find(".cc-idea").querySelector("input:not([type=checkbox])")).toBeNull();
     await click(label);
     expect(mutations()).toEqual([]);

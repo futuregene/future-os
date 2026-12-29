@@ -8,10 +8,6 @@ export function councilScene(zh: boolean): CouncilSnapshot {
   return {
     signedIn: true, enabled: true, scopeId: "shot", agentAvailable: true,
     projects: [{ id: "atlas", name: zh ? "山行编辑部" : "Trail journal", revision: 1, sessionIds: ["cover", "press"], participation: "explore", paused: false,
-      workstreamRevision: 4, workstreams: [
-        { id: "design", name: zh ? "封面" : "Cover", sessionIds: ["cover"] },
-        { id: "print", name: zh ? "印刷" : "Print", sessionIds: ["cover", "press"] },
-      ], manualWorkstreams: ["press"],
       goal: zh ? "定下春刊的封面和印刷规范" : "Choose the spring cover and print specification", description: "", brief: zh ? "先看样刊，不直接付印。" : "Review a proof before printing." }],
     sessions: [
       { id: "cover", title: zh ? "春刊封面" : "Cover design", status: "waiting", cwd: "Editorial", updatedAtMs: now,
@@ -55,7 +51,6 @@ export function councilFleetHost(zh: boolean, desktopId: string, edition: "sprin
     project.participation = "decisions";
     project.goal = zh ? "完成夏刊摄影特辑的选片和配色" : "Select photos and colors for the summer issue";
     project.brief = zh ? "保留原片，先做低分辨率预览。" : "Keep the originals and preview at low resolution.";
-    project.workstreams![1]!.name = zh ? "调色" : "Color";
     cover.title = zh ? "夏刊选片" : "Summer photo selection";
     cover.question = {
       id: "cover-1", mode: "single", phase: "plan", title: zh ? "夏刊头图用哪张照片？" : "Which photo should lead the summer issue?",
@@ -123,7 +118,6 @@ function nextExample(scene: CouncilSnapshot) {
   for (const project of scene.projects) {
     const work = scene.entries.filter(entry => entry.projectId === project.id && entry.kind === "work");
     project.portrait = {
-      focus: (project.workstreams ?? []).slice().sort((a, b) => b.sessionIds.length - a.sessionIds.length).map(stream => stream.name),
       recent: work.slice(0, 3).map(({ id, title }) => ({ id, title })),
       workCount: work.length,
       delivered: work.filter(entry => entry.status === "verified" || entry.status === "delivered").length,
@@ -272,7 +266,6 @@ export function councilShotRequest(zh: boolean, search = globalThis.window?.loca
       if (scene.defaultDiscovery && !request.projectId) {
         const generation = request.action === "poll" ? request.generation : discovery.generation;
         const batch = (name: string, length: number, offset = 0) => ({ name, generation,
-          workstreams: name === "FutureOS" ? (zh ? ["移动端体验", "远程连接"] : ["Mobile experience", "Remote connections"]) : undefined,
           sessions: Array.from({ length }, (_, i) => {
             const id = `${name}-${offset + i + 1}`;
             const examples = zh ? ["优化手机端会话列表", "修复断线重连", "调整输入框高度", "配对后同步会话"]
@@ -287,7 +280,7 @@ export function councilShotRequest(zh: boolean, search = globalThis.window?.loca
         return { ...scene, discovery: { ...discovery, generation, state: "ready", total: 117, processed: 117, count: 7, pages: 2, page, minNewSessions: 3, groups } };
       }
       return { ...scene, discovery: { ...discovery, groups: [{ name: project.name, projectId: project.id,
-        projectRevision: project.revision, generation: discovery.generation, workstreams: [zh ? "印刷" : "Print"],
+        projectRevision: project.revision, generation: discovery.generation,
         sessions: [{ id: "paper", cwd: "Editorial", status: "idle", title: zh ? "春刊纸张选择" : "Spring paper stock",
           submitStamp: "sample-paper", updatedAtMs: scene.sessions[0]!.updatedAtMs }] }] } };
     }

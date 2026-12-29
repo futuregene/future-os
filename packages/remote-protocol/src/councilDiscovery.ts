@@ -37,7 +37,6 @@ export async function collectCouncilDiscovery(
         groups.set(key, { ...group, sessions: [...group.sessions] });
       } else {
         prev.sessions.push(...group.sessions);
-        prev.workstreams = [...new Set([...(prev.workstreams ?? []), ...(group.workstreams ?? [])])];
       }
     }
   }

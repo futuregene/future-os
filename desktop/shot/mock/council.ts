@@ -43,11 +43,6 @@ export function exampleCouncil(host: string, en: boolean): CouncilSnapshot {
         brief: say("沿用已确认的内页版式。", "Keep the approved page layout."),
         participation: "explore",
         paused: false,
-        workstreamRevision: 5,
-        workstreams: [
-          { id: "layout", name: say("版式设计", "Page design"), sessionIds: ["cover"] },
-          { id: "routes", name: say("路线采编", "Route stories"), sessionIds: ["ridge", "cover"] },
-        ],
       },
       { id: "store", name: shop, revision: 1, sessionIds: ["search"], goal: say("改善订单搜索，不改变匹配结果", "Improve search without changing matches"), description: "", brief: "", participation: "decisions", paused: false },
     ],
@@ -238,7 +233,6 @@ function nextExample(state: CouncilSnapshot, en: boolean) {
     const entries = state.entries.filter(entry => entry.projectId === project.id && (entry.kind === "work" || entry.kind === "idea"));
     const work = entries.filter(entry => entry.kind === "work");
     project.portrait = {
-      focus: (project.workstreams ?? []).slice().sort((a, b) => b.sessionIds.length - a.sessionIds.length).map(stream => stream.name),
       recent: entries.slice(0, 3).map(({ id, title }) => ({ id, title })),
       workCount: work.length,
       delivered: work.filter(entry => entry.status === "verified" || entry.status === "delivered").length,
@@ -388,22 +382,20 @@ export function councilShot(input: CouncilRequest, host = "local"): CouncilSnaps
         stale: 0,
         page: 0,
         pages: 1,
-        groups: [{ name: project.name, projectId: project.id, projectRevision: project.revision, generation: "spring", workstreams: project.workstreams!.map(s => s.name), sessions: [session] }],
+        groups: [{ name: project.name, projectId: project.id, projectRevision: project.revision, generation: "spring", sessions: [session] }],
       };
     }
     if (state.addSuggestedProjects) {
       const en = params.get("lang") === "en";
       const scan = state.discovery!;
       state.sessions.push({ id: "mix", title: en ? "Balance interview levels" : "调整访谈音量", cwd: "audio", updatedAtMs: state.sessions[0]!.updatedAtMs, status: "idle", submitStamp: "mix-v1" });
-      state.projects.push({ id: "podcast", name: en ? "Podcast production" : "播客制作", sessionIds: ["mix"], detachable: true, revision: 1, participation: "decisions", paused: false, goal: "", description: "", brief: "", workstreamRevision: 1, workstreams: [{ id: "edit", name: en ? "Editing" : "音频剪辑", sessionIds: ["mix"] }] });
-      const directions = en ? ["Mobile experience", "Remote connections", "Desktop navigation"] : ["移动端体验", "远程连接", "桌面导航"];
+      state.projects.push({ id: "podcast", name: en ? "Podcast production" : "播客制作", sessionIds: ["mix"], detachable: true, revision: 1, participation: "decisions", paused: false, goal: "", description: "", brief: "" });
       const batch = (name: string, size: number, offset = 0) => ({
         name,
-        workstreams: name === "FutureOS" ? directions : undefined,
         generation: scan.generation,
         sessions: Array.from({ length: size }, (_, i) => {
           const id = `${name}-${offset + i + 1}`;
-          const topic = name === "FutureOS" ? directions[(offset + i) % directions.length] : en ? "Design review" : "设计评审";
+          const topic = en ? "Design review" : "设计评审";
           return { id, title: `${name} · ${topic} ${offset + i + 1}`, cwd: name, updatedAtMs: state.sessions[0]!.updatedAtMs, status: "idle" as const, submitStamp: `${id}-v1` };
         }),
       });
@@ -540,7 +532,7 @@ export function councilShot(input: CouncilRequest, host = "local"): CouncilSnaps
     state.autoOrganize = state.organizeLocalOnly = true;
   if (input.op === "saveProject" && !input.id) {
     const { name, description, goal, brief, paused } = input;
-    state.projects.unshift({ id: `project-${state.projects.length}`, name, goal, description, brief, paused, sessionIds: [], revision: 1, participation: "decisions", workstreamRevision: 0 });
+    state.projects.unshift({ id: `project-${state.projects.length}`, name, goal, description, brief, paused, sessionIds: [], revision: 1, participation: "decisions" });
   }
   if (input.op === "discoverProjects" && state.defaultDiscovery && input.action !== "poll") {
     const scan = state.discovery!;
@@ -553,8 +545,8 @@ export function councilShot(input: CouncilRequest, host = "local"): CouncilSnaps
     scan.generation = `${scan.generation}-next`;
     scan.targetId = input.projectId;
     scan.groups = scan.groups.map(group => state.addSuggestedProjects && !input.projectId
-      ? { name: group.sessions[0]!.cwd, sessions: group.sessions, generation: scan.generation, workstreams: group.workstreams }
-      : { ...group, generation: scan.generation, name: project.name, projectId: project.id, projectRevision: project.revision, workstreams: project.workstreams?.map(s => s.name) });
+      ? { name: group.sessions[0]!.cwd, sessions: group.sessions, generation: scan.generation }
+      : { ...group, generation: scan.generation, name: project.name, projectId: project.id, projectRevision: project.revision });
   }
   if (input.op === "dismissSuggestion" && state.canDismissSuggestions && state.discovery?.generation === input.generation) {
     const scan = state.discovery;
@@ -570,7 +562,7 @@ export function councilShot(input: CouncilRequest, host = "local"): CouncilSnaps
     for (const group of input.op === "createFromSessions" ? [input] : input.groups) {
       let project = state.projects.find(p => p.id === group.projectId);
       if (!project) {
-        project = { id: `project-${state.projects.length}`, name: group.name, goal: "", description: "", brief: "", paused: false, sessionIds: [], revision: 0, participation: "decisions", workstreamRevision: 0, detachable: true };
+        project = { id: `project-${state.projects.length}`, name: group.name, goal: "", description: "", brief: "", paused: false, sessionIds: [], revision: 0, participation: "decisions", detachable: true };
         state.projects.unshift(project);
       }
       const ids = new Set(group.sessions.map(s => s.id));
