@@ -10,6 +10,7 @@ mod context;
 mod handoff;
 mod quick;
 mod returns;
+mod review;
 mod scheduler;
 pub(super) use handoff::Handoff;
 mod store;
@@ -113,6 +114,10 @@ pub(super) enum Route {
         work: Value,
         session: Value,
     },
+    Revise {
+        work: Value,
+        session: Value,
+    },
     FollowUp {
         work: Value,
         session: Value,
@@ -184,6 +189,7 @@ pub(super) async fn send(who: &Account, req: Value) -> Result<(Value, Option<Tur
                 | "revision"
                 | "automatic"
                 | "routing"
+                | "review"
         )
     }) {
         return Err(INVALID.into());
@@ -213,6 +219,7 @@ pub(super) async fn send(who: &Account, req: Value) -> Result<(Value, Option<Tur
         let project = if req.get("projectId").is_some() {Some(field(&req,"projectId")?.to_owned())} else {store::quote_project(tx,&refs)?};
         if let Some(pid) = &project { active_project(&ledger::membership(tx)?,pid)?; }
         let quotes = store::quotes(tx, &refs, project.as_deref())?;
+        let review = review::admit(tx, &req, project.as_deref())?;
         let id = format!("chat:{}",Uuid::new_v4());
         let recent = context::recent(tx,project.as_deref())?;
         let at = now();
@@ -221,11 +228,14 @@ pub(super) async fn send(who: &Account, req: Value) -> Result<(Value, Option<Tur
            VALUES(?1,'user',?2,?3,?4,1,?5,'[]','pending',?6)",params![id,text,at,project,refs.to_string(),request]).map_err(storage)?;
         let receipt=json!({"status":"saved","entryId":id,"requestId":request});
         ledger::settle(tx,&receipt)?;
-        let automatic = req["automatic"] == true && !handoff::discussion_only(&text);
+        let automatic = req["automatic"] == true && !handoff::discussion_only(&text)
+            && !review.as_ref().is_some_and(|r| r["mode"] == "ask");
         let mut input=json!({"id":id,"text":text,"quotes":quotes,"recent":recent,"automatic":automatic,"fixedProject":project.is_some()});
         if req["routing"] == true {
             input["routing"] = true.into();
-            if let Some(old) = scheduler::clarification(tx, &id)? {
+            if let Some(review) = review {
+                input["review"] = review;
+            } else if let Some(old) = scheduler::clarification(tx, &id)? {
                 input["clarification"] = old.into();
             }
         }
@@ -244,6 +254,7 @@ impl Turn {
         }
         let refs:String=db.query_row("SELECT quotes FROM council_chat_messages WHERE id=? AND state='pending' AND role='user' AND project_id IS ? AND body=? AND revision=1",params![self.id,self.project,self.input["text"].as_str().ok_or(INVALID)?],|r|r.get(0)).optional().map_err(storage)?.ok_or(EXPIRED)?;
         let refs: Value = serde_json::from_str(&refs).map_err(|_| STORAGE)?;
+        review::check(db, self)?;
         if let Some(previous) = &self.prior {
             if scheduler::clarification(db, &self.id)?.as_ref() != Some(previous) {
                 return Err(EXPIRED.into());
@@ -435,6 +446,7 @@ fn page(db: &Connection, req: &Value, view: &Value) -> Result<Value> {
     let mut page = store::page(db, req, view)?;
     page["automatic"] = true.into();
     page["routing"] = true.into();
+    page["annotations"] = true.into();
     for message in page["messages"].as_array_mut().ok_or(STORAGE)? {
         if message["state"] == "failed" && message["role"] == "user" {
             let category: Option<String> = db

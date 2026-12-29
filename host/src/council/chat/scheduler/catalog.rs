@@ -2,12 +2,14 @@
 //! it cannot supply a database key, a path, a different host or a work version.
 use super::*;
 use gateway::history::{clean_label, clean_turn};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+mod thread;
 
 pub(super) struct Catalog {
     rows: Vec<Record>,
     partial: bool,
     offered: HashSet<String>,
+    origins: HashMap<String, (usize, usize)>,
 }
 struct Record {
     label: Value,
@@ -82,6 +84,7 @@ impl Catalog {
         let mut out = Self {
             rows: vec![],
             offered: HashSet::new(),
+            origins: HashMap::new(),
             partial: view["partial"] == true
                 || view["agentAvailable"] != true
                 || view["readIncomplete"] == true,
@@ -102,27 +105,31 @@ impl Catalog {
             .iter()
             .filter(|r| r["kind"] == "work" && r["control"].is_object())
         {
-            let Some((origin, _, summary)) = returns::summary(db, view, entry)? else {
+            let Some((origin, depth, summary)) = returns::summary(db, view, entry)? else {
                 continue;
             };
             if !authorized(entry, turn.project.as_deref(), turn, &origin, view) {
                 out.partial = true;
                 continue;
             }
-            let Some(session) = returns::exact_session(view, entry) else {
-                // A superseded round is not a missing worker. A different
-                // run in the same session must never inherit this result.
-                if !items(view, "entries")?
-                    .iter()
-                    .any(|e| e["kind"] == "work" && e["sourceId"] == entry["id"])
+            let exact = returns::exact_session(view, entry);
+            // A previous answer is still readable but can never inherit the
+            // current run's submit stamp, question or dispatch capability.
+            let session = match exact {
+                Some(s) if seen.insert(field(s, "id")?) => s,
+                None if entry["runStatus"] == "completed"
+                    && entry["artifacts"].is_array()
+                    && items(view, "sessions")?
+                        .iter()
+                        .any(|s| s["id"] == entry["sessionId"] && s["runId"] != entry["runId"]) =>
                 {
-                    out.partial = true;
+                    &Value::Null
                 }
-                continue;
+                _ => {
+                    out.partial = true;
+                    continue;
+                }
             };
-            if !seen.insert(field(session, "id")?) {
-                continue;
-            }
             let mut title = short(&session["title"]);
             if title.is_empty() {
                 title = short(&entry["title"]);
@@ -132,6 +139,17 @@ impl Catalog {
             }
             let phase = field(&summary, "phase")?;
             let mut label = json!({"kind":"session","title":title,"phase":phase,"deliveryRegistered":summary["deliveryRegistered"],"verified":summary["verified"],"runStatus":entry["runStatus"],"updatedAtMs":entry["updatedAtMs"]});
+            if exact.is_none() {
+                label["kind"] = "result".into();
+            }
+            if entry["series"]["number"].is_number() {
+                label["version"] = entry["series"]["number"].clone();
+            }
+            if turn.input["review"]["workId"] == entry["id"]
+                && turn.input["review"]["runId"] == entry["runId"]
+            {
+                label["reviewTarget"] = true.into();
+            }
             if let Some(p) = projects.iter().find(|p| p["id"] == entry["projectId"]) {
                 label["project"] = short(&p["name"]).into();
             }
@@ -201,6 +219,9 @@ impl Catalog {
                 {
                     label["action"] = "follow_up".into();
                 }
+            }
+            if out.origins.get(&origin).is_none_or(|(n, _)| depth > *n) {
+                out.origins.insert(origin, (depth, out.rows.len()));
             }
             out.push(label,json!({"request":prose(&entry["text"],640),"context":prose(&session["question"]["context"],320)}),Target::Work(Box::new((entry.clone(),session.clone()))));
         }
@@ -280,12 +301,15 @@ impl Catalog {
         let mut ids = (0..self.rows.len()).collect::<Vec<_>>();
         ids.sort_by_key(|i| {
             let r = &self.rows[*i].label;
+            if r["reviewTarget"] == true {
+                return 0;
+            }
             if r["quoted"] == true || r["fixed"] == true || r["kind"] == "workspace" {
-                0
-            } else if r["kind"] == "session" {
                 1
-            } else {
+            } else if r["kind"] == "session" {
                 2
+            } else {
+                3
             }
         });
         self.present(ids, 12)
@@ -339,14 +363,25 @@ impl Catalog {
             .ok_or_else(|| EXPIRED.into())
     }
 
-    pub(super) async fn read(&self, who: &Account, turn: &Arc<Turn>, id: &str) -> Result<Value> {
+    pub(super) async fn read(
+        &self,
+        who: &Account,
+        turn: &Arc<Turn>,
+        id: &str,
+        page: usize,
+    ) -> Result<Value> {
+        if !(1..=100).contains(&page) {
+            return Err(INVALID.into());
+        }
         let row = self.record(id)?;
         let mut data = json!({"record":row.label,"details":row.details});
         if let Target::Work(pair) = &row.target {
             let w = &pair.0;
             if let Some(a) = w["artifacts"].as_array().into_iter().flatten().find(|a| {
-                matches!(a["mime"].as_str(), Some("text/plain" | "text/html"))
-                    && (w["artifactId"].is_null() || w["artifactId"] == a["id"])
+                matches!(
+                    a["mime"].as_str(),
+                    Some("text/plain" | "text/html" | editions::PAGES)
+                ) && (w["artifactId"].is_null() || w["artifactId"] == a["id"])
             }) {
                 let request = json!({"op":"preview","id":w["id"],"revision":w["revision"],"artifactId":a["id"]});
                 let guard = turn.clone();
@@ -359,13 +394,20 @@ impl Catalog {
                     return Err(EXPIRED.into());
                 }
                 let raw = preview["content"].as_str().ok_or(INVALID)?;
-                let text = if preview["mime"] == "text/html" {
-                    html_text(raw)
-                } else {
-                    raw.to_owned()
+                let text = match preview["mime"].as_str() {
+                    Some("text/html") => review::html_text(raw),
+                    Some(editions::PAGES) => artifacts::document_text(raw, page).ok_or(INVALID)?,
+                    _ => raw.to_owned(),
                 };
+                let skip = if preview["mime"] == editions::PAGES {
+                    0
+                } else {
+                    (page - 1) * 3200
+                };
+                data["page"] = page.into();
                 data["untrustedPreview"] = clean_turn(&text)
                     .chars()
+                    .skip(skip)
                     .take(3200)
                     .collect::<String>()
                     .into();
@@ -377,6 +419,12 @@ impl Catalog {
     pub(super) fn resolve(&self, turn: &Turn, request: Dispatch) -> Result<Decision> {
         let resume = request.resume_clarification;
         if turn.input["automatic"] != true || (resume && !turn.input["clarification"].is_string()) {
+            return Err(SCOPE.into());
+        }
+        let editing = request.revise || turn.input["review"]["mode"] == "revise";
+        if (editing && request.action != "continue")
+            || (turn.input.get("review").is_some() && !editing)
+        {
             return Err(SCOPE.into());
         }
         let route = match request.action.as_str() {
@@ -423,7 +471,9 @@ impl Catalog {
                     return Err(SCOPE.into());
                 };
                 let (work, session) = pair.as_ref().clone();
-                if request.action == "continue" {
+                if editing {
+                    Route::Revise { work, session }
+                } else if request.action == "continue" {
                     Route::Continue { work, session }
                 } else {
                     Route::FollowUp { work, session }
@@ -433,36 +483,4 @@ impl Catalog {
         };
         Ok(Decision::Dispatch(Box::new(route), resume))
     }
-}
-
-// Only text between tags, never raw HTML, URLs in attributes, scripts or CSS.
-fn html_text(raw: &str) -> String {
-    let mut text = String::new();
-    let mut hidden = None;
-    for (i, chunk) in raw.split('<').enumerate() {
-        if i == 0 {
-            text.push_str(chunk);
-            continue;
-        }
-        let Some((tag, body)) = chunk.split_once('>') else {
-            continue;
-        };
-        let tag = tag
-            .split_whitespace()
-            .next()
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if let Some(ref end) = hidden {
-            if &tag == end {
-                hidden = None;
-            }
-        } else if matches!(tag.as_str(), "script" | "style" | "head" | "template") {
-            hidden = Some(format!("/{tag}"));
-        }
-        if hidden.is_none() {
-            text.push(' ');
-            text.push_str(body);
-        }
-    }
-    text
 }

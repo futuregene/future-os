@@ -4,6 +4,7 @@ use super::*;
 use rusqlite::OptionalExtension;
 use std::path::PathBuf;
 
+mod publisher;
 #[cfg(test)]
 mod tests;
 
@@ -313,7 +314,7 @@ fn context(db: &Connection, pid: &str, req: &Value, work: &str) -> Result<String
 // reviewing or grading call. Keep it independent of the optional paid reviewer.
 const OUTCOME: &str = "\nLead with the result the user can use, not a process log. Make the first line consistent with the actual deliverable; check key figures against it. If incomplete, put the blocker and needed input first. Give the actual output or where to find it, meaningful evidence and any unresolved limitation. For a blocking choice, use a final futureos-choice fence with 2–6 option rows and unique [a-z0-9-] IDs of 1–24 characters, never underscores. Do not turn a permission request into a choice. Never claim a check, delivery or acceptance that did not happen. No new authority is granted.";
 const AUTONOMY: &str = "\nResolve routine, reversible details within the user's goal, existing permissions and budget. Use available evidence or a safe check to settle uncertainty; fix and recheck in scope when useful. Do not seek sign-off for implementation details or settled choices. Respect decisions the user reserved. Ask only for a genuinely blocking choice, a consequential change or required authorization; explain the trade-off and recommend a path. Never infer consent from silence.";
-const REPORT: &str = "\nWhen you deliver something the user will read (a report, analysis, plan, sample or other document), put the whole deliverable in one fenced ```html block at the end of your final reply: a single self-contained HTML page with its styles inline and no external files or network requests. The Council results view shows exactly that page as the deliverable, so keep the prose before it to one short line. A plain conversational answer needs no block.";
+const REPORT: &str = "\nFor a report without a requested file format, put the whole deliverable in one fenced ```html block at the end of your final reply: a single self-contained HTML page with a descriptive <title>, inline styles and no external files or network requests. Keep the prose before it to one short line. A plain conversational answer needs no block. Honor the requested format instead of substituting HTML.";
 
 fn prepare(tx: &Transaction<'_>, plan: &Plan, sid: &str, req: &Value) -> Result<String> {
     require_enabled(tx)?;
@@ -355,6 +356,9 @@ fn prepare(tx: &Transaction<'_>, plan: &Plan, sid: &str, req: &Value) -> Result<
     if req["op"] == "submit" {
         message.push_str(&routing::references(tx, req, plan.project.as_deref())?);
         message.push_str(&chat::references(tx, req, plan.project.as_deref())?);
+        if let Some(origin) = &plan.handoff {
+            origin.append_review(&mut message);
+        }
         if !plan.read_only {
             message.push_str(AUTONOMY);
             if let Some(pid) = plan.project.as_deref() {
@@ -367,6 +371,9 @@ fn prepare(tx: &Transaction<'_>, plan: &Plan, sid: &str, req: &Value) -> Result<
                 message.push_str("\nOne-time delivery. Finish the requested outcome in this run, not a project or ongoing service. For research or a digest, include sources, relevant dates, coverage and limitations in the page. Check the result against the original request. Put a descriptive title in <title>. Start with one short plain sentence without links, paths, markup or identifiers; keep details inside the page. Do not produce a success report on failure.");
             }
             message.push_str(REPORT);
+            if !plan.read_only {
+                publisher::guide(tx, &mut message);
+            }
         }
         if req["phase"] == "plan" || req["intent"] == "explore" {
             message.push_str("\nFor a single-choice comparison with known fixed and per-unit amounts only, you may place a fenced futureos-estimate JSON block directly before the final futureos-choice. Use {\"version\":1,\"source\":\"quote reference\",\"quantity\":\"copies\",\"unit\":\"cents\",\"levels\":[10,50],\"rows\":[{\"id\":\"a\",\"fixed\":100,\"each\":5},{\"id\":\"b\",\"fixed\":200,\"each\":2}]}. Use actual data, never the example; one row per option, integers only. Keep the choice self-contained without the calculator.");
@@ -413,6 +420,7 @@ fn continuation(tx: &Transaction<'_>, input: &Value, parent_run: &str) -> Result
             SELECT ?1,h.phase,?2 FROM council_handoffs h JOIN council_entries e ON e.source_id=h.work WHERE e.id=?1",
             rusqlite::params![id,at]).map_err(storage)?;
         control::inherit(tx, &id)?;
+        editions::inherit(tx, &id)?;
         ledger::settle(
             tx,
             &json!({"requestId":key,"status":"pending","entryId":id,"sessionId":sid}),

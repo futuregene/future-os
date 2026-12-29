@@ -1,7 +1,7 @@
 [
   {"type":"function","function":{
     "name":"search",
-    "description":"Search this computer’s current scoped Council board, not the web. Returns relevant candidate handles, states and coverage, including previous Council work and to-dos. Blank query lists recent items.",
+    "description":"Find previously unidentified work on this computer’s scoped Council board. Skip when recent already identifies it. Not a web search. Returns relevant candidate handles, states and coverage, including previous Council work and to-dos. Blank query lists recent items.",
     "parameters":{"type":"object","properties":{
       "query":{"type":"string"},
       "types":{"type":"array","items":{"type":"string","enum":["project","workspace","session","result","brief","todo"]}}
@@ -10,7 +10,7 @@
   {"type":"function","function":{
     "name":"read",
     "description":"Read details for one returned handle. Work records include the original request excerpt, choices, blockers and authorized text or report excerpts where available. Never opens paths.",
-    "parameters":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}
+    "parameters":{"type":"object","properties":{"id":{"type":"string"},"page":{"type":"integer","minimum":1,"maximum":100,"description":"One-based page or slide. For text and HTML, a 3200-character section. Defaults to 1."}},"required":["id"],"additionalProperties":false}
   }},
   {"type":"function","function":{
     "name":"dispatch",
@@ -21,6 +21,7 @@
       "workspace":{"type":"string","description":"Offered workspace handle for create, or scratch"},
       "title":{"type":"string","description":"Short title for a new session"},
       "session":{"type":"string","description":"Worker handle for continue or follow_up"},
+      "revise":{"type":"boolean","description":"Only for continue when the user wants a new version of that specific existing result, not a further question or separate work."},
       "resumeClarification":{"type":"boolean","description":"Include the pending original request when the user answered a routing question"}
     },"required":["action"],"additionalProperties":false}
   }}
