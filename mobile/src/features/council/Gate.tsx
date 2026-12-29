@@ -123,6 +123,8 @@ function Activation({ target, disabled, enable }: { target: string; disabled: bo
     <Text accessibilityRole="header" style={s.title}>{w(`在 ${target} 上启用军机处`, `Enable Council on ${target}`)}</Text>
     <Text style={s.text}>{w("对本账号在这台电脑上的当前和未来项目，启用 Decider 判断意图、选择模型。电脑可借助本机模型或 Decider 在后台自动整理会话、创建项目。",
       "For your current and future projects on this computer, Decider interprets requests and helps choose models. Local models or Decider can help file conversations and create projects automatically in the background.")}</Text>
+    <Text style={s.text}>{w("新建执行会话默认完全访问，可读写工作区外的文件、运行命令，无需逐次授权。只读任务不使用工具。",
+      "New execution sessions default to full access. Tools can run commands and modify files outside the workspace without per-action approval. Read-only tasks use no tools.")}</Text>
     <Text style={s.text}>{w("有可用的 Future 模型时，军机处可自动批复新委托中符合条件的问题，按已有工具权限继续执行。每天最多 5 次付费审阅。",
       "When a Future model is available, Council can auto-reply to eligible questions on new assignments and continue with existing tool permissions. Up to 5 paid reviews a day.")}</Text>
     <Text style={s.hint}>{w("Future 会收到清理后的工作区名称、会话标题、需求片段、项目信息，以及审阅所需的问题、背景、选项、原任务和验收标准片段。使用模型消耗账号额度，继续执行可能另行计费。",
@@ -167,7 +169,7 @@ export function CouncilSettings({ desktopId, targetInHeader }: { desktopId: stri
     {!first && !targetInHeader && <Text style={s.label} numberOfLines={1}>{w("工作电脑", "Work computer")} · {target}</Text>}
     {first ? <Activation target={target} disabled={!canEdit} enable={automate => void toggle(true, automate)} />
       : <SettingsSwitch label={w("启用军机处", "Enable Council")} value={gate.verified && gate.allowed} disabled={!canEdit} onChange={value => void toggle(value)}
-      description={gate.allowed ? w("从会话列表进入。关闭不会终止已开始的工作。", "Open from the conversation list. Turning off won’t stop work in progress.")
+      description={gate.allowed ? w("新建执行会话默认完全访问，无需逐次授权。关闭不会终止已开始的工作。", "New workers default to full access without per-tool approval. Turning off won’t stop work in progress.")
         : w("首次进入时，电脑根据工作区、标题和你的需求提出项目建议，供你确认。之后可自动整理新会话。", "On first open, your computer suggests projects from workspaces, titles and your requests for you to confirm. Later conversations may be filed automatically.")} />}
     {(!canEdit || notice) && <Text style={s.description}>{!supported ? w("请更新工作电脑上的 FutureOS。", "Update the host to use Council.")
       : !readable || failed ? w("暂时无法连接这台电脑。", "Cannot verify host access right now.")

@@ -3288,7 +3288,7 @@ describe("opt-in AI replies", () => {
     expect(form.textContent).not.toContain(copy.auto);
     expect(form.textContent).toContain(copy.executeData);
     expect(form.querySelector(".cc-warn")?.textContent).toBe(copy.executeWarning);
-    for (const message of ["existing workspace permissions", "acceptance criteria", "writing tests first", "One reply per assignment", "60 seconds", "external sends", "destructive actions", "tool approvals"])
+    for (const message of ["existing session permissions", "acceptance criteria", "writing tests first", "One reply per assignment", "60 seconds", "external sends", "destructive actions", "tool approvals"])
       expect(form.textContent).toContain(message);
     await click(copy.save);
     const consent = button(confirm).parentElement!.textContent;

@@ -37,7 +37,7 @@
     "send": "Send",
     "automatic": "Ask a question for a reply. Clear requests start work and may use credits.",
     "routing": "Ask about recent work, start or continue a task, or add instructions. Work may use credits.",
-    "routingTour": "Ask “How’s the report going?” or “Add a chart to that report.” Council can look up recent work, start a task or continue one. Clear instructions may start work immediately and use credits. Use + to choose a project.",
+    "routingTour": "Ask “How’s the report going?” or “Add a chart to that report.” Council can look up recent work, start a task or continue one. Clear instructions may start work immediately and use credits. New workers default to full access without per-tool approval. Use + to choose a project.",
     "legacy": "Ask Council… You’ll confirm any suggested task before it starts.",
     "options": "Attach files or choose a project",
     "chooseProject": "Choose a project",
@@ -103,7 +103,7 @@
       "decisions": "Suggestions only; you reply",
       "lead": "No automated review or replies"
     },
-    "limits": "Tools may run within existing permissions",
+    "limits": "New workers default to full access. Existing sessions keep their permissions.",
     "noTools": "No tools for this run",
     "goal": "Done when: {{accept}}",
     "paused": "Automatic follow-up paused",
@@ -199,7 +199,7 @@
     "quickHint": "Let a reviewer answer routine questions and resume work with tools. Review costs credits. You’ll confirm before it starts.",
     "options": "Review model, suggestions and history",
     "allProjects": "All current and future projects on this host",
-    "eligibility": "Only new single-choice questions from Council assignments qualify. Tool approvals always stay with you.",
+    "eligibility": "Only new single-choice questions from Council assignments qualify. Tool approvals are separate from auto-replies.",
     "recommended": "{{model}} · Recommended",
     "shadow": "Your choice matched the suggestion {{agreed}} times in {{compared}} comparisons. This measures agreement, not accuracy.",
     "noComparisons": "No manual choices to compare with suggestions yet.",
@@ -212,10 +212,10 @@
       "execute": "Auto-reply and execute"
     },
     "discover": "Auto-reply and execution available",
-    "executeWarning": "The original conversation resumes automatically and can change files using tools with existing workspace permissions. No extra permissions are granted.",
+    "executeWarning": "The original conversation resumes automatically and can change files using tools with existing session permissions (full access by default for new workers). No extra permissions are granted.",
     "execute": "Delegate new work with clear acceptance criteria. Exploration, read-only work and non-delegated phases don’t qualify. Council only answers when the model is highly confident and the question exactly matches a known formatting or reversible implementation choice, such as writing tests first. One reply per assignment, with at least 60 seconds to stop it. Never for payments, external sends, publishing, destructive actions or tool approvals.",
     "executeData": "Only this mode also sends excerpts of the original task and acceptance criteria to the selected reviewer.",
-    "executeConsent": "Allow sharing task and acceptance excerpts and resuming work with tools automatically after the reply, using only existing workspace permissions. No extra permissions are granted.",
+    "executeConsent": "Allow sharing task and acceptance excerpts and resuming work with tools automatically after the reply, using only existing session permissions. No extra permissions are granted.",
     "execution": {
       "continue": "Continue reviewing",
       "pending": "Automatic reply pending. No action needed.",
@@ -223,9 +223,9 @@
       "sent": "Reply sent · The original conversation has taken over",
       "queuedChoice": "Will choose: {{label}}",
       "sentChoice": "Chose: {{label}}",
-      "wait": "No action needed. Council waits at least 60 seconds after queuing. The original conversation can then use tools with existing workspace permissions. Choose “Stop auto-reply” to prevent this. Editing the draft won’t stop it."
+      "wait": "No action needed. Council waits at least 60 seconds after queuing. The original conversation can then use tools with existing session permissions. Choose “Stop auto-reply” to prevent this. Editing the draft won’t stop it."
     },
-    "scope": "Off by default. Choose one active project at a time. Only new single-choice questions from work dispatched by Council qualify. Tool approvals always stay with you.",
+    "scope": "Off by default. Choose one active project at a time. Only new single-choice questions from work dispatched by Council qualify. Tool approvals are separate from auto-replies.",
     "changes": "Changing settings stops pending reviews and queued replies. Turning off review or learning clears saved preferences.",
     "choose": "Choose a project",
     "noProject": "No active projects",
@@ -427,11 +427,11 @@
     "title": "Enable Council on {{host}}?",
     "filing": "Decider helps route work. Council can use Decider and local models to organize conversations automatically in the background. Future receives cleaned workspace names, conversation titles, excerpts from your messages and project details.",
     "review": "If a Future model is available, Council can answer eligible questions automatically and resume work with tools under existing permissions in all current and future projects. Future receives the question, context, options and excerpts from the task and acceptance criteria.",
-    "cost": "Model calls use account credits. Up to 5 reviews per day. Continued work may cost extra. Tool approvals stay with you.",
+    "cost": "Model calls use account credits. Up to 5 reviews per day. Continued work may cost extra. New execution sessions default to full access. Tools can run commands and modify files outside the workspace without per-action approval. Read-only tasks use no tools.",
     "enable": "Enable with automation",
     "local": "Enable with local rules only"
   },
-  "intro": "Find results and decisions across projects. Your assistant works toward your goals within existing permissions. Council groups conversations using workspaces, titles and your messages, not assistant replies. You confirm the first suggestions. New accounts can file clear matches automatically using local rules after the first scan.",
+  "intro": "Find results and decisions across projects. New execution sessions default to full access without per-tool approval. Read-only tasks use no tools. Council groups conversations using workspaces, titles and your messages, not assistant replies. You confirm the first suggestions. New accounts can file clear matches automatically using local rules after the first scan.",
   "settingsAdvanced": "Advanced settings: filing, models and learning",
   "manageRules": "Manage existing rules",
   "existingRules": "Model and learning rules",
@@ -444,7 +444,7 @@
     "cost": "{{credits}} credits for {{knownCosts}} priced attempts",
     "unknown": "Cost unknown"
   },
-  "disableHint": "Turning Council off won’t stop work in progress.",
+  "disableHint": "New execution sessions default to full access without per-tool approval. Turning Council off won’t stop work in progress.",
   "disabled": "Council is off on this host.",
   "daily": {
     "queued": "Auto-replies queued: {{n}}",

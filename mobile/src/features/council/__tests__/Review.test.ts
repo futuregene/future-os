@@ -39,7 +39,7 @@ test("execution is separate consent for tool use within existing permissions, no
   await press(execute); await press(save);
   expect(alert()[0]).toBe("Allow automatic replies and tool use?");
   for (const text of [messages(), alert()[1]]) {
-    for (const fact of ["original conversation", "existing workspace permissions", "no extra permissions", "use tools", "new delegated work", "explicit acceptance criteria", "read-only", "exploration", "high confidence", "exact templates", "presentation", "reversible implementation", "at least 60 seconds", "stop", "once per assignment", "no automatic loop", "payments", "sending externally", "publishing", "destructive actions", "tool approvals", "excerpts of the original task and acceptance criteria"]) expect(text).toContain(fact);
+    for (const fact of ["original conversation", "existing session permissions", "no extra permissions", "use tools", "new delegated work", "explicit acceptance criteria", "read-only", "exploration", "high confidence", "exact templates", "presentation", "reversible implementation", "at least 60 seconds", "stop", "once per assignment", "no automatic loop", "payments", "sending externally", "publishing", "destructive actions", "tool approvals", "excerpts of the original task and acceptance criteria"]) expect(text).toContain(fact);
     expect(text).not.toContain("uses no tools");
   }
   expect(alert()[2]![0]).toEqual({ text: "Cancel", style: "cancel" }); expect(mutations()).toEqual([]);
@@ -95,7 +95,7 @@ test("Chinese execution history uses each review’s own scope, even after turni
   await press("AI 代答 · 自动批复并执行"); await press("更改审阅设置");
   expect(action("自动批复并执行").props.selected).toBe(true); expect(action("保存审阅设置").props.disabled).toBe(true);
   await input("每日付费审阅上限（1–30）", "10"); await press("保存审阅设置");
-  for (const text of ["原任务和验收标准的片段", "工作区已有权限", "不提升权限", "至少等 60 秒", "每次委托只批复一次"]) expect(alert()[1]).toContain(text);
+  for (const text of ["原任务和验收标准的片段", "原会话已有权限", "不提升权限", "至少等 60 秒", "每次委托只批复一次"]) expect(alert()[1]).toContain(text);
   await confirm("自动批复并执行");
   setResponse({ ...response, reviewPolicy: off }); await press("刷新"); await press("最近的审阅");
   for (const text of ["先写测试还是先写实现代码？", "批复后自动继续执行原任务", "已批复，原会话已接手", "不代表任务已完成"]) expect(messages()).toContain(text);

@@ -82,7 +82,7 @@ it("requires explicit single-use consent to the suggested reviewer, host, scope,
   const confirm = dialogs(); setup(); await mount(settings());
   await toggle(execute, false); expect(AppAlert.alert).not.toHaveBeenCalled();
   await toggle(execute, true);
-  for (const fact of [`Studio · All projects · ${recommended}`, "4 paid reviews a day", "Follow-ups may cost extra", "account credits", "this account on this computer", "original task and acceptance criteria", "existing workspace permissions", "at least 60 seconds", "once per assignment", "tool approvals", "Learn preferences: off"]) expect(alert()[1]).toContain(fact);
+  for (const fact of [`Studio · All projects · ${recommended}`, "4 paid reviews a day", "Follow-ups may cost extra", "account credits", "this account on this computer", "original task and acceptance criteria", "existing session permissions", "at least 60 seconds", "once per assignment", "tool approvals", "Learn preferences: off"]) expect(alert()[1]).toContain(fact);
   expect(alert()[2]![0]).toMatchObject({ style: "cancel" });
   expect(mutations()).toEqual([]); expect(control(execute)!.value).toBe(false);
   await confirm(); await confirm();

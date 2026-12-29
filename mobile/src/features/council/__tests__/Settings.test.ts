@@ -56,7 +56,7 @@ test("global execution takes a separate one-shot authorization and never forward
   await toggle(execute, true);
   expect(alert()[0]).toBe("Allow automatic replies and tool use?");
   expect(alert()[2]![0]).toEqual({ text: "Cancel", style: "cancel" });
-  for (const fact of [`Studio · All projects · ${reviewer}`, "this account on this computer", "dispatched by Council after enabling", "3 paid reviews", "Follow-ups may cost extra", "Future platform", "original task and acceptance criteria", "existing workspace permissions", "at least 60 seconds", "once per assignment", "tool approvals", "Learn preferences: off"]) expect(alert()[1]).toContain(fact);
+  for (const fact of [`Studio · All projects · ${reviewer}`, "this account on this computer", "dispatched by Council after enabling", "3 paid reviews", "Follow-ups may cost extra", "Future platform", "original task and acceptance criteria", "existing session permissions", "at least 60 seconds", "once per assignment", "tool approvals", "Learn preferences: off"]) expect(alert()[1]).toContain(fact);
   expect(control(execute)!.value).toBe(false); expect(mutations()).toEqual([]);
   setResponse({ ...response, reviewPolicy: { ...active, revision: 10, learn: false } });
   await confirm(); await confirm(); expect(control(execute)!.value).toBe(true);
