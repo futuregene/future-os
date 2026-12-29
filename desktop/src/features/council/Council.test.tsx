@@ -3993,6 +3993,14 @@ describe("history discovery", () => {
       expect(summary).not.toContain(term);
   });
 
+  it("accepts a reviewed single-chat workspace without lowering the general minimum", async () => {
+    local.discovery = scan("ready", { count: 1, pages: 1, minNewSessions: 3, groups: [{ ...group("Cedar"), minNewSessions: 1 }] });
+    await openProjects();
+    await click(en.start.ideas);
+    await tap(".cc-idea-toggle");
+    expect(button("Create project (1)").disabled).toBe(false);
+  });
+
   it("reviews just one suggestion at a time and counts only distinct eligible conversations toward initial creation", async () => {
     const first = group("Guide");
     const source = first.sessions[0]!;
