@@ -87,6 +87,15 @@ async fn repeated_reads_leave_the_final_step_for_a_reply_without_more_authority(
     assert_eq!(sent.len(), 6);
     assert!(sent[4]["tools"].is_array());
     assert!(sent[5].get("tools").is_none());
+    assert_eq!(sent[5]["messages"].as_array().unwrap().len(), 2);
+    let final_input: Value =
+        serde_json::from_str(sent[5]["messages"][1]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(final_input["dispatchAvailable"], false);
+    assert_eq!(final_input["text"], "What did I choose?");
+    assert_eq!(
+        final_input["observations"],
+        json!([{"partial":false,"items":[]}])
+    );
     assert!(mock.requests_of("new_session").is_empty());
     assert!(mock.requests_of("prompt").is_empty());
     sign_out().await;

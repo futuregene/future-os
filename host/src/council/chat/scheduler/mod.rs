@@ -171,7 +171,7 @@ pub(super) async fn decide(
         // progressive multi-step lookup can still dispatch on its last step.
         repeated_read |= !progress;
         if repeated_read && step + 2 == STEPS {
-            model.answer_only();
+            model.answer_only()?;
         }
     }
     Err(bot::RESPONSE.into())
