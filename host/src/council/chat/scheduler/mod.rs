@@ -87,7 +87,7 @@ fn answer(raw: &str) -> Result<Decision> {
         || text.len() > 16384
         || text.contains('\0')
         || text.starts_with('[')
-        || text.contains("```")
+        || bot::fenced_protocol(&text)
         || ["<think", "<analysis", "<reasoning", "<tool", "<function"]
             .iter()
             .any(|x| lower.contains(x))

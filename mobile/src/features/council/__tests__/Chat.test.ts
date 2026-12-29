@@ -100,6 +100,19 @@ test("routing needs both capabilities on the live writer, even after drafting", 
 });
 
 const work = (phase: CouncilWorkReturn["phase"]): CouncilWorkReturn => ({ workId: "proof", phase, deliveryRegistered: false, verified: false });
+test("renders chat message Markdown instead of raw markers", async () => {
+  seed(
+    { ...user, text: "**Compare** `both` covers" },
+    { ...reply, replyTo: undefined, text: "现在时间是 **21:43**。\n\n### 小标题" },
+  );
+  await mount(screen());
+  expect(messages()).toContain("Compare");
+  expect(messages()).toContain("21:43");
+  expect(messages()).toContain("小标题");
+  expect(messages()).not.toContain("**");
+  expect(messages()).not.toContain("`");
+  expect(messages()).not.toContain("###");
+});
 test("a queued task keeps polling through running and stops at an unverified end without resending", async () => {
   const before = Object.getOwnPropertyDescriptor(AppState, "currentState")!;
   Object.defineProperty(AppState, "currentState", { configurable: true, value: "active" });

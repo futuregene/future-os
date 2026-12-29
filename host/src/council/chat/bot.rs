@@ -230,27 +230,45 @@ fn interpret(raw: &str, input: &Value) -> Result<Outcome> {
     if let Some(fenced) = raw.strip_prefix("```") {
         let (language, body) = fenced.split_once('\n').ok_or(RESPONSE)?;
         let language = language.trim();
-        if !language.is_empty() && !language.eq_ignore_ascii_case("json") {
-            return Err(RESPONSE.into());
+        if language.is_empty() || language.eq_ignore_ascii_case("json") {
+            let inner = body.strip_suffix("\n```").ok_or(RESPONSE)?;
+            let (text, cards) = decode(inner, id, cards).map_err(|_| RESPONSE)?;
+            if cards.iter().any(|c| c["kind"] == "delegate") {
+                return Err(RESPONSE.into());
+            }
+            return Ok(Outcome::Reply(text, cards));
         }
-        let inner = body.strip_suffix("\n```").ok_or(RESPONSE)?;
-        let (text, cards) = decode(inner, id, cards).map_err(|_| RESPONSE)?;
-        if cards.iter().any(|c| c["kind"] == "delegate") {
-            return Err(RESPONSE.into());
-        }
-        return Ok(Outcome::Reply(text, cards));
     }
     // Unstructured replies are display-only. Never show a broken protocol
     // object, tool markup or reasoning as an answer, or mine it for cards.
+    // A fenced Markdown answer is prose; only a bare JSON wrapper is protocol.
     if raw.is_empty()
         || raw.contains(['\0', '{', '}', '<', '>'])
-        || raw.starts_with(['[', '"', '`'])
-        || raw.contains("```")
+        || raw.starts_with(['[', '"'])
+        || fenced_protocol(raw)
         || matches!(raw, "null" | "true" | "false")
     {
         return Err(RESPONSE.into());
     }
     Ok(Outcome::Reply(raw.into(), vec![]))
+}
+
+/// True when the whole text is one fenced JSON object/array block — the
+/// wrapped protocol form — rather than a Markdown answer. Prose with code
+/// blocks, or a fenced Markdown sample, stays answerable.
+pub(super) fn fenced_protocol(text: &str) -> bool {
+    let Some(rest) = text.trim().strip_prefix("```") else {
+        return false;
+    };
+    let Some((language, body)) = rest.split_once('\n') else {
+        return false;
+    };
+    let Some(inner) = body.trim_end().strip_suffix("```") else {
+        return false;
+    };
+    let language = language.trim();
+    (language.is_empty() || language.eq_ignore_ascii_case("json"))
+        && matches!(inner.trim_start().as_bytes().first(), Some(b'{' | b'['))
 }
 
 pub(super) async fn reply<F: Future<Output = Result<()>> + Send>(

@@ -5429,6 +5429,22 @@ describe("council chat", () => {
     find(text).dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
   });
 
+  it("renders Markdown in both user and assistant chat bodies", async () => {
+    local.chat!.messages = [
+      { ...user, text: "**Compare** `both` covers" },
+      { ...reply, text: "现在时间是 **21:43**。\n\n### 小标题" },
+    ];
+    await render();
+    const userBody = find("[data-role=user] .cc-chat-body");
+    expect(userBody.querySelector("strong")?.textContent).toBe("Compare");
+    expect(userBody.querySelector("code")?.textContent).toBe("both");
+    expect(userBody.textContent).not.toContain("**");
+    const assistantBody = find("[data-role=assistant] .cc-chat-body");
+    expect(assistantBody.querySelector("strong")?.textContent).toBe("21:43");
+    expect(assistantBody.querySelector("h3")?.textContent).toBe("小标题");
+    expect(assistantBody.textContent).not.toContain("**");
+  });
+
   it("refreshes queued and running work in place on the original turn, then opens the live decision", async () => {
     vi.useFakeTimers();
     const work = { workId: "w", deliveryRegistered: false, verified: false };

@@ -116,6 +116,26 @@ async fn repeated_reads_leave_the_final_step_for_a_reply_without_more_authority(
 }
 
 #[tokio::test]
+async fn markdown_answers_with_code_fences_are_sent_not_failed() {
+    let _home = TestHome::new("chat-markdown");
+    let (server, mock, who) = start().await;
+    let reply = "```markdown\n# 标题\n\n**加粗**\n\n- 列表\n```";
+    for (i, question) in ["给个md输出样例", "给个md输出样例"].into_iter().enumerate() {
+        let mut request = task(&format!("md-{i}"), question);
+        if i == 1 {
+            request.as_object_mut().unwrap().remove("routing");
+        }
+        answer(&server, reply);
+        let response = send_turn(&who, request).await;
+        assert_eq!(response["text"], reply, "case {i}");
+        assert_eq!(response["state"], "sent", "case {i}");
+    }
+    assert!(mock.requests_of("new_session").is_empty());
+    assert!(mock.requests_of("prompt").is_empty());
+    sign_out().await;
+}
+
+#[tokio::test]
 async fn tool_catalog_is_turn_scoped_typed_and_never_executes_an_unconfirmed_write() {
     let _home = TestHome::new("schedule-limits");
     let (server, mock, who) = start().await;
