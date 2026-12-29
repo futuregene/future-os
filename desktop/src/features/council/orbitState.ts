@@ -1,10 +1,11 @@
 import type { CouncilSession, CouncilSnapshot } from "@future-os/remote-protocol";
-import type { Board } from "./useCouncil";
 
-/** A cached or project-scoped page isn't a live host-wide count. */
-export function runningSessions({ snapshot, problem, peer, memoryProject }: Board) {
-  if (problem || !snapshot.agentAvailable || peer?.agentAvailable === false || memoryProject || snapshot.historyPage || snapshot.runningIncomplete || (snapshot.readIncomplete ?? snapshot.partial))
+/** Scoped reads cannot replace a host-wide list, even with an empty one. */
+export function runningSessions(snapshot: CouncilSnapshot, project?: string, previous?: CouncilSession[]) {
+  if (!snapshot.agentAvailable || snapshot.runningIncomplete || (snapshot.readIncomplete ?? snapshot.partial))
     return;
+  if (project || snapshot.historyPage)
+    return previous;
   const verified = snapshot.runningSessionIds && new Set(snapshot.runningSessionIds);
   const live = new Map<string, CouncilSession>();
   for (const item of snapshot.sessions) {
