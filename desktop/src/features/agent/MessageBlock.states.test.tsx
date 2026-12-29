@@ -355,3 +355,31 @@ it("right-aligns a user message that carries attachments", () => {
   const row = [...container.querySelectorAll("div")].find(div => div.className.includes("flex-wrap"))!;
   expect(row.className).toContain("justify-end");
 });
+
+const header = "[future-goal] goal g: 1 event(s). Reconcile current status before acting; events may be stale. Read `future goal supervisor events --goal g` for full evidence.";
+
+it("renders coalesced worker deliveries as Markdown, retaining the raw prompts", () => {
+  const batch = (name: string) => `${header}\n${JSON.stringify({
+    type: "task_delivery",
+    goal_id: "g",
+    todo_id: "t1",
+    agent_id: name,
+    delivery: "awaiting_review",
+    validation: { ok: false },
+    evidence_tail: "**Findings**\n\n- `result.md`",
+  })}`;
+  const content = `${batch("worker-a")}\n\n${batch("worker-b")}`;
+  render(message({ role: "user", content }));
+  expect(container.querySelectorAll("li code")).toHaveLength(2);
+  expect(container.querySelector("strong")?.textContent).toBe("Findings");
+  expect(container.querySelector("details pre")?.textContent).toBe(content);
+  expect(container.querySelectorAll(".text-danger")).toHaveLength(2);
+});
+
+it("keeps plain prompts and malformed deliveries visible without a worker card", () => {
+  for (const content of ["worker-a: **hello**", `${header}\n{broken`]) {
+    render(message({ role: "user", content }));
+    expect(container.querySelector("details")).toBeNull();
+    expect(container.textContent).toContain(content.includes("broken") ? "{broken" : "hello");
+  }
+});

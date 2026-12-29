@@ -60,6 +60,14 @@
     "questionNext": "下一个问题",
     "defaultTitle": "FutureOS",
     "agentDoneNoText": "助手已完成回复，但没有返回内容。",
+    "workers": {
+      "title": "多智能体协作 · 自动回报",
+      "worker": "子智能体",
+      "passed": "自动检查通过",
+      "failed": "自动检查未通过",
+      "review": "待主会话复核",
+      "original": "查看原始通知"
+    },
     "councilInstructions": {
       "summary": "军机处附加说明",
       "autonomy": "执行范围",

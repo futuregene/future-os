@@ -64,6 +64,14 @@
     "questionNext": "Next question",
     "defaultTitle": "FutureOS",
     "agentDoneNoText": "The assistant finished but returned no text.",
+    "workers": {
+      "title": "Multi-agent collaboration · Automatic update",
+      "worker": "Worker",
+      "passed": "Checks passed",
+      "failed": "Checks failed",
+      "review": "Awaiting review",
+      "original": "View original notification"
+    },
     "councilInstructions": {
       "summary": "Council instructions",
       "autonomy": "Scope of work",
