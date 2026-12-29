@@ -2409,6 +2409,7 @@ impl MockPlatform {
             .push_back((status, body.to_string()));
     }
 
+    #[cfg(test)]
     pub(crate) fn push_chat_stream(&self, chunks: &[Value]) {
         let mut body = String::new();
         for chunk in chunks {
