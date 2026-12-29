@@ -14,6 +14,11 @@ use std::{
 };
 
 const PATROL: Duration = Duration::from_secs(15);
+/// How often the watcher rechecks a live lease holder's process. A worker that
+/// is SIGKILLed writes nothing to the ledger, so no change stamp or broadcast
+/// can wake the watcher; while an open todo names a live holder pid, poll at
+/// this cadence instead of waiting for the idle patrol.
+const HOLDER_PROBE: Duration = Duration::from_secs(1);
 const RETRY: Duration = Duration::from_secs(2);
 const CHANGE_PROBE: Duration = Duration::from_millis(200);
 const MERGE_WINDOW: Duration = Duration::from_millis(500);
@@ -35,6 +40,18 @@ const MAX_BATCH_NOTES: usize = 32;
 const WATCH_LOCK_CONTENTION_GRACE: Duration = Duration::from_millis(500);
 /// Poll interval while waiting out that transient contention.
 const WATCH_LOCK_RETRY: Duration = Duration::from_millis(5);
+
+/// Whether an open todo still names a live lease holder whose death the
+/// watcher must notice even if it leaves no ledger trace. Mirrors
+/// `task_lease::dead_holder_todos`, which is what the pass reports.
+fn has_live_holder(goal: &crate::state::Goal) -> bool {
+    use crate::state::TodoStatus;
+    goal.todos.iter().any(|todo| {
+        todo.status == TodoStatus::Open
+            && todo.claimed_by.is_some()
+            && todo.holder_pid.is_some_and(crate::compat::pid_alive)
+    })
+}
 
 fn lock_file(store: &Store, goal: &str, suffix: &str) -> Result<File> {
     // IDs are not paths (also safe for legacy/user-selected goal IDs).
@@ -684,7 +701,6 @@ pub async fn watch(store: &mut Store, goal_id: &str, once: bool) -> Result<()> {
         // so a burst never triggers one replay per queued broadcast.
         let mut changes = crate::store::subscribe_changes();
         let baseline = stamp(&dir);
-        let mut delay = PATROL;
         let Some(goal) = store.replay(goal_id)? else {
             return Ok(());
         };
@@ -694,6 +710,11 @@ pub async fn watch(store: &mut Store, goal_id: &str, once: bool) -> Result<()> {
         {
             return Ok(());
         }
+        let mut delay = if has_live_holder(&goal) {
+            HOLDER_PROBE
+        } else {
+            PATROL
+        };
         record_dead_holders(store, goal_id)?;
         // The completion half of the same pass: finished advancement work is
         // reported here too, so a `todo complete` from a worker that then died

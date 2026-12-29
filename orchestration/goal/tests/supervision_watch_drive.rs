@@ -650,3 +650,109 @@ fn a_terminal_goal_with_a_registered_supervisor_stops_once_the_outbox_is_drained
         "a drained terminal goal must not produce more work"
     );
 }
+
+/// A worker killed with SIGKILL writes nothing to the ledger. The watcher still
+/// has to notice the dead holder by rechecking a live holder's pid, not by
+/// waiting for the idle patrol: no next stamp or broadcast will wake it.
+#[cfg(unix)]
+#[test]
+fn a_holder_that_dies_without_a_ledger_write_is_reported_promptly() {
+    use std::time::{Duration, Instant};
+    struct ChildGuard(std::process::Child);
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let cr = cli_root();
+    let rt = rt();
+    let (gid, mut store) = supervised_goal(&cr, "silent holder death");
+    let todo = first_todo_id(&cr.root, &gid);
+    let mut child = ChildGuard(
+        std::process::Command::new("sh")
+            .args(["-c", "exec sleep 30"])
+            .spawn()
+            .unwrap(),
+    );
+    let pid = child.0.id();
+    store
+        .append(Event::TodoClaimed {
+            goal_id: gid.clone(),
+            todo_id: todo.clone(),
+            agent_id: "sole".into(),
+            lease_expires_at: future_goal::state::now_epoch() + 300,
+            holder_pid: Some(pid),
+            ts: 1,
+        })
+        .unwrap();
+    // Make the watcher's first pass observable: it delivers one urgent note,
+    // then settles into its idle wait with the holder still alive.
+    supervision::queue(&mut store, &gid, "ask_user", &todo, "ready", "key-ready").unwrap();
+    let (addr, shared) = rt.block_on(spawn_mock(MockState::default()));
+    std::env::set_var("FUTURE_GOAL_AGENT_ADDR", &addr);
+
+    let root = cr.root.clone();
+    let gid_for_task = gid.clone();
+    let held = rt.spawn(async move {
+        let mut store = future_goal::store::Store::open(&root).unwrap();
+        supervision::watch(&mut store, &gid_for_task, false).await
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if shared
+            .lock()
+            .unwrap()
+            .prompt_messages
+            .iter()
+            .any(|m| m.contains("ready"))
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "watcher never delivered the probe note"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_millis(800));
+    // SAFETY: this pid belongs to the child spawned above.
+    assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGKILL) }, 0);
+    child.0.wait().unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if shared
+            .lock()
+            .unwrap()
+            .prompt_messages
+            .iter()
+            .any(|m| m.contains("host_died"))
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "dead holder was not reported without a ledger write"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // End the watcher before its temporary root disappears.
+    let mut writer = future_goal::store::Store::open(&cr.root).unwrap();
+    writer
+        .append(Event::GoalCancelled {
+            goal_id: gid.clone(),
+            reason: "done".into(),
+            ts: future_goal::state::now_epoch(),
+        })
+        .unwrap();
+    drop(writer);
+    rt.block_on(async {
+        tokio::time::timeout(Duration::from_secs(10), held)
+            .await
+            .expect("the watcher must exit on cancellation")
+            .expect("the watcher must not panic")
+    })
+    .unwrap();
+}
