@@ -16,22 +16,43 @@ fn rows(entries: Vec<Value>, next: i64, total: i64) -> Value {
 async fn catalogue_is_sanitized_and_not_limited_to_one_inbox_batch() {
     let _home = TestHome::new("discovery-catalogue");
     let mock = mock_agent();
-    let expected: Vec<_> = (0..catalog::BATCH * 3 + 1)
+    let mut expected: Vec<_> = (0..catalog::BATCH * 3 + 1)
         .map(|i| format!("row-{i}"))
         .collect();
     let summary = |id: &str, first: &str| json!({"id":id,"model":"future/test","firstMessage":first,"cwd":"/work","updatedAtMs":1,"isStreaming":false,"queryCount":1});
     let mut list: Vec<_> = expected.iter().map(|id| summary(id, "normal")).collect();
+    let mut child = summary("child", "normal");
+    child["parentSessionId"] = json!("absent");
     list.extend([
+        child,
         summary("row-1", "duplicate"),
         summary(" ", "bad"),
         summary("goal", "future_goal_turn_envelope"),
         summary("task", "future_tasks_run_envelope"),
     ]);
     mock.push_typed_data("list_sessions", json!({"sessions":list}));
+    expected.sort();
     assert_eq!(ids().await.unwrap(), expected);
     let calls = mock.requests_of("list_sessions");
     assert_eq!(calls.len(), 1);
     assert!(calls[0].cwd.is_empty() && calls[0].limit.is_none());
+}
+
+#[tokio::test]
+async fn discovery_rechecks_parent_before_reading_after_reading_and_on_old_suggestions() {
+    let _home = TestHome::new("discovery-parent");
+    let mock = mock_agent();
+    mock.default_data("get_session_presence", presence());
+    let mut child = current();
+    child["parentSessionId"] = json!("parent");
+    mock.default_data("get_state", child);
+    mock.default_data("get_session_entries", rows(vec![], 0, 0));
+    assert!(read("s").await.unwrap().is_none());
+    assert!(verify("s").await.unwrap().is_none());
+    assert!(mock.requests_of("get_session_entries").is_empty());
+    mock.push_data("get_state", current());
+    assert!(read("s").await.unwrap().is_none());
+    assert_eq!(mock.requests_of("get_session_entries").len(), 1);
 }
 
 #[tokio::test]

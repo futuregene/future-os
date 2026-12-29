@@ -92,6 +92,13 @@ fn multiple_creates_and_append_commit_under_one_replayable_receipt_or_not_at_all
         store_bound(&mut db, &req, false, None, &stale).unwrap_err(),
         "COUNCIL_STALE"
     );
+    // A pre-upgrade review can include a child with a still-valid stamp.
+    stale[9] = rows[9].clone();
+    stale[9]["_orbitParent"] = json!("parent");
+    assert_eq!(
+        store_bound(&mut db, &req, false, None, &stale).unwrap_err(),
+        "COUNCIL_STALE"
+    );
     req["groups"][2]["projectRevision"] = json!(2);
     assert_eq!(
         store_bound(&mut db, &req, false, None, &rows).unwrap_err(),

@@ -727,7 +727,6 @@ async fn collect(
     }
     let mut fingerprint = None;
     let (plan, versions) = if let Some(revision) = grant {
-        inventory.docs.sort_by(|a, b| a.id.cmp(&b.id));
         if let Some(model) = selected.as_deref().filter(|_| counts.failed == 0) {
             let key = reuse::key(&who.scope, revision, model, &inventory, &review);
             global::check(who, generation, revision).await?;

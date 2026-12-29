@@ -13,6 +13,49 @@ fn setup() -> Connection {
     db
 }
 
+#[tokio::test]
+async fn recency_does_not_turn_a_mixed_topic_chat_into_a_new_cluster_anchor() {
+    use crate::test_support::agent::{mock_agent, TestHome};
+    let _home = TestHome::new("discovery-stable-order");
+    let mock = mock_agent();
+    // The middle conversation mentions both subjects. If it becomes the
+    // representative merely by being opened, it can pull both projects together.
+    let mut list = ["a", "b", "c", "d", "e", "f"].map(|id| {
+        json!({"id":id,"model":"future/test","cwd":"/tmp","updatedAtMs":1,"isStreaming":false,"queryCount":1})
+    });
+    for _ in 0..list.len() {
+        mock.push_typed_data("list_sessions", json!({"sessions":list}));
+        let docs = history::ids()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|id| {
+                let user = match id.as_str() {
+                    "a" | "b" => "lunar landing",
+                    "c" => "lunar landing; tidal currents",
+                    _ => "tidal currents",
+                };
+                cluster::Document {
+                    id,
+                    user: user.into(),
+                    title: String::new(),
+                    cwd: "/tmp".into(),
+                }
+            })
+            .collect();
+        let plan = local_plan(docs, &HashSet::new());
+        let result: Vec<_> = plan.groups.iter().map(|g| (&g.name, &g.ids)).collect();
+        assert_eq!(
+            json!(result),
+            json!([
+                ["lunar landing", ["a", "b", "c"]],
+                ["tidal currents", ["d", "e", "f"]]
+            ])
+        );
+        list.rotate_left(1);
+    }
+}
+
 #[test]
 fn startup_keeps_three_distinct_conversations_from_the_same_work_folder() {
     let mut db = setup();

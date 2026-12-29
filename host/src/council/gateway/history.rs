@@ -27,7 +27,12 @@ pub(in crate::council) struct Read {
 }
 
 pub(in crate::council) async fn ids() -> Result<Vec<String>> {
-    catalogue(false).await
+    // Discovery uses fixed representatives and numbered model windows. A recency
+    // change must not pick a new anchor or move a chat to a different window.
+    // The periodic worker still needs the recent-first catalogue below.
+    let mut roots = catalogue(false).await?;
+    roots.sort_unstable();
+    Ok(roots)
 }
 
 pub(in crate::council) async fn catalogue(routine: bool) -> Result<Vec<String>> {
@@ -37,7 +42,7 @@ pub(in crate::council) async fn catalogue(routine: bool) -> Result<Vec<String>> 
     Ok(catalog(&mut client().await?)
         .await?
         .into_iter()
-        .filter(|row| !routine || (!row.is_streaming && row.parent_session_id.is_none()))
+        .filter(|row| row.parent_session_id.is_none() && (!routine || !row.is_streaming))
         .map(|row| row.id)
         .filter(|id| seen.insert(id.clone()))
         .collect())
@@ -68,7 +73,8 @@ async fn source(agent: &mut AgentClient, id: &str) -> Result<Option<Source>> {
 
 async fn normal_state(agent: &mut AgentClient, id: &str) -> Result<Option<State>> {
     match state(agent, id, "").await {
-        Ok(s) => Ok(normal(&s).then_some(s)),
+        // A catalogue row (or an older stored suggestion) may lack lineage.
+        Ok(s) => Ok((s.parent_session_id.is_none() && normal(&s)).then_some(s)),
         Err(e) if e == NOT_FOUND => Ok(None),
         Err(e) => Err(e),
     }
@@ -137,7 +143,6 @@ async fn inspect(id: &str, mode: Inspection<'_>) -> Result<Option<Read>> {
     );
     let admissible = |s: &State| {
         (member || s.created_by != "council")
-            && s.parent_session_id.is_none()
             && revision(&before.database, &before.generation, rev, s, None).is_some()
     };
     if routine && !admissible(&current) {
