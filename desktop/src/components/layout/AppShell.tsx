@@ -21,6 +21,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { useTranslation } from "react-i18next";
 import { AgentThread } from "../../features/agent/AgentThread";
 import { saveComposerDraft } from "../../features/agent/composerDraft";
+import { OpenTaskContext } from "../../features/agent/messages/taskEnvelope";
 import { NewConversation } from "../../features/agent/NewConversation";
 import { activeRunThreadIds, stoppingThreadIds, streamingThreadIds } from "../../features/agent/rendererRecycle";
 import { sessionMentionOptions } from "../../features/agent/sessionMention";
@@ -1251,7 +1252,10 @@ function ReadyAppShell({
       run();
   }, []);
 
-  function handleSectionChange(nextSection: ActivitySection) {
+  const [initialTaskId, setInitialTaskId] = useState<string>();
+
+  function handleSectionChange(nextSection: ActivitySection, taskId?: string) {
+    setInitialTaskId(taskId);
     cancelCouncilStartup();
     if (nextSection === "settings") {
       setSettingsTab("appearance");
@@ -2804,6 +2808,7 @@ function ReadyAppShell({
                               ? (
                                   <Suspense fallback={null}>
                                     <TasksView
+                                      initialTaskId={initialTaskId}
                                       leftPanelExpanded={showLeftPanel}
                                       modelOptions={visibleModelOptions}
                                       onOpenThread={handleOpenTaskThread}
@@ -2972,61 +2977,63 @@ function ReadyAppShell({
                                         </div>
                                       )
                                     : (
-                                        <AgentThread
-                                          // One instance per conversation: switching threads
-                                          // remounts, so a conversation's messages, listeners and
-                                          // in-flight writes can never bleed into another.
-                                          key={activeThread?.id ?? "__none"}
-                                          activeApproval={activeApproval}
-                                          agentConnection={agentConnection}
-                                          approvalTier={approvalChipTier}
-                                          loadingStore={loadingStore}
-                                          modelId={activeThreadModelId}
-                                          modelCatalog={modelOptions}
-                                          modelOptions={visibleModelOptions}
-                                          onModelChange={changeModel}
-                                          onChangeApprovalTier={value => void changeSettings({ approvalTier: value })}
-                                          thinkingLevel={activeThinkingLevel}
-                                          onThinkingLevelChange={changeThinkingLevel}
-                                          pendingPrompt={pendingPrompt}
-                                          thread={activeThread}
-                                          sessionMentions={sessionMentions}
-                                          workspacePath={activeWorkspace?.path ?? null}
-                                          onApprovalDecision={handleApprovalDecision}
-                                          leftPanelExpanded={showLeftPanel}
-                                          onRetryAgentConnection={() => void refreshAgentModels()}
-                                          onOpenAccount={handleOpenAccount}
-                                          onOpenModels={handleOpenModels}
-                                          modelPickerHint={modelPickerHint}
-                                          onDismissModelPickerHint={dismissModelPickerHint}
-                                          onOpenProviders={handleOpenProviders}
-                                          onSignIn={handleSignIn}
-                                          onNeedsModel={() => setModelSetupOpen(true)}
-                                          onToggleLeftPanel={handleToggleLeftPanel}
-                                          skillRecommend={appSettings.skillRecommend}
-                                          // The store's map names only the threads the
-                                          // Agent reports as streaming, so "no entry" is
-                                          // this conversation's answer: `=== true` turns
-                                          // it into the `false` the transcript settles
-                                          // a finished reply on.
-                                          streaming={activeThread
-                                            ? threadStreamingStatuses[activeThread.id] === true
-                                            : undefined}
-                                          futureSessionStatus={futureSessionStatus}
-                                          futureBalance={futureBalance}
-                                          subscriptionActive={subscriptionActive}
-                                          headerAction={terminalHeaderAction}
-                                          headerMachine={localMachineBadge}
-                                          headerWorkspace={localWorkspaceBadge}
-                                          onPromptConsumed={consumePendingPrompt}
-                                          onForked={(forkedThreadId: string) => {
-                                            void refreshStore(forkedThreadId);
-                                          }}
-                                          onThreadActivity={() => {
-                                            void refreshStore(activeThread?.id ?? undefined);
-                                          }}
-                                          onRestoreArchived={handleRestoreThread}
-                                        />
+                                        <OpenTaskContext value={id => handleSectionChange("tasks", id)}>
+                                          <AgentThread
+                                            // One instance per conversation: switching threads
+                                            // remounts, so a conversation's messages, listeners and
+                                            // in-flight writes can never bleed into another.
+                                            key={activeThread?.id ?? "__none"}
+                                            activeApproval={activeApproval}
+                                            agentConnection={agentConnection}
+                                            approvalTier={approvalChipTier}
+                                            loadingStore={loadingStore}
+                                            modelId={activeThreadModelId}
+                                            modelCatalog={modelOptions}
+                                            modelOptions={visibleModelOptions}
+                                            onModelChange={changeModel}
+                                            onChangeApprovalTier={value => void changeSettings({ approvalTier: value })}
+                                            thinkingLevel={activeThinkingLevel}
+                                            onThinkingLevelChange={changeThinkingLevel}
+                                            pendingPrompt={pendingPrompt}
+                                            thread={activeThread}
+                                            sessionMentions={sessionMentions}
+                                            workspacePath={activeWorkspace?.path ?? null}
+                                            onApprovalDecision={handleApprovalDecision}
+                                            leftPanelExpanded={showLeftPanel}
+                                            onRetryAgentConnection={() => void refreshAgentModels()}
+                                            onOpenAccount={handleOpenAccount}
+                                            onOpenModels={handleOpenModels}
+                                            modelPickerHint={modelPickerHint}
+                                            onDismissModelPickerHint={dismissModelPickerHint}
+                                            onOpenProviders={handleOpenProviders}
+                                            onSignIn={handleSignIn}
+                                            onNeedsModel={() => setModelSetupOpen(true)}
+                                            onToggleLeftPanel={handleToggleLeftPanel}
+                                            skillRecommend={appSettings.skillRecommend}
+                                            // The store's map names only the threads the
+                                            // Agent reports as streaming, so "no entry" is
+                                            // this conversation's answer: `=== true` turns
+                                            // it into the `false` the transcript settles
+                                            // a finished reply on.
+                                            streaming={activeThread
+                                              ? threadStreamingStatuses[activeThread.id] === true
+                                              : undefined}
+                                            futureSessionStatus={futureSessionStatus}
+                                            futureBalance={futureBalance}
+                                            subscriptionActive={subscriptionActive}
+                                            headerAction={terminalHeaderAction}
+                                            headerMachine={localMachineBadge}
+                                            headerWorkspace={localWorkspaceBadge}
+                                            onPromptConsumed={consumePendingPrompt}
+                                            onForked={(forkedThreadId: string) => {
+                                              void refreshStore(forkedThreadId);
+                                            }}
+                                            onThreadActivity={() => {
+                                              void refreshStore(activeThread?.id ?? undefined);
+                                            }}
+                                            onRestoreArchived={handleRestoreThread}
+                                          />
+                                        </OpenTaskContext>
                                       )}
                       {(councilActive || visiting) && authenticated && (
                         <Suspense fallback={null}>

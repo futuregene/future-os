@@ -22,6 +22,8 @@ import { splitCouncilPrompt } from "./messages/councilPrompt";
 import { MessageFrame } from "./messages/MessageFrame";
 import { CompactionDivider, StatusDivider } from "./messages/MessageStatus";
 import { parseWorkerReports } from "./messages/parseWorkerReports";
+import { splitTaskPrompt } from "./messages/taskEnvelope";
+import { TaskPrompt } from "./messages/TaskPrompt";
 import { WorkerAuthor, WorkerReports } from "./messages/WorkerReports";
 import { PreviewSyncBadge } from "./PreviewSyncBadge";
 import { buildReplyBlocks, replyCopyText, splitFinalAnswer } from "./replyBlocks";
@@ -278,15 +280,17 @@ function MessageBlockImpl({
   // the words. The text is only classified, never rewritten — the copy button
   // still yields the sentence that was sent.
   const reports = isUser && message.content ? parseWorkerReports(message.content) : null;
-  const promptEcho = !reports && isUser && message.content ? splitChoiceAnswerEcho(message.content) : null;
+  const task = isUser && message.content ? splitTaskPrompt(message.content) : null;
+  const promptEcho = !task && !reports && isUser && message.content ? splitChoiceAnswerEcho(message.content) : null;
   const promptProse = promptEcho?.echoes.length ? promptEcho.rest : message.content;
-  const council = !reports && isUser && promptProse ? splitCouncilPrompt(promptProse) : null;
+  const council = !task && !reports && isUser && promptProse ? splitCouncilPrompt(promptProse) : null;
   const userPrompt = isUser && !reports && (
     <>
       {promptEcho && promptEcho.echoes.length > 0 && (
         <ChoiceAnswerTags className={promptProse ? "mb-2" : undefined} echoes={promptEcho.echoes} />
       )}
-      {promptProse && <MarkdownContent content={council?.task ?? promptProse} workspaceId={workspaceId} />}
+      {task && <TaskPrompt task={task} workspaceId={workspaceId} />}
+      {!task && promptProse && <MarkdownContent content={council?.task ?? promptProse} workspaceId={workspaceId} />}
       {council?.rest && <MarkdownContent content={council.rest} workspaceId={workspaceId} />}
       {council && (
         <details className="mt-2 border-t border-accent/20 pt-2">
@@ -324,7 +328,7 @@ function MessageBlockImpl({
 
   const block = (
     <MessageFrame
-      author={reports ? <WorkerAuthor /> : t(message.authorKey)}
+      author={reports ? <WorkerAuthor /> : task ? t("thread.scheduledTask") : t(message.authorKey)}
       bodyClassName={streaming ? `**:data-[streamed-block]:${STREAMED_BLOCK_CONTAINMENT}` : undefined}
       createdAt={message.createdAt}
       dataMessageId={dataMessageId}

@@ -1,5 +1,8 @@
 {
   "title": "Scheduled tasks",
+  "openTask": "Open scheduled task",
+  "runDetails": "Run settings and completion requirements",
+  "unavailable": "Task not found. It may have been deleted.",
   "new": "New scheduled task",
   "showSidebar": "Show sidebar",
   "empty": "No scheduled tasks yet. Create one with \"New scheduled task\".",
