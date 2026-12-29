@@ -2,10 +2,11 @@ import type { CouncilChat, CouncilChatCard, CouncilChatMessage, CouncilChatQuote
 import type { Desk } from "./navigation";
 import type { Filters } from "./useChatHistory";
 import type { Board } from "./useCouncil";
-import { ArrowDown, ArrowLeft, BookOpen, BriefcaseBusiness, ChevronRight, FileCheck, Folder, History, MessageCircle, Package, Quote, Reply, Search, Trash2, X } from "lucide-react";
+import { ArrowDown, ArrowLeft, BookOpen, BriefcaseBusiness, ChevronRight, FileCheck, Folder, History, LoaderCircle, MessageCircle, Package, Quote, Reply, Search, Trash2, X } from "lucide-react";
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { formatDateTime, formatTime } from "../../lib/date";
+import { usePolling } from "../../lib/usePolling";
 import { cardPage, chatDraft, chatSubmission, emptyChat, originalRequest, unique, withQuote } from "./chat";
 import { ChatComposer } from "./ChatComposer";
 import { chatKey } from "./outbox";
@@ -116,6 +117,22 @@ function FiltersBar({ board, filters, search, disabled }: { board: Board; filter
   );
 }
 
+function PendingReply({ sent }: { sent?: number }) {
+  const { t } = useTranslation("council");
+  // A paired host's clock can differ from ours. Count the observed wait there.
+  const [start] = useState(() => sent ?? Date.now());
+  const [elapsed, setElapsed] = useState(0);
+  usePolling(() => setElapsed(Math.floor((Date.now() - start) / 1000)), 1000);
+  return (
+    <small role="status">
+      <LoaderCircle size={13} className="inline-block motion-safe:animate-spin" aria-hidden="true" />
+      {" "}
+      {t("chat.pending")}
+      {elapsed > 0 && <span aria-hidden="true" className="tabular-nums">{t("chat.elapsed", { seconds: elapsed })}</span>}
+    </small>
+  );
+}
+
 function Message({ desk, message, history, quote, remove }: { remove?: (m: CouncilChatMessage) => void; desk: Desk; message: CouncilChatMessage; history: ChatHistory; quote: (q: CouncilChatQuote) => void }) {
   const { t, i18n } = useTranslation("council");
   const bodyRef = useRef<HTMLParagraphElement>(null);
@@ -160,7 +177,11 @@ function Message({ desk, message, history, quote, remove }: { remove?: (m: Counc
         );
       })}
       {text && <p ref={bodyRef} dir="auto">{text}</p>}
-      {state && state !== "sent" && <small role="status">{t(id.startsWith("entry:") ? `state.${state}` : `chat.${state}`)}</small>}
+      {state && state !== "sent" && (id.startsWith("entry:")
+        ? <small role="status">{t(`state.${state}`)}</small>
+        : state === "pending"
+          ? <PendingReply sent={desk.board.target ? undefined : atMs} />
+          : <small role="status">{state === "failed" && message.failure ? t(`chat.failure.${message.failure}`, { defaultValue: t("chat.failed") }) : t(`chat.${state}`)}</small>)}
       {!!message.cards?.length && (
         <div className="cc-chat-cards">
           {message.cards.map(card => <LinkedCard key={JSON.stringify(card)} desk={desk} card={card} message={message} history={history} />)}
