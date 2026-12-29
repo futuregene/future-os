@@ -18,6 +18,7 @@ struct Plan {
     project_rev: Option<i64>,
     new_workspace: Option<PathBuf>,
     forwarded_from: Option<String>,
+    handoff: Option<Box<chat::Handoff>>,
 }
 
 enum Admission {
@@ -51,7 +52,7 @@ fn workspace(req: &Value) -> Result<PathBuf> {
 
 #[cfg(test)]
 fn begin(tx: &Transaction<'_>, req: &Value, available: &[String]) -> Result<Admission> {
-    admit_request(tx, req, available, None)
+    admit_request(tx, req, available, None, false)
 }
 
 pub(super) fn check_confirmed(db: &Connection, session: &str, request: &str) -> Result<()> {
@@ -120,6 +121,7 @@ fn admit_request(
     req: &Value,
     available: &[String],
     default: Option<&str>,
+    standalone: bool,
 ) -> Result<Admission> {
     require_enabled(tx)?;
     if let Some(receipt) = ledger::reserve(tx, req)? {
@@ -142,6 +144,12 @@ fn admit_request(
         .get("projectId")
         .map(|_| field(req, "projectId").map(String::from))
         .transpose()?;
+    if let Some(source) = chat::quote_project(tx, req)? {
+        if project.as_deref().is_some_and(|pid| pid != source) {
+            return Err(SCOPE.into());
+        }
+        project = Some(source);
+    }
     let state = ledger::membership(tx)?;
     let mut receipt = json!({"requestId":req["requestId"],"status":"pending"});
     if let Some(sid) = session.as_deref() {
@@ -186,7 +194,7 @@ fn admit_request(
         if req["op"] != "submit" || text.trim().is_empty() {
             return Err(INVALID.into());
         }
-        if project.is_none() && session.is_none() {
+        if !standalone && project.is_none() && session.is_none() {
             let name = text
                 .trim()
                 .lines()
@@ -203,6 +211,7 @@ fn admit_request(
             project_rev = Some(1);
         }
         routing::references(tx, req, project.as_deref())?;
+        chat::references(tx, req, project.as_deref())?;
         let mut resolved = req.clone();
         if let Some(pid) = &project {
             resolved["projectId"] = json!(pid);
@@ -228,6 +237,7 @@ fn admit_request(
         let saved = ledger::apply(tx, &resolved)?;
         let entry = field(&saved, "entryId")?;
         receipt["entryId"] = entry.into();
+        chat::remember(tx, req, entry)?;
         watch::handoff(tx, entry, field(req, "phase")?, now())?;
         control::register(tx, entry, req)?;
         if let Some(pid) = project.as_deref() {
@@ -248,6 +258,7 @@ fn admit_request(
         project_rev,
         new_workspace,
         forwarded_from: None,
+        handoff: None,
     }))
 }
 
@@ -300,12 +311,15 @@ fn context(db: &Connection, pid: &str, req: &Value, work: &str) -> Result<String
 
 // An outcome brief is part of the original dispatch, not another planning,
 // reviewing or grading call. Keep it independent of the optional paid reviewer.
-const OUTCOME: &str = "\nLead with the result the user can use, not a process log. Give the actual output or where to find it, meaningful evidence and any unresolved limitation. Never claim a check, delivery or acceptance that did not happen. No new authority is granted.";
+const OUTCOME: &str = "\nLead with the result the user can use, not a process log. Make the first line consistent with the actual deliverable; check key figures against it. If incomplete, put the blocker and needed input first. Give the actual output or where to find it, meaningful evidence and any unresolved limitation. For a blocking choice, use a final futureos-choice fence with 2–6 option rows and unique [a-z0-9-] IDs of 1–24 characters, never underscores. Do not turn a permission request into a choice. Never claim a check, delivery or acceptance that did not happen. No new authority is granted.";
 const AUTONOMY: &str = "\nResolve routine, reversible details within the user's goal, existing permissions and budget. Use available evidence or a safe check to settle uncertainty; fix and recheck in scope when useful. Do not seek sign-off for implementation details or settled choices. Respect decisions the user reserved. Ask only for a genuinely blocking choice, a consequential change or required authorization; explain the trade-off and recommend a path. Never infer consent from silence.";
 const REPORT: &str = "\nWhen you deliver something the user will read (a report, analysis, plan, sample or other document), put the whole deliverable in one fenced ```html block at the end of your final reply: a single self-contained HTML page with its styles inline and no external files or network requests. The Council results view shows exactly that page as the deliverable, so keep the prose before it to one short line. A plain conversational answer needs no block.";
 
 fn prepare(tx: &Transaction<'_>, plan: &Plan, sid: &str, req: &Value) -> Result<String> {
     require_enabled(tx)?;
+    if let Some(origin) = &plan.handoff {
+        origin.recheck(tx, req)?;
+    }
     let mut message = req["text"].as_str().ok_or(INVALID)?.to_owned();
     let state = ledger::membership(tx)?;
     if policy::revision(tx)? != plan.policy_revision
@@ -340,6 +354,7 @@ fn prepare(tx: &Transaction<'_>, plan: &Plan, sid: &str, req: &Value) -> Result<
     }
     if req["op"] == "submit" {
         message.push_str(&routing::references(tx, req, plan.project.as_deref())?);
+        message.push_str(&chat::references(tx, req, plan.project.as_deref())?);
         if !plan.read_only {
             message.push_str(AUTONOMY);
             if let Some(pid) = plan.project.as_deref() {
@@ -348,6 +363,9 @@ fn prepare(tx: &Transaction<'_>, plan: &Plan, sid: &str, req: &Value) -> Result<
         }
         message.push_str(OUTCOME);
         if req["intent"] != "explore" {
+            if plan.project.is_none() && req.get("sessionId").is_none() {
+                message.push_str("\nOne-time delivery. Finish the requested outcome in this run, not a project or ongoing service. For research or a digest, include sources, relevant dates, coverage and limitations in the page. Check the result against the original request. Put a descriptive title in <title>. Start with one short plain sentence without links, paths, markup or identifiers; keep details inside the page. Do not produce a success report on failure.");
+            }
             message.push_str(REPORT);
         }
         if req["phase"] == "plan" || req["intent"] == "explore" {
@@ -403,7 +421,12 @@ fn continuation(tx: &Transaction<'_>, input: &Value, parent_run: &str) -> Result
     Ok(())
 }
 
-async fn send(who: &Account, req: &Value, mut plan: Plan) -> Result<String> {
+async fn send(
+    who: &Account,
+    req: &Value,
+    mut plan: Plan,
+    files: attachments::Batch,
+) -> Result<String> {
     let sid = if let Some(sid) = &plan.session {
         sid.clone()
     } else {
@@ -412,17 +435,27 @@ async fn send(who: &Account, req: &Value, mut plan: Plan) -> Result<String> {
         who.check()?;
         if req["cwd"].as_str().unwrap_or_default().is_empty() {
             std::fs::create_dir_all(path).map_err(|_| STORAGE)?;
+        } else if plan.handoff.is_some() && workspace(req)? != path {
+            // Selection can await an adviser after admission. Never create
+            // a session in a workspace removed or redirected meanwhile.
+            return Err(SCOPE.into());
         }
-        let title = req["text"]
-            .as_str()
-            .ok_or(INVALID)?
-            .trim()
-            .lines()
-            .next()
-            .ok_or(INVALID)?
-            .chars()
-            .take(64)
-            .collect::<String>();
+        let title = if let Some(proposed) = plan.handoff.as_ref().and_then(|h| h.title()) {
+            // Presentation only: never include the coordinator's title in the
+            // instruction, acceptance criteria, or model selection input.
+            proposed.to_owned()
+        } else {
+            req["text"]
+                .as_str()
+                .ok_or(INVALID)?
+                .trim()
+                .lines()
+                .next()
+                .ok_or(INVALID)?
+                .chars()
+                .take(64)
+                .collect::<String>()
+        };
         gateway::create(raw, &title, plan.model.as_deref(), plan.read_only).await?
     };
     let target = sid.clone();
@@ -431,11 +464,11 @@ async fn send(who: &Account, req: &Value, mut plan: Plan) -> Result<String> {
         mutate(db, |tx| {
             let message = prepare(tx, &plan, &target, &input)?;
             if plan.session.is_none() {
-                // Admission always creates or selects a project for a new session.
-                // Rebind only after our own assignment increments its revision.
-                let pid = plan.project.as_deref().ok_or(SCOPE)?;
-                plan.project_rev =
-                    active_project(&ledger::membership(tx)?, pid)?["revision"].as_i64();
+                // Only assigning a project increments its revision.
+                if let Some(pid) = plan.project.as_deref() {
+                    plan.project_rev =
+                        active_project(&ledger::membership(tx)?, pid)?["revision"].as_i64();
+                }
                 plan.session = Some(target);
             }
             Ok((
@@ -457,7 +490,7 @@ async fn send(who: &Account, req: &Value, mut plan: Plan) -> Result<String> {
         (req["op"] == "answer").then_some(&decoded),
         stamp.as_deref(),
         plan.read_only || plan.automatic==Some(reviewer::Reply::Display),
-        move |(parent,template,environment)| async move {
+        move |(parent,template,environment,choice)| async move {
             database(who, move |db| {
                 mutate(db, |tx| {
                     let session = plan.session.as_deref().ok_or(SCOPE)?;
@@ -494,6 +527,9 @@ async fn send(who: &Account, req: &Value, mut plan: Plan) -> Result<String> {
                             tx.execute("INSERT INTO council_turn_limits(request,phase,read_only) VALUES(?,'review',?)",rusqlite::params![key,no_tools]).map_err(storage)?;
                         }
                         continuation(tx, &input, &run)?;
+                        if plan.automatic.is_none() {
+                            chat::record_choice(tx, key, choice.as_ref().ok_or(INVALID)?)?;
+                        }
                     } else {
                         tx.execute("INSERT INTO council_turn_limits(request,phase,read_only) VALUES(?,?,?)",rusqlite::params![key,field(&input,"phase")?,plan.read_only]).map_err(storage)?;
                     }
@@ -501,24 +537,29 @@ async fn send(who: &Account, req: &Value, mut plan: Plan) -> Result<String> {
                 })
             })
             .await?;
-            who.check()
+            who.check()?;
+            Ok(files)
         },
     )
     .await
 }
 
 pub(super) async fn execute(who: &Account, req: Value) -> Result<Value> {
-    execute_inner(who, req, None, None).await
+    execute_inner(who, req, None, None, None).await
+}
+
+pub(super) async fn from_chat(who: &Account, handoff: chat::Handoff) -> Result<Value> {
+    execute_inner(who, handoff.request()?, None, None, Some(handoff)).await
 }
 
 // Only the monitor can request an automatic answer. A wire field,
 // even one carrying the same name, must never change the provenance.
 pub(super) async fn automatic(who: &Account, req: Value, reply: reviewer::Reply) -> Result<Value> {
-    execute_inner(who, req, Some(reply), None).await
+    execute_inner(who, req, Some(reply), None, None).await
 }
 
 pub(super) async fn forward(who: &Account, req: Value, work: String) -> Result<Value> {
-    execute_inner(who, req, None, Some(work)).await
+    execute_inner(who, req, None, Some(work), None).await
 }
 
 async fn execute_inner(
@@ -526,8 +567,15 @@ async fn execute_inner(
     req: Value,
     automatic: Option<reviewer::Reply>,
     forwarded_from: Option<String>,
+    handoff: Option<chat::Handoff>,
 ) -> Result<Value> {
     let id = field(&req, "requestId")?.to_owned();
+    if req.get("attachments").is_some()
+        && (req["op"] != "submit" || automatic.is_some() || forwarded_from.is_some())
+    {
+        return Err(INVALID.into());
+    }
+    let files = attachments::prepare(who, &req).await?;
     let models = if req["op"] == "submit" && req.get("sessionId").is_none() {
         crate::agent_bridge::list_agent_models()
             .await
@@ -544,28 +592,53 @@ async fn execute_inner(
         } else {
             None
         };
-    let input = req.clone();
     let pool = models.clone();
-    let mut plan = match database(who, move |db| {
+    let (admission, mut req) = database(who, move |db| {
         mutate(db, |tx| {
+            let mut input = req;
+            if let Some(origin) = &handoff {
+                origin.resolve(tx, &mut input)?;
+            }
             binding::submit_stamp(tx, &input)?;
-            admit_request(tx, &input, &models, default.as_deref())
+            let mut admission = admit_request(
+                tx,
+                &input,
+                &models,
+                default.as_deref(),
+                handoff.as_ref().is_some_and(chat::Handoff::standalone),
+            )?;
+            if let Some(origin) = handoff {
+                let Admission::New(plan) = &mut admission else {
+                    return Err(CONFLICT.into());
+                };
+                origin.link(tx, field(&input, "requestId")?)?;
+                plan.handoff = Some(Box::new(origin));
+            }
+            if let Admission::New(plan) = &mut admission {
+                if let Some(work) = forwarded_from {
+                    control::link(tx, &work, field(&input, "requestId")?)?;
+                    plan.forwarded_from = Some(work);
+                }
+            }
+            Ok((admission, input))
         })
     })
-    .await?
-    {
+    .await?;
+    let mut plan = match admission {
         Admission::Existing(receipt) => return Ok(receipt),
         Admission::New(plan) => plan,
     };
+    // The ledger fingerprint includes the original selection, but the route
+    // adviser and prompt text builder have no need for names or paths.
+    req.as_object_mut().ok_or(INVALID)?.remove("attachments");
     plan.automatic = automatic;
-    plan.forwarded_from = forwarded_from;
     // The reservation above deduplicates simultaneous submissions before any
     // paid selection. Never reroute an explicit model, a reply or a continuation.
     let result = async {
         if plan.session.is_none() && req.get("model").is_none() {
             select_for_new_session(who, &req, &mut plan, pool).await?;
         }
-        send(who, &req, plan).await
+        send(who, &req, plan, files).await
     }
     .await;
 

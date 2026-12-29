@@ -18,6 +18,33 @@ fn setup() -> Connection {
 }
 
 #[test]
+fn a_dismissed_chat_is_not_reintroduced_by_background_or_global_scans() {
+    let db = setup();
+    db.execute(
+        "INSERT INTO council_ignored_suggestions VALUES('declined')",
+        [],
+    )
+    .unwrap();
+    assert!(!untouched(&db, "declined").unwrap());
+    assert!(untouched(&db, "new").unwrap());
+    assert!(super::super::assigned(&db).unwrap().contains("declined"));
+    db.execute_batch("UPDATE council_discovery SET generation='manual'; INSERT INTO council_find VALUES('manual','p',1);").unwrap();
+    assert!(!super::super::assigned(&db).unwrap().contains("declined"));
+    assert!(!untouched(&db, "declined").unwrap());
+    db.execute("INSERT INTO council_memberships VALUES('declined','p')", [])
+        .unwrap();
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM council_ignored_suggestions",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+}
+
+#[test]
 fn text_only_default_waits_for_ready_and_never_inherits_model_consent() {
     let mut db = setup();
     db.execute_batch("UPDATE council_decider SET enabled=1,revision=4")
@@ -142,7 +169,6 @@ fn evidence(id: &str, name: &str, strong: bool) -> Evidence {
         cache_prefix: String::new(),
         stamp: Some("stamp".into()),
         title: String::new(),
-        directions: Vec::new(),
         topic: Some(cluster::Topic {
             name: name.into(),
             strong,
@@ -160,7 +186,7 @@ fn startup_deferral_only_blocks_recreating_the_same_old_work() {
     }
     let submit = |db: &mut Connection, rows| {
         let catalog = projects(db).unwrap();
-        mutate(db, |tx| file(tx, &catalog, rows, "offline:")).unwrap();
+        mutate(db, |tx| file(tx, &catalog, rows)).unwrap();
     };
     let old = || evidence("old", "Comet", true);
     let pending = || evidence("pending", "Wren", true);
@@ -189,7 +215,7 @@ fn startup_deferral_only_blocks_recreating_the_same_old_work() {
 }
 
 #[test]
-fn pending_review_owns_sessions_even_without_stream_metadata() {
+fn pending_review_owns_sessions_even_without_a_membership_index() {
     for kind in ["legacy", "first", "find"] {
         let mut db = setup();
         let catalog = projects(&db).unwrap();
@@ -199,10 +225,8 @@ fn pending_review_owns_sessions_even_without_stream_metadata() {
         )
         .unwrap();
         if kind != "legacy" {
-            db.execute_batch(
-                "INSERT INTO council_suggested_streams VALUES('a',0,'[]'),('b',0,'[]')",
-            )
-            .unwrap();
+            db.execute_batch("INSERT INTO council_suggestion_members VALUES('a',0),('b',0)")
+                .unwrap();
         }
         if kind == "find" {
             matching::set(&db, "a", "p", 1).unwrap();
@@ -212,7 +236,7 @@ fn pending_review_owns_sessions_even_without_stream_metadata() {
         }
         assert!(untouched(&db, "elsewhere").unwrap());
         let rows = vec![evidence("a", "Atlas", true), evidence("b", "Pebble", true)];
-        mutate(&mut db, |tx| file(tx, &catalog, rows, "offline:")).unwrap();
+        mutate(&mut db, |tx| file(tx, &catalog, rows)).unwrap();
         assert!(suggestions(&db).unwrap().is_empty());
         assert_eq!(
             db.query_row("SELECT count(*) FROM council_memberships", [], |r| r
@@ -234,7 +258,6 @@ fn suggested_db() -> Connection {
         .unwrap();
     let catalog = projects(&db).unwrap();
     let mut candidate = evidence("s", "Pebble", true);
-    candidate.directions = vec!["Private subject".into()];
     candidate.title = "Private title".into();
     let mut unverified = evidence("bad", "Pebble", true);
     unverified.stamp = None;
@@ -246,10 +269,9 @@ fn suggested_db() -> Connection {
         changed,
         evidence("paused", "Violet", true),
     ];
-    mutate(&mut db, |tx| file(tx, &catalog, rows, "offline:")).unwrap();
+    mutate(&mut db, |tx| file(tx, &catalog, rows)).unwrap();
     assert!(projects(&db).unwrap() == catalog);
     assert!(untouched(&db, "s").unwrap());
-    assert!(workstreams::names(&db, "m").unwrap().is_empty());
     assert_eq!(
         suggestions(&db).unwrap(),
         vec![json!({"projectId":"m","sessionId":"s"})]
@@ -289,7 +311,6 @@ fn memory_match_is_only_an_index_hint_until_a_manual_assignment() {
     }
     for table in [
         "council_memberships",
-        "council_direction_seen",
         "council_binding_context",
         "council_binding_epochs",
         "council_receipts",
@@ -336,12 +357,7 @@ fn batch_suggestions_ignore_unidentified_probes_and_never_share_confirmation_sta
     let (mut request, first) = confirmation(&db);
     let catalog = projects(&db).unwrap();
     mutate(&mut db, |tx| {
-        file(
-            tx,
-            &catalog,
-            vec![evidence("t", "Pebble", true)],
-            "offline:",
-        )
+        file(tx, &catalog, vec![evidence("t", "Pebble", true)])
     })
     .unwrap();
     // Even when the Agent stamp and destination coincide, a malformed row
@@ -389,7 +405,6 @@ fn guarded_confirmation_reserves_the_original_request_and_only_assigns_once() {
         "m"
     );
     assert!(suggestions(&db).unwrap().is_empty());
-    assert!(workstreams::names(&db, "m").unwrap().is_empty());
     assert_eq!(
         crate::council::store_bound(&mut db, &req, false, None, &[]).unwrap(),
         receipt
@@ -481,12 +496,7 @@ fn confirmation_binds_target_memory_scope_history_suggestion_and_membership_epoc
     mutate(&mut db, |tx| {
         configure(tx, false)?;
         resume_local(tx)?;
-        file(
-            tx,
-            &projects(tx)?,
-            vec![evidence("s", "Pebble", true)],
-            "offline:",
-        )
+        file(tx, &projects(tx)?, vec![evidence("s", "Pebble", true)])
     })
     .unwrap();
     let (new, _) = confirmation(&db);
@@ -513,7 +523,7 @@ fn suggestions_expire_on_scope_generation_project_and_eligibility_changes() {
         "INSERT INTO council_projects VALUES('twin',1,'PEB-BLE','','','','decisions',0)",
         "INSERT INTO council_receipts(request_id,operation,session_id,status) VALUES('r','submit','s','pending')",
         "INSERT INTO council_care_duties(id,record) VALUES('d','{\"duty\":{\"sourceId\":\"s\"}}')",
-        "INSERT INTO council_suggestions VALUES(0,'Atlas','[]'); INSERT INTO council_suggested_streams VALUES('s',0,'[]')",
+        "INSERT INTO council_suggestions VALUES(0,'Atlas','[]'); INSERT INTO council_suggestion_members VALUES('s',0)",
         "INSERT INTO council_binding_context(session,epoch) VALUES('s',0)",
         "INSERT INTO council_attention_snoozes VALUES('s','q',10,10,NULL,NULL)",
     ] {
@@ -525,7 +535,7 @@ fn suggestions_expire_on_scope_generation_project_and_eligibility_changes() {
     let catalog = projects(&db).unwrap();
     let mut miss = evidence("s", "Pebble", true);
     miss.topic = None;
-    mutate(&mut db, |tx| file(tx, &catalog, vec![miss], "offline:")).unwrap();
+    mutate(&mut db, |tx| file(tx, &catalog, vec![miss])).unwrap();
     assert!(suggestions(&db).unwrap().is_empty());
     db.execute("UPDATE council_memory_projects SET revision=revision+1", [])
         .unwrap();
@@ -534,7 +544,6 @@ fn suggestions_expire_on_scope_generation_project_and_eligibility_changes() {
             tx,
             &catalog,
             vec![evidence("s", "Pebble", true)],
-            "offline:"
         ))
         .unwrap_err(),
         STALE
@@ -556,12 +565,8 @@ fn commit_checks_current_ownership_history_duties_and_project_protection() {
         INSERT INTO council_suggestions VALUES(0,'prior','[]');",
     )
     .unwrap();
-    // Leaving a project changes its direction revision, fencing old passes.
-    assert_eq!(
-        mutate(&mut db, |tx| file(tx, &catalog, vec![], "offline:")).unwrap_err(),
-        STALE
-    );
-    let catalog = projects(&db).unwrap();
+    // A direct membership change must veto the affected rows even if the
+    // project revision has not advanced since this batch was read.
     let mut rows: Vec<_> = [
         "owned",
         "unassigned",
@@ -582,7 +587,7 @@ fn commit_checks_current_ownership_history_duties_and_project_protection() {
         evidence("two", "Bluesky", false),
         evidence("alone", "Rainfall", false),
     ]);
-    mutate(&mut db, |tx| file(tx, &catalog, rows, "offline:")).unwrap();
+    mutate(&mut db, |tx| file(tx, &catalog, rows)).unwrap();
     let all = ledger::membership(&db).unwrap();
     let groups = all["projects"].as_array().unwrap();
     assert_eq!(groups.len(), 4);
@@ -605,7 +610,7 @@ fn commit_checks_current_ownership_history_duties_and_project_protection() {
         "prior"
     );
     assert_eq!(
-        mutate(&mut db, |tx| file(tx, &catalog, vec![], "offline:")).unwrap_err(),
+        mutate(&mut db, |tx| file(tx, &catalog, vec![])).unwrap_err(),
         STALE
     );
 }
@@ -622,7 +627,7 @@ fn failed_project_or_membership_writes_roll_back_the_entire_group_and_cache() {
         .unwrap();
         let rows = vec![evidence("s", "Moonrise", true)];
         assert_eq!(
-            mutate(&mut db, |tx| file(tx, &catalog, rows, "offline:")).unwrap_err(),
+            mutate(&mut db, |tx| file(tx, &catalog, rows)).unwrap_err(),
             STORAGE
         );
         assert!(projects(&db).unwrap() == catalog);
@@ -642,7 +647,7 @@ fn corroboration_is_bounded_and_does_not_resurrect_unlisted_peers() {
     let listed: Vec<_> = (0..6).map(|i| format!("old{i}")).collect();
     let catalog = projects(&db).unwrap();
     let misses = listed.iter().map(|id| evidence(id, id, false)).collect();
-    mutate(&mut db, |tx| file(tx, &catalog, misses, "offline:")).unwrap();
+    mutate(&mut db, |tx| file(tx, &catalog, misses)).unwrap();
     let next: Vec<_> = listed
         .iter()
         .map(|id| evidence(&format!("new{id}"), id, false))
@@ -710,7 +715,7 @@ async fn default_tick_files_only_fresh_local_evidence_even_with_decider_enabled(
             INSERT INTO council_projects VALUES('m',1,'Pebble','','','','decisions',0);
             INSERT INTO council_memory_projects VALUES('m',1,0);
             INSERT INTO council_suggestions VALUES(0,'Pebble','[]');
-            INSERT INTO council_suggested_streams VALUES('s',0,'[]')",
+            INSERT INTO council_suggestion_members VALUES('s',0)",
         )
         .unwrap();
         Ok(())
@@ -835,58 +840,15 @@ async fn only_verified_idle_version_is_filed_and_unchanged_misses_are_not_reread
         assert!(mock.requests_of(cmd).is_empty());
     }
     due();
-    // A cheap revision check is needed for workstreams. No unchanged body
-    // may be reread or classified a second time.
+    // The catalogue can still include filed conversations, but none of
+    // their history or revision probes should reach the Agent again.
     let before = mock.requests_of("get_session_entries").len();
     let probes = mock.requests_of("get_session_presence").len();
-    tick(&who).await.unwrap();
-    assert_eq!(mock.requests_of("get_session_presence").len(), probes + 1);
-    assert_eq!(mock.requests_of("get_session_entries").len(), before);
-    // Recheck an already assigned member locally. Failed, empty and changed
-    // reads must not consume the revision or change the project.
     mock.default_data("get_session_presence", presence(4));
-    db.execute_batch(
-        "INSERT INTO council_projects VALUES('unsafe',1,'/private/file','','','', 'decisions',0)",
-    )
-    .unwrap();
-    let mut three = page("Project MeadowLark: prepare the exhibition.");
-    for (id, text) in [("u2", "Choose a topic"), ("u3", "Gallery design")] {
-        let mut turn = page(text)["entries"][0].clone();
-        turn["id"] = id.into();
-        three["entries"].as_array_mut().unwrap().push(turn);
-    }
-    three["total"] = 3.into();
-    three["nextOffset"] = 3.into();
-    due();
-    mock.push_data(
-        "get_session_entries",
-        json!({"total":0,"nextOffset":0,"entries":[]}),
-    );
     tick(&who).await.unwrap();
-    due();
-    mock.push_data("get_session_entries", three.clone());
-    mock.push_data("get_session_presence", presence(4));
-    mock.push_data("get_session_presence", presence(4));
-    mock.push_data(
-        "get_session_presence",
-        json!({"databaseId":"db","restoreGeneration":"gen","sessions":[]}),
-    );
-    tick(&who).await.unwrap();
-    due();
-    mock.push_data("get_session_entries", three.clone());
-    mock.push_data(
-        "get_session_entries",
-        json!({"total":3,"nextOffset":3,"entries":[]}),
-    );
-    mock.push_data(
-        "get_session_entries",
-        json!({"total":3,"nextOffset":3,"entries":[three["entries"][2]]}),
-    );
-    tick(&who).await.unwrap();
-    let count = mock.requests_of("get_session_entries").len();
-    due();
-    tick(&who).await.unwrap();
-    assert_eq!(mock.requests_of("get_session_entries").len(), count);
+    assert_eq!(mock.requests_of("get_session_presence").len(), probes);
+    assert_eq!(mock.requests_of("get_session_entries").len(), before);
+    assert_eq!(ledger::membership(&db).unwrap(), projects);
     due();
     let (entered, started) = tokio::sync::oneshot::channel();
     let (reply, data) = tokio::sync::oneshot::channel();

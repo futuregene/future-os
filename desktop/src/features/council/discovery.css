@@ -1,28 +1,34 @@
+.cc-idea-sessions { max-height: 40vh; overflow: auto; scrollbar-width: thin; }
+.cc-idea-sessions label { padding-block: .2rem; }
 .cc-create-project { margin-bottom: 1rem; }
-.cc .cc-create-project .cc-row label { flex-basis: 16rem; }
-.cc .cc-create-project input { width: 100%; }
+.cc .cc-create-project { display: grid; grid-template-columns: max-content minmax(0, 1fr); }
+.cc .cc-create-project > * { grid-column: 1 / -1; }
+.cc .cc-create-project > label { display: grid; grid-template-columns: subgrid; }
 .cc .cc-related { border-block: 1px solid var(--cc-line); padding-block: 1rem; }
 .cc .cc-related > small { flex-basis: 16rem; }
-.cc-counts { font-variant-numeric: tabular-nums; }
-.cc-counts strong { color: var(--cc-action); font-weight: 600; }
-.cc .cc-counts small { margin-top: .25rem; }
 .cc-generating { display: flex; flex-direction: column; padding-block: 2rem; }
 .cc-generating .cc-wrap { max-width: 36rem; margin-block: auto; padding-bottom: 6vh; }
 .cc-generating .cc-wrap > small { color: var(--cc-action); font-weight: 600; }
 .cc-generating h1 { margin-top: -.5rem; }
 .cc-generating p { line-height: 1.8; }
-.cc-generating .cc-counts { margin-block: .8rem; }
 .cc-generating progress { display: block; width: 100%; height: .5rem; margin-block: .8rem; border: none; border-radius: 1rem; overflow: hidden; appearance: none; background: var(--cc-line); accent-color: var(--cc-jade); }
+.cc-scan-progress { font-variant-numeric: tabular-nums; }
+.cc-generating progress:indeterminate { appearance: auto; }
 .cc-generating progress::-webkit-progress-bar { background: var(--cc-line); }
 .cc-generating progress::-webkit-progress-value { background: var(--cc-jade); border-radius: 1rem; }
 .cc-generating progress::-moz-progress-bar { background: var(--cc-jade); }
 .cc .cc-discovery { gap: .35rem; margin-block: 1.2rem .75rem; }
 .cc-discovery h2 { flex: 1 1 auto; }
-.cc-discovery .cc-pagination { gap: 1.25rem; }
+.cc-idea-head > .cc-row { flex-basis: 100%; padding-bottom: .75rem; }
+.cc-idea-head > .cc-row > span { flex: 1 1 16rem; }
+.cc-discovery .cc-row > .cc-row { flex-basis: 100%; }
+.cc-discovery .cc-row > .cc-row > span { flex: 1 1 18rem; }
 .cc-idea-list { padding-inline: 1rem; }
 .cc-idea + .cc-idea { border-top: 1px solid var(--cc-line); }
 .cc .cc-idea-list .cc-idea { gap: 0; }
 .cc .cc-idea .cc-idea-toggle { align-self: stretch; min-height: 3rem; padding-block: .65rem; gap: .65rem; }
+.cc .cc-idea-head > button + button { flex: none; width: 2rem; border-radius: .5rem; color: var(--cc-mid); }
+.cc .cc-idea-head > button + button:not(:disabled):hover { color: var(--cc-vermilion); background: var(--color-surface-subtle); }
 .cc-idea-toggle strong { font-weight: 550; }
 .cc .cc-idea-toggle small { font-variant-numeric: tabular-nums; }
 .cc-idea-toggle[aria-expanded="true"] svg { transform: rotate(180deg); }

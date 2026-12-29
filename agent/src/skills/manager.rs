@@ -176,7 +176,10 @@ impl SkillManager {
             .send()?
             .error_for_status()?
             .json::<Response>()?
-            .skills)
+            .skills
+            .into_iter()
+            .filter(|skill| skill.id != "future-goal")
+            .collect())
     }
 
     /// A GET carrying the platform credential when the account has one.
@@ -245,7 +248,11 @@ impl SkillManager {
             if now_millis().saturating_sub(cache.fetched_at_ms) > CATALOGUE_TTL.as_millis() as i64 {
                 self.refresh_catalogue_in_background();
             }
-            return Ok(cache.skills);
+            return Ok(cache
+                .skills
+                .into_iter()
+                .filter(|skill| skill.id != "future-goal")
+                .collect());
         }
         // Nothing cached: answer from the platform the same way `catalogue`
         // does, under the same gate the prewarm uses so the two never fetch
@@ -253,7 +260,11 @@ impl SkillManager {
         let gate = self.refresh_gate();
         let _held = gate.lock().unwrap_or_else(|error| error.into_inner());
         if let Some(cache) = self.cached_catalogue() {
-            return Ok(cache.skills);
+            return Ok(cache
+                .skills
+                .into_iter()
+                .filter(|skill| skill.id != "future-goal")
+                .collect());
         }
         self.refresh_catalogue()
     }
@@ -407,7 +418,7 @@ impl SkillManager {
             Ok(rows
                 .into_iter()
                 .filter_map(|(id, version, scope, source, location)| {
-                    if !seen.insert(id.clone()) {
+                    if (scope == "app" && id == "future-goal") || !seen.insert(id.clone()) {
                         return None;
                     }
                     let content = fs::read_to_string(Path::new(&location).join("SKILL.md")).ok()?;

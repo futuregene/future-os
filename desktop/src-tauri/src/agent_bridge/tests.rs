@@ -42,6 +42,7 @@ async fn gui_prompt_notifies_acceptance_before_stream_completion() {
             busy_policy: String::new(),
             choice: None,
             computer_use_enabled: None,
+            multi_agent_enabled: None,
         },
         Some(channel),
     );

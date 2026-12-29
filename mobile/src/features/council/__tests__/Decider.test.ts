@@ -39,7 +39,7 @@ it("only enables Decider by explicit informed consent, versioned separately from
   await act(async () => control()!.onValueChange(true)); expect(mutations()).toEqual([]);
   const alert = jest.mocked(AppAlert.alert).mock.calls[0]!;
   expect(alert[0]).toBe("Enable Decider?");
-  for (const fact of ["Studio", "history scans", "automatic filing", "cleaned workspace names, titles", "excerpts from your requests", "project names, goals, descriptions", "workstream names", "Future platform", "account credits"]) expect(alert[1]).toContain(fact);
+  for (const fact of ["Studio", "history scans", "automatic filing", "cleaned workspace names, titles", "excerpts from your requests", "project names, goals and descriptions", "Future platform", "account credits"]) expect(alert[1]).toContain(fact);
   for (const text of [alert[1], messages()]) {
     expect(text).toContain("without a suggestion request");
     expect(text).toContain("eligible models for new work");
@@ -75,16 +75,17 @@ it("requires a unique trimmed name, submits only saveProject, opens the receiptâ
   await press("Create project"); expect(mutations()).toEqual([]);
   await input("Project name (required)", " TRAIL Journal "); expect(messages()).toContain("name is already in use");
   await input("Project name (required)", " Iris ");
-  const optional = "Goal and description (optional)";
-  expect(field("Short goal")).toBeUndefined(); await press(optional);
-  await input("Short goal", " Paint "); await input("Description", " Flowers ");
+  const optional = "Description (optional)";
+  await press(optional);
+  expect(field("Short goal")).toBeUndefined();
+  await input("Description", " Flowers ");
   await press(optional); expect(messages()).toContain("Flowers"); expect(mutations()).toEqual([]);
-  await press(optional); expect(field("Short goal").props.value).toBe(" Paint "); await press(optional);
+  await press(optional); expect(field("Description").props.value).toBe(" Flowers "); await press(optional);
   const submit = action("Create project").props.onPress;
   api.mockImplementationOnce(async (_, req) => ({ ...response, projects: [...response.projects, { ...response.projects[0]!, id: "new", name: "Iris", sessionIds: [] }],
     receipt: { requestId: "requestId" in req ? req.requestId : "", status: "saved", entryId: "new" } }));
   await act(async () => { submit(); submit(); }); await flush();
-  expect(mutations()).toEqual([{ op: "saveProject", scopeId: "shot", requestId: expect.any(String), name: "Iris", goal: "Paint", description: "Flowers", brief: "", paused: false }]);
+  expect(mutations()).toEqual([{ op: "saveProject", scopeId: "shot", requestId: expect.any(String), name: "Iris", goal: "", description: "Flowers", brief: "", paused: false }]);
   expect(present("council-project")).toBe(true); expect(messages()).toContain("For future conversations");
   expect(action(find).props.disabled).toBe(false); expect(scans()).toEqual([]);
   await press("Back"); expect(field("Short goal")).toBeUndefined();
@@ -107,7 +108,7 @@ it("uses a single scoped restart, plain polls, then the existing stamped append 
   const shot = await demo(); const confirm = dialogs(); await project();
   await press(find); expect(scans()).toEqual([]);
   expect(jest.mocked(AppAlert.alert).mock.calls[0]![1]).toContain("replaces previous suggestions");
-  next({ state: "running" }); await confirm("search runs on your work computer"); await confirm(); await flush();
+  next({ state: "running" }); await confirm("replaces previous suggestions"); await confirm(); await flush();
   expect(scans()).toEqual([restart]); expect(present("council-project")).toBe(false); expect(present("council-generating")).toBe(true);
   api.mockResolvedValueOnce(await shot("mac", restart));
   await act(async () => { jest.advanceTimersByTime(1000); });
@@ -120,12 +121,12 @@ it("uses a single scoped restart, plain polls, then the existing stamped append 
     projectId: "atlas", projectRevision: 1, name: "Trail journal", sessions: [{ id: "paper", stamp: "sample-paper" }] }]);
 });
 
-it("warns about credit use, names an empty project scan, and distinguishes Rescan all", async () => {
+it("warns about credit use, names an empty project scan, and confirms the global rescan", async () => {
   await demo(true); response.autoOrganize = true;
   const confirm = dialogs(); await project(); expect(messages()).toContain("Automatic filing is on");
-  await press(find); next({ state: "ready", count: 1 }); await confirm("Future platform"); await flush();
-  expect(messages()).toContain("No related conversations to add"); expect(messages()).toContain("Rescanning sends conversation excerpts");
-  next({ state: "ready", targetId: undefined }); await press("Rescan all"); expect(scans()).toHaveLength(1); await confirm("account credits");
+  await press(find); next({ state: "ready", count: 1 }); await confirm("Charges may apply"); await flush();
+  expect(messages()).toContain("No related conversations to add"); expect(messages()).not.toContain("Charges may apply");
+  next({ state: "ready", targetId: undefined }); await press("Rescan"); expect(scans()).toHaveLength(1); await confirm("Charges may apply");
   expect(scans()[1]).toEqual({ op: "discoverProjects", action: "restart", generation: "scoped", page: 0, scopeId: "shot" });
   expect(messages()).toContain("No new projects found");
 });
@@ -135,7 +136,7 @@ it("requires confirmation to replace local scoped results, and recovers from a s
   api.mockRejectedValueOnce(new Error("COUNCIL_CONFLICT")); await confirm(); await flush();
   expect(messages()).toContain("Couldnâ€™t update suggestions"); expect(scans()).toEqual([restart]);
   await openCard("Trail journal"); await press(find); next({ state: "ready" }); await confirm(); await flush();
-  await press("Rescan all"); expect(scans()).toHaveLength(2);
+  await press("Rescan"); expect(scans()).toHaveLength(2);
   next({ state: "ready", targetId: undefined }); await confirm("replace previous suggestions"); expect(scans()).toHaveLength(3);
 });
 
@@ -160,7 +161,7 @@ it("cancels a queued search on disconnection before the board reappears", async 
 
 it("asks before the first paid scan and skips without sending scoped fields", async () => {
   await demo(true); response.discovery!.state = "new"; await mount(screen()); await flush();
-  expect(messages()).toContain("Future platform"); expect(messages()).not.toContain("organizes suggestions locally"); expect(scans()).toEqual([]);
+  expect(messages()).toContain("Charges may apply"); expect(messages()).not.toContain("Future platform"); expect(scans()).toEqual([]);
   next({ state: "running", targetId: undefined }); await press("Start scan");
   next({ state: "skipped", targetId: undefined }); await press("Skip"); await flush();
   expect(scans().map(r => r.action)).toEqual(["start", "skip"]); expect(present("council-generating")).toBe(false);

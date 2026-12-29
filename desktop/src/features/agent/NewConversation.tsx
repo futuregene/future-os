@@ -42,6 +42,7 @@ export interface NewConversationStart {
    * this first message creates. Absent leaves that session on its default (off).
    */
   computerUseEnabled?: boolean;
+  multiAgentEnabled?: boolean;
   mode: ConversationMode;
   modelId: string;
   thinkingLevel: string;
@@ -169,6 +170,7 @@ export function NewConversation({
   // has no agent session yet, so the composer's switch edits this draft and the
   // first send carries it (`NewConversationStart.computerUseEnabled`). A fresh
   // screen starts opted out, like a new session does.
+  const [multiAgentEnabled, setMultiAgentEnabled] = useState(false);
   const [computerUseEnabled, setComputerUseEnabled] = useState(false);
   const workspaceForm = useWorkspaceForm({
     initialWorkspaceForm,
@@ -308,12 +310,15 @@ export function NewConversation({
       return;
     // Return onStart's promise so the composer clears only after the thread is
     // actually created (see ComposerProps.onSend).
-    const computerUse = computerUseEnabled ? { computerUseEnabled: true } : {};
+    const modes = {
+      ...(multiAgentEnabled ? { multiAgentEnabled: true } : {}),
+      ...(computerUseEnabled ? { computerUseEnabled: true } : {}),
+    };
     if (mode === "workspace" && activeWorkspace) {
       return onStart({
         attachments,
         content,
-        ...computerUse,
+        ...modes,
         mode,
         modelId: modelId || defaultAgentModelId,
         thinkingLevel,
@@ -324,7 +329,7 @@ export function NewConversation({
     return onStart({
       attachments,
       content,
-      ...computerUse,
+      ...modes,
       mode: "chat",
       modelId: modelId || defaultAgentModelId,
       thinkingLevel,
@@ -361,6 +366,7 @@ export function NewConversation({
             )}
           >
             <Composer
+              portalModelMenu
               className="w-full rounded-t-xl rounded-b-none border-0 bg-surface shadow-none"
               onDragStateChange={setDragState}
               modelId={modelId}
@@ -378,6 +384,8 @@ export function NewConversation({
               subscriptionActive={subscriptionActive}
               onChangeApprovalTier={onChangeApprovalTier}
               draftComputerUse={{
+                multiAgentEnabled,
+                onMultiAgentChange: setMultiAgentEnabled,
                 enabled: computerUseEnabled,
                 onChange: setComputerUseEnabled,
               }}

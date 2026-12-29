@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppState } from "react-native";
-import type { CouncilMutation, CouncilReceipt, CouncilRequest, CouncilSnapshot } from "@future-os/remote-protocol";
-import { councilReadPage, councilResolvePage } from "@future-os/remote-protocol";
+import type { CouncilMutation, CouncilReceipt, CouncilRequest, CouncilResultHistory, CouncilSnapshot } from "@future-os/remote-protocol";
+import { councilFetchPage, councilReadPage, councilResultHistory, councilResultWindow } from "@future-os/remote-protocol";
 import type { RemoteControls } from "../../remote/RemoteContext";
 import { randomId } from "../../remote/codec";
 import { dutySlot, readJournal, receiptPage, reconcile, reserved, storageKey, terminalReceipt, writeJournal, type Draft, type Journal } from "./journal";
@@ -10,13 +10,13 @@ import { labels, useWords, type Words } from "./ui";
 export function problem(w: Words, code: string, mutation?: CouncilMutation) {
   if (mutation?.op === "submit" && mutation.sessionId && (code === "COUNCIL_STALE" || code === "COUNCIL_CONFLICT"))
     return w("草稿已保留。请核对会话是否有新问题或已换项目，再决定是否发送。", "Your draft is saved. Check for a new question or a change of project before sending again.");
-  if (mutation?.op === "createFromSessions" && /CONFLICT|STALE|NOT_FOUND/.test(code))
+  if ((mutation?.op === "createFromSessions" || mutation?.op === "addSuggestedProjects") && /CONFLICT|STALE|NOT_FOUND/.test(code))
     return w("项目或会话已变更，请重新核对名称和所选会话。", "The project or conversations changed. Check the name and selection again.");
-  if (code === "COUNCIL_EXPIRED") return w("这项照看已到期。如需继续，请重新拟定并设置新的到期时间。", "This duty has expired. Revise the draft and set a new expiry to continue.");
+  if (code === "COUNCIL_EXPIRED") return w("请求已过期，请刷新后核对。", "Request expired. Refresh to check its status.");
   if (/CONFLICT|STALE|REVISION|CHANGED/.test(code)) return w("内容已变更或已处理，请刷新后核对。草稿已保留。", "Changed or already handled. Refresh to compare. Your draft is retained.");
   if (/SCOPE|AUTH|SIGN_IN|LOGIN|DISABLED|ACCESS/.test(code)) return w("账号或授权已变更，请重新核对。", "Account or access changed. Check access again.");
   if (/AGENT|BUSY|PAUSED/.test(code)) return w("助手暂时无法处理。请核对会话和项目状态。", "The assistant can’t act right now. Check the conversation and project.");
-  if (/DUTY_BLOCKED/.test(code)) return w("还有照看事项需要这段会话。请先到「长期照看」里处理。", "A duty still uses this conversation. Resolve it first.");
+  if (/DUTY_BLOCKED/.test(code)) return w("请到原项目的「项目设置」中先解除旧版绑定。", "Remove the legacy link in the original project settings first.");
   if (/LIMIT/.test(code)) return w("这台电脑上的记录已满，请先整理旧记录。", "Host limit reached. Clear older records first.");
   if (/MODEL/.test(code)) return w("当前模型暂不可用，请稍后重试，或检查电脑上的模型连接。", "This model isn’t available yet. Try again later or check the model connection on this computer.");
   if (/TRIAL/.test(code)) return w("尚未满足试验条件，请先查看依据和设置。", "Trial requirements not met. Check evidence and policy.");
@@ -28,16 +28,21 @@ export type Controller = ReturnType<typeof useCouncil> & { data: CouncilSnapshot
 
 /** One mounted instance per authority. A mutation supersedes any old read;
  * a refresh never races the receipt, and reconnects only perform reads. */
-export function useCouncil(desktopId: string, scopeId: string, online: boolean, request: RemoteControls["councilRequest"], projectId: string | undefined, recheck: () => Promise<void>, initial?: CouncilSnapshot) {
+export function useCouncil(desktopId: string, scopeId: string, online: boolean, request: RemoteControls["councilRequest"], projectId: string | undefined, recheck: () => Promise<void>, initial?: CouncilSnapshot, chatHome = false) {
   const w = useWords();
   const key = storageKey(desktopId, scopeId);
-  const [position, setPosition] = useState<{ projectId?: string; page: number }>();
+  const [position, setPosition] = useState<{ projectId?: string; page: number; results?: CouncilResultHistory }>();
   const page = position && position.projectId === projectId ? position.page : 0;
-  const setPage = (n: number) => setPosition({ projectId, page: n });
+  const prior = page ? position?.results : undefined;
   const [journal, setJournal] = useState<Journal>();
   const local = useRef<Journal | undefined>(undefined);
   const [storageError, setStorageError] = useState(false);
   const [data, setData] = useState<CouncilSnapshot>();
+  const [opening, setOpening] = useState<CouncilSnapshot>();
+  const display = useMemo(() => data && councilResultWindow(data, prior), [data, prior]);
+  const setPage = (n: number, appendResults = false) => setPosition({
+    projectId, page: n, results: appendResults && display ? councilResultHistory(display) : undefined,
+  });
   const [synced, setSynced] = useState(0);
   const [fresh, setFresh] = useState(false);
   const [aging, setAging] = useState(false);
@@ -49,6 +54,7 @@ export function useCouncil(desktopId: string, scopeId: string, online: boolean, 
   const inspecting = useRef(false);
   const currentData = useRef<CouncilSnapshot | undefined>(undefined);
   const firstRead = useRef(initial);
+  const firstChat = useRef(chatHome);
   const generation = useRef(0);
   const alive = useRef(false);
   const connected = useRef(false);
@@ -114,13 +120,17 @@ export function useCouncil(desktopId: string, scopeId: string, online: boolean, 
     try {
       const receipts = receiptPage(local.current.pending, nextReceipt.current);
       const input = { ...councilReadPage(scopeId, projectId, page, cached), ...receipts.query };
-      const reply = councilResolvePage(input, await request(desktopId, input), cached);
+      const previewChat = firstChat.current;
+      firstChat.current = false;
+      const reply = await councilFetchPage(input, cached, query => request(desktopId, query), previewChat ? preview => {
+        if (seq === generation.current) setOpening(preview);
+      } : undefined);
       if (seq === generation.current && apply(reply, projectId)) nextReceipt.current = receipts.next;
     } catch (error) {
       if (seq !== generation.current) return;
       setFresh(false);
       if (errorCode(error)) { setData(undefined); void recheck(); }
-    } finally { if (seq === generation.current) setLoading(false); }
+    } finally { if (seq === generation.current) { setOpening(undefined); setLoading(false); } }
   }, [apply, desktopId, online, page, projectId, ready, recheck, request, scopeId]);
   useEffect(() => {
     if (!synced) return;
@@ -132,6 +142,7 @@ export function useCouncil(desktopId: string, scopeId: string, online: boolean, 
     // reconnect/backgrounding, not its durable reservation. Only the new
     // generation can settle the slot or change the current projection.
     const detach = () => {
+      setOpening(undefined);
       currentData.current = undefined;
       generation.current += 1;
       writing.current = false;
@@ -180,7 +191,7 @@ export function useCouncil(desktopId: string, scopeId: string, online: boolean, 
   // One-shot reads are never journaled or installed as the shared projection.
   // A newer snapshot, backgrounding, or authority change invalidates the reply.
   const live = () => !!data && data === currentData.current && connected.current && alive.current && !writing.current && !inspecting.current;
-  type Query = Omit<Extract<CouncilRequest, { op: "preview" }>, "scopeId"> | Omit<Extract<CouncilRequest, { op: "suggest" }>, "scopeId">;
+  type Query = Omit<Extract<CouncilRequest, { op: "chatHistory" }>, "scopeId"> | Omit<Extract<CouncilRequest, { op: "preview" }>, "scopeId"> | Omit<Extract<CouncilRequest, { op: "suggest" }>, "scopeId">;
   async function inspect(input: Query) {
     if (!live() || locked) return;
     const seq = generation.current;
@@ -226,7 +237,8 @@ export function useCouncil(desktopId: string, scopeId: string, online: boolean, 
       if (seq !== generation.current || !apply(reply)) return;
       const receipt = terminalReceipt(item, reply.receipt ? [reply.receipt, ...reply.receipts] : reply.receipts);
       if (!receipt) return;
-      setNotice(receipt.status === "rejected" && receipt.detail ? problem(w, receipt.detail, mutation)
+      setNotice(mutation.op === "chat" && receipt.status === "saved" ? ""
+        : receipt.status === "rejected" && receipt.detail ? problem(w, receipt.detail, mutation)
         : mutation.op === "controlWork" && receipt.status === "saved" ? w("电脑已记录请求。是否停止或转交，请看工作进展。", "Request recorded. Check progress for confirmation of a stop or handoff.")
         : labels(w)[receipt.status] + (receipt.status === "accepted" ? w(" · 不代表已完成", " · not completed yet") : ""));
       if (receipt.status !== "rejected") return receipt;
@@ -251,6 +263,6 @@ export function useCouncil(desktopId: string, scopeId: string, online: boolean, 
       }
     }
   }
-  return { data, page, setPage, journal, send, inspect, live, edit, moveDraft, preference, refresh, fresh, aging, locked, blocked, busy, loading, synced, notice, memoryProject,
+  return { data: display, opening: online && !display ? opening : undefined, page, setPage, journal, send, inspect, live, edit, moveDraft, preference, refresh, fresh, aging, locked, blocked, busy, loading, synced, notice, memoryProject,
     dismiss: () => setNotice(""), storageError, restore, online };
 }

@@ -1,4 +1,4 @@
-import type { CouncilIntent, CouncilProject, CouncilSnapshot } from './council';
+import type { CouncilIntake, CouncilIntent, CouncilProject, CouncilSnapshot } from './council';
 
 /** Compare within a single computer. A busy namesake on a different computer
  * must never change this project's rank. Older hosts have no ledger aggregate. */
@@ -33,18 +33,21 @@ export function councilLocalIntent(text: string): CouncilIntent {
   const input = text.trim();
   if (/^(?:请|麻烦)?(?:你)?(?:帮我)?(?:只(?:要|需)?(?:记下|记录|记住|保存)|记个想法|记一下这个想法|备忘[:：]|想法[:：])|^(?:please )?(?:(?:just|only) (?:save|note|remember|record)\b|(?:idea|note to self):)/iu.test(input)) return 'idea';
   if (/(?:只讨论|先讨论|先聊|先别动|先别改|不要(?:改动|修改|动手|执行|写代码)|不用改|只分析|一起探索|先分析一下)|\b(?:(?:just|only) (?:discuss|explore|analyze)|discuss first|do not (?:edit|modify|change|execute)|don['’]t (?:edit|change|execute)|no changes)\b/iu.test(input)) return 'explore';
-  if (/^(?:请|麻烦)?(?:你)?(?:帮我)?(?:长期照看|持续(?:帮我)?(?:监测|关注|留意|跟踪)|以后(?:一直)?帮我(?:留意|照看))|^(?:please )?(?:keep (?:an eye on|watch|monitoring)|monitor .* (?:daily|weekly))\b/iu.test(input)) return 'duty';
   return 'delegate';
 }
 
 /** No request ID, tools, workspace, existing conversation or model override
- * can be selected here. A different destination needs a separate user action. */
-export function councilAutoIntent(snapshot: CouncilSnapshot, reply: CouncilSnapshot | undefined, text: string, projectId?: string): { intent: CouncilIntent; projectId?: string } | undefined {
+ * can be selected here. An explicit project can never be replaced. */
+export function councilAutoIntent(snapshot: CouncilSnapshot, reply: CouncilSnapshot | undefined, text: string, projectId?: string, intake?: CouncilIntake): { intent: CouncilIntent; projectId?: string } | undefined {
   const choice = reply?.suggestion;
-  if (!text.trim() || !snapshot.enabled || !snapshot.signedIn || !snapshot.scopeId || !snapshot.autoIntent || !snapshot.decider?.enabled
+  const local = councilLocalIntent(text);
+  const intent = intake === 'rules' ? local : choice?.intent;
+  if (!text.trim() || !snapshot.enabled || !snapshot.signedIn || !snapshot.scopeId || !snapshot.autoIntent
     || !reply?.enabled || !reply.signedIn || reply.scopeId !== snapshot.scopeId || !reply.autoIntent
-    || !reply.decider?.enabled || reply.decider.revision !== snapshot.decider.revision || reply.policy.revision !== snapshot.policy.revision
-    || !choice?.decider || !choice.intent || !['delegate', 'idea', 'explore', 'duty'].includes(choice.intent)
+    || !choice || choice.intake !== intake || (intake && (snapshot.intake !== intake || reply.intake !== intake))
+    || ((!intake || intake === 'decider') && (!snapshot.decider?.enabled || !reply.decider?.enabled || !choice.decider))
+    || reply.decider?.revision !== snapshot.decider?.revision || reply.policy.revision !== snapshot.policy.revision
+    || !intent || intent === 'duty' || !['delegate', 'idea', 'explore'].includes(intent)
     || choice.sessionId || !Array.isArray(choice.alternatives) || choice.alternatives.length || choice.reason === 'ambiguous'
     || (projectId && choice.projectId !== projectId)) return;
   if (choice.projectId !== undefined) {
@@ -53,9 +56,8 @@ export function councilAutoIntent(snapshot: CouncilSnapshot, reply: CouncilSnaps
     const current = reply.projects.find(p => p.id === id);
     if (!id || !before || !current || before.paused || current.paused || before.revision !== current.revision || before.name !== current.name) return;
   }
-  const local = councilLocalIntent(text);
-  if (local !== 'delegate' && choice.intent !== local) return;
-  return { intent: choice.intent, projectId: choice.projectId };
+  if (local !== 'delegate' && intent !== local) return;
+  return { intent, projectId: choice.projectId };
 }
 
 /** Pick only for a new grant. An unavailable, previously approved reviewer

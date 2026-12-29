@@ -12,10 +12,13 @@ import en from "../../i18n/locales/en/council.json";
 import { peerKey } from "./client";
 import { CouncilSettings } from "./CouncilSettings";
 import { CouncilView } from "./CouncilView";
+import { chatKey } from "./outbox";
 import { useCouncil } from "./useCouncil";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 const ipc = vi.hoisted(() => vi.fn());
+const pickFiles = vi.hoisted(() => vi.fn());
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: pickFiles }));
 const platform = vi.hoisted(() => ({ isMacOS: false }));
 vi.mock("../../lib/platform", () => ({
   get isMacOS() {
@@ -36,7 +39,7 @@ let container: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
 let requests: { target: string; input: CouncilRequest }[];
 let discover: (snapshot: CouncilSnapshot, input: Extract<CouncilRequest, { op: "discoverProjects" }>) => Promise<CouncilSnapshot>;
-let inspect: (snapshot: CouncilSnapshot, input: Extract<CouncilRequest, { op: "preview" | "suggest" }>) => Promise<CouncilSnapshot>;
+let inspect: (snapshot: CouncilSnapshot, input: Extract<CouncilRequest, { op: "preview" | "suggest" | "chatHistory" }>) => Promise<CouncilSnapshot>;
 let send: (snapshot: CouncilSnapshot, input: Extract<CouncilRequest, { requestId: string }>) => Promise<CouncilSnapshot>;
 
 let latest: ReturnType<typeof useCouncil>;
@@ -89,9 +92,13 @@ function projectRow(project = local.projects[0]!) {
 }
 
 const openProject = (project?: CouncilSnapshot["projects"][number]) => act(async () => projectRow(project).click());
+async function openRecords() {
+  await click(en.all);
+  await change(".cc-filters select[aria-label=Filter]", "records");
+}
 async function openActivity() {
   await tap("nav [data-tip=activity]");
-  await tap(".cc-orbit .cc-activity");
+  await tap(".cc-orbit-core button");
 }
 const mutations = () => requests.filter(({ input }) => "requestId" in input);
 const host = ".cc-host select";
@@ -99,8 +106,11 @@ const text = ".cc-compose textarea";
 const intentPicker = `select[aria-label="${en.intentLabel}"]`;
 const projectPicker = `.cc-footer select[aria-label="${en.project}"]`;
 async function openAdvanced() {
-  await click(en.options);
   await click(en.advancedOptions);
+}
+async function composeIn(project: CouncilSnapshot["projects"][number]) {
+  await tap("nav [data-tip=projects]");
+  await openProject(project);
 }
 const note = ".cc-detail textarea";
 
@@ -125,6 +135,10 @@ beforeEach(() => {
     return { ...snapshot, receipt: { requestId: input.requestId, status: input.op === "answer" || input.op === "submit" ? "accepted" : "saved" } };
   };
   ipc.mockImplementation(async (command, args) => {
+    if (command === "inspect_attachment")
+      return { isDir: false, size: 42 };
+    if (command === "validate_image_attachment" || command === "prepare_image_preview")
+      return null;
     if (command === "list_threads")
       return [{ id: "mirror", agentSessionId: "cover", status: "active" }];
     const target = command === "remote_peer_request" ? args.desktopId : "local";
@@ -133,7 +147,7 @@ beforeEach(() => {
     requests.push({ target, input });
     if (input.op === "discoverProjects")
       return structuredClone(await discover(snapshot, input));
-    if (input.op === "preview" || input.op === "suggest")
+    if (input.op === "preview" || input.op === "suggest" || input.op === "chatHistory")
       return structuredClone(await inspect(snapshot, input));
     return structuredClone("requestId" in input ? await send(snapshot, input) : snapshot);
   });
@@ -148,7 +162,7 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-describe("device preferences and new briefs", () => {
+describe("device preferences and new to-dos", () => {
   async function idle(peer = device) {
     await act(async () => root.render(<Harness peer={peer} signedIn settings={false} parked={false} idle />));
   }
@@ -171,7 +185,7 @@ describe("device preferences and new briefs", () => {
     await click("Refresh");
     expect(latest.newBriefs).toBe(true);
     const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
-    await click("Briefs");
+    await click("To-dos");
     expect(latest.newBriefs).toBe(true);
     await render(device, true, false, true);
     hidden.mockReturnValue(false);
@@ -183,7 +197,7 @@ describe("device preferences and new briefs", () => {
     expect(latest.newBriefs).toBe(true);
     await render();
     expect(latest.newBriefs).toBe(false);
-    await click("All briefs");
+    await click("All to-dos");
     local.briefKeys = ["c"];
     await click("Refresh");
     expect(latest.book!.seen).toEqual(["c", "b", "a"]);
@@ -385,15 +399,13 @@ describe("council host gate", () => {
     expect(find(".cc-compose .cc-primary").textContent).toBe("Send task");
     expect(button("Send task").disabled).toBe(true);
     expect(container.querySelector(".cc-compose select")).toBeNull();
-    await click("Project & options");
-    await change(intentPicker, "explore");
-    await click("Project & options");
+    await change(text, "Just discuss tents");
     expect(input.placeholder).toContain("Compare");
     expect(find(".cc-footnote").textContent).toContain(en.newSession);
-    await change(text, "Compare tents");
+    await change(text, "Just discuss tents");
     expect(mutations()).toEqual([]);
     await click("Start discussion");
-    expect(mutations()).toMatchObject([{ input: { op: "submit", intent: "explore", text: "Compare tents" } }]);
+    expect(mutations()).toMatchObject([{ input: { op: "submit", intent: "explore", text: "Just discuss tents" } }]);
   });
 
   it("keeps an offline draft, checks on reconnect and never auto-dispatches", async () => {
@@ -430,8 +442,8 @@ describe("council host gate", () => {
 });
 
 const digest = (content: string) => createHash("sha256").update(content).digest("hex");
-const first = { id: digest("artifact A"), title: "Revision A" };
-const second = { id: digest("artifact B"), title: "Revision B" };
+const first = { id: digest("artifact A"), title: "Revision A", mime: "text/plain" as const };
+const second = { id: digest("artifact B"), title: "Revision B", mime: "text/plain" as const };
 const literal = "<img src=x onerror=alert(1)>\nNo markup";
 function proof(snapshot: CouncilSnapshot, item = first) {
   const row = snapshot.entries[0]!;
@@ -451,6 +463,7 @@ async function openProof(snapshot: CouncilSnapshot, bound = false) {
   await render();
   if (snapshot === remote)
     await change(host, peerKey(device));
+  await click(en.results);
   await act(async () => find(".cc-output").click());
 }
 
@@ -568,8 +581,11 @@ describe("run-bound delivery", () => {
     delete report.artifactDigest;
     local.entries.unshift({ ...report, kind: "result", status: "saved", title: "Saved reply", id: "excerpt", sessionId: "cover", sourceId: report.id });
     await render();
+    expect(container.querySelector(".cc-output")).toBeNull();
+    await click(en.results);
     expect(container.querySelectorAll(".cc-output")).toHaveLength(1);
-    await click("All briefs");
+    await click(en.briefs);
+    await openRecords();
     await change(".cc-filters input", "Saved reply");
     await act(async () => find(".cc-tile").click());
     expect(find(".cc-detail").textContent).toContain("Saved reply excerpt only");
@@ -590,6 +606,7 @@ describe("run-bound delivery", () => {
     await click("Refresh");
     expect(button("Open conversation").disabled).toBe(true);
     await change(host, "");
+    await click(en.results);
     await act(async () => find(".cc-output").click());
     ipc.mockResolvedValueOnce([{ agentSessionId: "search", status: "active" }, { agentSessionId: "search", status: "active" }]);
     await click("Open conversation");
@@ -640,11 +657,11 @@ describe("council decisions and evidence", () => {
     await click("Review one by one");
     expect(find(".cc-brief").textContent).toContain("1 of 14");
     await click("Back");
-    await click("All briefs");
+    await click("All to-dos");
     expect(find(".cc-grid").dataset.layout).toBe("list");
     await click("Card grid");
     expect(find(".cc-grid").dataset.layout).toBe("grid");
-    await click("Today");
+    await click(en.today);
     expect(find<HTMLTextAreaElement>(text).value).toBe("Keep this draft");
     expect(mutations()).toEqual([]);
   });
@@ -657,18 +674,25 @@ describe("council decisions and evidence", () => {
     await render();
     expect(find(".cc-task[data-tone=queued]").textContent).toContain(en.briefReview.status.queued);
     expect(find(".cc-approval").dataset.tone).toBe("approval");
-    expect(find(".cc-output[data-tone=verified]").textContent).toContain(en.state.verified);
-    expect(find(".cc-output[data-tone=delivered]").textContent).toContain(en.state.delivered);
+    expect(find(".cc-today h2").textContent).toContain(" · 2");
+    expect(container.querySelector(".cc-output")).toBeNull();
     await click("Review one by one");
     expect(find(".cc-brief h1").textContent).toContain("cover");
     await click("Later");
     expect(container.textContent).toContain(en.batchEnd);
     await click(en.backPrevious);
     await click(en.all);
-    for (const tone of ["queued", "snoozed", "invite", "approval", "completed", "verified", "delivered", "saved"])
+    expect(container.querySelectorAll(".cc-tile")).toHaveLength(4);
+    for (const tone of ["queued", "snoozed", "invite", "approval"])
+      expect(container.querySelector(`.cc-tile[data-tone=${tone}]`)).not.toBeNull();
+    await change(".cc-filters select[aria-label=Filter]", "records");
+    for (const tone of ["completed", "verified", "delivered", "saved"])
       expect(container.querySelector(`.cc-tile[data-tone=${tone}]`)).not.toBeNull();
     await change(".cc-filters select[aria-label=Filter]", "decision");
     expect(container.querySelectorAll(".cc-tile")).toHaveLength(0);
+    await click(en.results);
+    expect(find(".cc-output[data-tone=verified]").textContent).toContain(en.state.verified);
+    expect(find(".cc-output[data-tone=delivered]").textContent).toContain(en.state.delivered);
     expect(mutations()).toEqual([]);
   });
 
@@ -678,7 +702,7 @@ describe("council decisions and evidence", () => {
     local.entries.push({ ...local.entries[0]!, id: "extra", status: "future-status" as CouncilSnapshot["entries"][number]["status"] });
     await render();
     expect(container.querySelector(".cc-output")).toBeNull();
-    await click(en.all);
+    await openRecords();
     expect(container.querySelectorAll(".cc-tile[data-tone=unknown]")).toHaveLength(2);
     expect(find(".cc-tile[data-tone=completed]").textContent).toContain(en.state.completed);
     expect(container.querySelector(".cc-tile[data-tone=verified]")).toBeNull();
@@ -803,16 +827,15 @@ describe("council decisions and evidence", () => {
 
   it("separates saving an idea from assigning work and binds feedback to the original build", async () => {
     await render();
-    await click(en.options);
-    await change(intentPicker, "idea");
-    await change(text, "a note, not work");
+    await change(text, "Idea: a note, not work");
     await click("Save idea");
+    await click(en.results);
     await act(async () => find(".cc-output").click());
     await tap(".cc-feedback > summary");
     await change("textarea[aria-label='Report a problem or suggest a change']", "Check paragraph 2");
     await click("Send feedback");
     expect(mutations()).toMatchObject([
-      { input: { op: "saveEntry", kind: "idea", text: "a note, not work" } },
+      { input: { op: "saveEntry", kind: "idea", text: "Idea: a note, not work" } },
       { input: { op: "feedback", sourceId: "report", buildId: "PDF r3", revision: 2, text: "Check paragraph 2" } },
     ]);
   });
@@ -852,7 +875,7 @@ describe("council decisions and evidence", () => {
     remote.attention = [{ sessionId: "search", questionId: "cover-v2", untilMs }, { sessionId: "cover", questionId: "cover-v2", untilMs: 0 }];
     await click("Refresh");
     await click("Back");
-    await click("Today");
+    await click(en.today);
     expect(container.querySelectorAll(".cc-task")).toHaveLength(1);
     expect(container.textContent).toContain("Invitations: 1");
   });
@@ -930,13 +953,13 @@ describe("council decisions and evidence", () => {
     await click("Copy draft to Summit editorial");
     await change("select[aria-label='Add a reference']", "report");
     expect(button(en.submit.delegate).disabled).toBe(true);
-    await click(en.options);
+    await click(en.advancedOptions);
     expect(find(".cc-footnote").textContent).toContain(en.checkSharing);
     expect(find(".cc-footnote").textContent).toContain(local.projects[1]!.name);
     expect(button(en.submit.delegate).disabled).toBe(true);
     await openAdvanced();
     await act(async () => find(".cc-routing input[type=checkbox]").click());
-    await click(en.options);
+    await click(en.advancedOptions);
     expect(find(".cc-footnote").textContent).toContain(en.sharing);
     expect(mutations()).toEqual([]);
     await click(en.submit.delegate);
@@ -945,25 +968,33 @@ describe("council decisions and evidence", () => {
     expect(input.op === "submit" && input.references).toEqual([{ id: "report", title: "Quarterly business report" }]);
   });
 
-  it("creates a phase preference at revision zero, then uses the host revision and never leaks it to a new account", async () => {
+  it("shows the final summary instead of a file list for legacy project outputs", async () => {
+    const entry = local.entries[0]!;
+    Object.assign(entry, { projectId: "issue", sessionId: "cover", status: "delivered", buildId: "r1", evidence: "Checked", title: "Legacy report", text: "Final summary", artifacts: [] });
     await render();
     await click("Projects");
     await openProject();
-    const phase = ".cc-detail select[aria-label='Review']";
-    await change(phase, "lead");
-    local.phasePreferences = [{ projectId: "issue", phase: "review", participation: "lead", revision: 3 }];
-    await click("Refresh");
-    await change(phase, "decisions");
-    expect(mutations()).toMatchObject([0, 3].map(revision => ({ target: "local", input: { op: "phaseParticipation", projectId: "issue", scopeId: local.scopeId, phase: "review", revision } })));
-    local.scopeId = "different-account";
-    local.phasePreferences = [];
-    await click("Refresh");
-    await click("Projects");
-    await openProject();
-    expect(find<HTMLSelectElement>(phase).value).toBe("");
+    const output = Array.from(container.querySelectorAll<HTMLButtonElement>(".cc-detail .cc-item")).find(row => row.textContent?.includes("Legacy report"));
+    await act(async () => output!.click());
+    const detail = find(".cc-detail");
+    expect(detail.textContent).toContain("Final summary");
+    expect(detail.textContent).not.toContain(en.files);
+    expect(detail.textContent).not.toContain(en.steer.timeline);
   });
 
-  it("uses the stage revision and excludes host-local memory in a remote project", async () => {
+  it("keeps memory, participation and paging out of project detail", async () => {
+    local.phasePreferences = [{ projectId: "issue", phase: "review", participation: "lead", revision: 3 }];
+    await render();
+    await click("Projects");
+    await openProject();
+    const detail = find(".cc-detail");
+    expect(detail.querySelector(".cc-participation, .cc-stream-manager, .cc-history-pages, .cc-memory")).toBeNull();
+    expect(detail.textContent).not.toContain(en.participate);
+    expect(detail.textContent).not.toContain(en.phasePrefs);
+    expect(detail.textContent).not.toContain(en.memory);
+  });
+
+  it("loads the selected project scope without exposing host-local memory or participation controls", async () => {
     remote.phasePreferences = [{ projectId: "issue", revision: 4, phase: "plan", participation: "lead" }];
     remote.memories[0]!.access = "localOnly";
     await render();
@@ -972,11 +1003,8 @@ describe("council decisions and evidence", () => {
     await openProject(remote.projects[0]);
     expect(requests.some(({ target, input }) => target === "remote" && input.op === "snapshot" && input.projectId === "issue")).toBe(true);
     expect(container.textContent).not.toContain("Keep white space on inside pages");
-    await change(".cc-detail details select", "explore");
-    expect(mutations()).toMatchObject([{ target: "remote", input: { op: "phaseParticipation", projectId: "issue", phase: "plan", revision: 4, participation: "explore" } }]);
-    const access = find<HTMLSelectElement>("select[aria-label=Access]");
-    expect(access.value).toBe("shareable");
-    expect(access.disabled).toBe(true);
+    expect(find(".cc-detail").textContent).not.toContain(en.memory);
+    expect(container.querySelector(".cc-participation, .cc-stream-manager, .cc-history-pages")).toBeNull();
   });
 
   it("offers only registered workspaces on the selected host, not arbitrary session directories", async () => {
@@ -995,16 +1023,16 @@ describe("council decisions and evidence", () => {
 
   it("never restores cross-project consent on returning to a target or after adding a reference", async () => {
     await render();
+    await composeIn(local.projects[0]!);
     await openAdvanced();
-    const project = projectPicker;
     const add = "select[aria-label='Add a reference']";
-    await change(project, "issue");
     await change(text, "compare");
     await change(add, "report");
     await act(async () => find(".cc-routing input").click());
     expect(button(en.submit.delegate).disabled).toBe(false);
-    await change(project, "store");
-    await change(project, "issue");
+    await composeIn(local.projects[1]!);
+    await composeIn(local.projects[0]!);
+    await openAdvanced();
     expect(button(en.submit.delegate).disabled).toBe(true);
     expect(find<HTMLTextAreaElement>(text).value).toBe("compare");
     await act(async () => find(".cc-routing input").click());
@@ -1019,56 +1047,54 @@ describe("council decisions and evidence", () => {
 
   it("keeps work drafts isolated across project selections", async () => {
     await render();
-    await click(en.options);
-    const selector = projectPicker;
-    await change(selector, "issue");
+    await composeIn(local.projects[0]!);
     await change(text, "for editorial");
-    await change(selector, "store");
+    await composeIn(local.projects[1]!);
     expect(find<HTMLTextAreaElement>(text).value).toBe("");
-    await change(selector, "issue");
+    await composeIn(local.projects[0]!);
     expect(find<HTMLTextAreaElement>(text).value).toBe("for editorial");
     expect(mutations()).toEqual([]);
   });
 
-  it("locks all actions on the same duty until the matching expiry rejection arrives", async () => {
+  it("locks legacy binding cleanup until the matching expiry rejection arrives", async () => {
     local.duties[0]!.state = "paused";
     send = async snapshot => ({ ...snapshot, receipt: { requestId: "other", status: "rejected", detail: "COUNCIL_EXPIRED" } });
     await render();
     await click("Projects");
-    await click("Ongoing care");
-    await act(async () => find(".cc-detail .cc-group .cc-item").click());
-    await click("Resume");
-    await click("Confirm: Resume");
-    expect(button("End").disabled).toBe(true);
+    await openProject(local.projects.find(project => project.id === "store"));
+    await act(async () => [...container.querySelectorAll("summary")].find(item => item.textContent === en.legacyBindings)!.click());
+    const unlink = en.unlink.replace("{{title}}", local.duties[0]!.title);
+    await click(unlink);
+    await click(`Confirm: ${unlink}`);
+    expect(button(unlink).disabled).toBe(true);
     const { input } = mutations()[0]!;
     if (input.op !== "controlDuty")
-      throw new Error("Expected a duty control");
+      throw new Error("Expected a legacy binding control");
     local.receipts.push({ requestId: input.requestId, status: "rejected", detail: "COUNCIL_EXPIRED" });
     await click("Refresh");
-    expect(button("End").disabled).toBe(false);
-    expect(find(".cc-status").textContent).toContain("This duty has expired");
+    expect(button(unlink).disabled).toBe(false);
     await click("Receipts");
-    expect(find(".cc-detail").textContent).toContain("This duty has expired");
+    expect(find(".cc-detail").textContent).toContain(en.expiredRequest);
     expect(mutations()).toHaveLength(1);
   });
 
-  it("requires explicit target confirmation for a duty, and uses real revisions for policy and participation", async () => {
+  it("requires explicit legacy unlink confirmation, and uses real revisions for policy and participation", async () => {
     await render();
-    await act(async () => find(".cc-care .cc-item").click());
-    await click("Pause");
-    expect(mutations()).toEqual([]);
-    await click("Confirm: Pause");
     await click("Projects");
-    await openProject();
-    await tap(".cc-participation > summary");
-    await click("I lead");
+    await openProject(local.projects.find(project => project.id === "store"));
+    await act(async () => [...container.querySelectorAll("summary")].find(item => item.textContent === en.legacyBindings)!.click());
+    const unlink = en.unlink.replace("{{title}}", local.duties[0]!.title);
+    await click(unlink);
+    expect(mutations()).toEqual([]);
+    await click(`Confirm: ${unlink}`);
+    await click("Projects");
+    await openProject(local.projects.find(project => project.id === "issue"));
     await render(device, true, true);
     await act(async () => find(".cc-settings-advanced > summary").click());
     await click("Freeze policy");
     await click("Confirm: Freeze policy");
     expect(mutations()).toMatchObject([
-      { input: { op: "controlDuty", action: "pause", id: "duty-0", revision: 2 } },
-      { input: { op: "participation", id: "issue", participation: "lead", revision: 2 } },
+      { input: { op: "controlDuty", action: "end", id: "duty-0", revision: 2 } },
       { input: { op: "savePolicy", policy: { frozen: true, revision: 1 } } },
     ]);
   });
@@ -1084,7 +1110,8 @@ describe("results and secondary activity", () => {
   it("keeps the result and source visible, and preserves a collapsed feedback draft through refresh without sending", async () => {
     await render();
     await change(host, peerKey(device));
-    await tap(".cc-main-wall .cc-output");
+    await click(en.results);
+    await tap(".cc-output");
     const result = remote.entries[0]!;
     expect(find(".cc-back").textContent).toContain(device.name);
     expect(find(".cc-detail > .cc-row").textContent).toContain(remote.projects[1]!.name);
@@ -1105,7 +1132,7 @@ describe("results and secondary activity", () => {
     expect(mutations()).toEqual([]);
   });
 
-  it("keeps read deliveries on Today and in Results, with source, evidence, search and optional feedback on the selected host", async () => {
+  it("keeps read deliveries out of to-dos and in Results, with source, evidence, search and optional feedback on the selected host", async () => {
     const report = remote.entries[0]!;
     report.seen = true;
     remote.sessions[1]!.title = "Quarterly review";
@@ -1119,7 +1146,7 @@ describe("results and secondary activity", () => {
     await render();
     await change(host, peerKey(device));
     expect([...container.querySelectorAll("nav [data-tip]")].map(el => el.textContent)).toEqual([en.briefs, en.projects, en.results, en.orbit.tab]);
-    expect(find(".cc-main-wall > .cc-output").textContent).toContain(report.title);
+    expect(find(".cc-main-wall").textContent).not.toContain(report.title);
     await tap("[data-tip=results]");
     expect(find("nav [aria-current]").textContent).toBe(en.results);
     expect(container.querySelectorAll(".cc-output")).toHaveLength(2);
@@ -1216,9 +1243,6 @@ describe("results and secondary activity", () => {
     await click(en.exceptions);
     expect(find("h2.cc-heading + .cc-group").textContent).toContain(en.state.failed);
     await escape();
-    await click(en.seeAll);
-    expect(find(".cc-detail").textContent).toContain(en.noDuties);
-    await click(en.back);
     const running = { ...local.sessions[0]!, id: "run", status: "running" } as const;
     local.sessions.push(running, { ...running, id: "" }, { ...running, id: "ask", status: "approval" });
     await click(en.refresh);
@@ -1227,9 +1251,9 @@ describe("results and secondary activity", () => {
     await tap("nav [data-tip=activity]");
     expect(find(".cc-orbit-core b").textContent).toBe("1");
     find(".cc-scroll").scrollTop = 52;
-    const opener = find(".cc-orbit .cc-activity");
+    const opener = find(".cc-orbit-core button");
     opener.focus();
-    await tap(".cc-orbit .cc-activity");
+    await tap(".cc-orbit-core button");
     await click(en.back);
     expect(document.activeElement).toBe(opener);
     expect(find(".cc-scroll").scrollTop).toBe(52);
@@ -1285,7 +1309,7 @@ describe("guided entry and reading a brief", () => {
     expect(mutations()).toEqual([]);
   });
 
-  it("anchors to the visible question and falls back to the Briefs tab on a short or scrolled pane", async () => {
+  it("anchors to the visible question and falls back to the To-dos tab on a short or scrolled pane", async () => {
     localStorage.removeItem(councilTourKey);
     let resize!: () => void;
     const disconnect = vi.fn();
@@ -1345,7 +1369,7 @@ describe("guided entry and reading a brief", () => {
     await click("Next");
     await click("Next");
     expect(find(".cc-tour").dataset.step).toBe("brief");
-    expect(find("[data-tip=today]").textContent).toBe("Briefs");
+    expect(find("[data-tip=today]").textContent).toBe("To-dos");
     await escape();
     expect(container.querySelector("[inert]")).toBeNull();
     expect(mutations()).toEqual([]);
@@ -1407,7 +1431,7 @@ describe("guided entry and reading a brief", () => {
 
   it("retains the local estimate and filter, but cannot answer a question superseded while reading", async () => {
     await render();
-    await click("All briefs");
+    await click("All to-dos");
     await change(".cc-filters input", "cover");
     const tile = find(".cc-tile");
     tile.focus();
@@ -1795,188 +1819,91 @@ describe("work settings", () => {
   });
 });
 
-describe("project workstreams", () => {
-  const all = "[data-workstream='']";
-  const layout = "[data-workstream='layout']";
-  const routes = "[data-workstream='routes']";
-  const selected = () => find(".cc-streams [aria-pressed=true]").dataset.workstream;
-  async function open() {
-    await render();
-    await click("Projects");
-    await openProject();
-  }
-
-  it("counts each current conversation once and restores the filter, position and draft after reading a session or brief", async () => {
-    const project = local.projects[0]!;
-    project.workstreams![0]!.sessionIds.push("cover", "search");
-    project.workstreams!.push({ id: "empty", name: "Empty", sessionIds: ["gone"] });
-    project.sessionIds.push("other");
-    local.sessions.push({ ...local.sessions[0]!, id: "other", title: "Unsorted", question: { ...local.sessions[0]!.question!, title: "Unsorted question" } });
-    local.entries.push({ ...local.entries[1]!, id: "other-result", title: "Unsorted result", sessionId: "other" });
-    await open();
-    expect(selected()).toBe("");
-    expect([all, layout, routes].map(s => find(s).lastChild!.textContent)).toEqual(["3", "1", "2"]);
-    expect(find(".cc-detail").textContent).toContain("Unsorted question");
-    expect(find(".cc-detail").textContent).toContain("Unsorted result");
-    await tap(layout);
-    expect(find(".cc-detail").textContent).not.toContain("Unsorted");
-    expect(find(".cc-history").children).toHaveLength(1);
-    expect(find(".cc-history").textContent).toContain("Page design · Route stories");
-    expect(find(".cc-detail").textContent).toContain(local.entries[1]!.title);
-    await change(text, "Keep this draft");
-    find(".cc-scroll").scrollTop = 123;
-    await tap(".cc-history button");
-    await tap(".cc-assignment > summary");
-    expect(find(".cc-session-streams").textContent).toContain("Page design");
-    await click("Back");
-    expect(selected()).toBe("layout");
-    expect(find(".cc-scroll").scrollTop).toBe(123);
-    expect(find<HTMLTextAreaElement>(text).value).toBe("Keep this draft");
-    await tap(".cc-detail > .cc-item:nth-of-type(2)");
-    expect(find(".cc-brief h1").textContent).toBe(local.sessions[0]!.question!.title);
-    await click("Back");
-    expect(selected()).toBe("layout");
-    await tap(routes);
-    expect(find(".cc-history").children).toHaveLength(2);
-    await tap("[data-workstream='empty']");
-    expect(find(".cc-detail").querySelector(".cc-item")).toBeNull();
-    expect(find(".cc-history").textContent).toBe(en.stream.empty);
-    expect(button("Remove project").disabled).toBe(true);
-    await tap(all);
-    expect(find(".cc-history").textContent).toContain("Unsorted");
-    expect(mutations()).toEqual([]);
-  });
-
-  it("uses the workstream revision for management, confirms removal and drops a stale filter without moving the project", async () => {
-    const project = local.projects[0]!;
-    const name = ".cc-stream-manager input";
-    const rename = "input[aria-label='New name for Page design']";
-    await open();
-    await tap(layout);
-    await tap(".cc-stream-manager summary");
-    await change(name, "   ");
-    expect(button(en.stream.create).disabled).toBe(true);
-    await change(name, "  Translation  ");
-    await click(en.stream.create);
-    await change(rename, "  Print  ");
-    await click(en.stream.rename);
-    project.workstreamRevision = 6;
-    project.workstreams![0]!.name = "Print";
-    await click("Refresh");
-    expect(selected()).toBe("layout");
-    expect(find(layout).textContent).toContain("Print");
-    expect(find<HTMLInputElement>(name).value).toBe("");
-    await click(en.stream.remove);
-    expect(mutations()).toHaveLength(2);
-    await click("Confirm: Remove workstream");
-    project.workstreams!.shift();
-    project.workstreamRevision = 7;
-    await click("Refresh");
-    expect(selected()).toBe("");
-    expect(find(".cc-history").textContent).toContain(local.sessions[0]!.title);
-    const base = { op: "workstream", projectId: "issue", revision: 5 };
-    expect(mutations().map(r => r.input)).toMatchObject([
-      { ...base, action: "create", name: "Translation" },
-      { ...base, action: "rename", id: "layout", name: "Print" },
-      { ...base, action: "remove", id: "layout", revision: 6 },
-    ]);
-  });
-
-  it("saves an exact manual set including none, refreshes stale edits and resets even after all directions disappear", async () => {
-    const project = local.projects[0]!;
-    const first = ".cc-session-streams input";
-    await open();
-    await tap(layout);
-    await tap(".cc-history button");
-    await tap(".cc-assignment > summary");
-    await tap(first);
-    await tap(".cc-session-streams label:last-child input");
-    await click(en.stream.save);
-    project.manualWorkstreams = ["cover"];
-    project.workstreams!.forEach(s => s.sessionIds = []);
-    project.workstreamRevision = 6;
-    await click("Refresh");
-    expect(find(".cc-session-streams").textContent).toContain(en.stream.manual);
-    await tap(first);
-    await tap(".cc-session-streams label:last-child input");
-    await click(en.stream.save);
-    project.workstreamRevision = 7;
-    delete project.workstreams;
-    await click("Refresh");
-    await click(en.stream.reset);
-    project.manualWorkstreams = [];
-    project.workstreamRevision = 8;
-    await click("Refresh");
-    expect(container.querySelector(".cc-session-streams")).toBeNull();
-    const base = { op: "workstream", projectId: "issue", sessionId: "cover" };
-    expect(mutations().map(r => r.input)).toMatchObject([
-      { ...base, action: "set", revision: 5, ids: [] },
-      { ...base, action: "set", revision: 6, ids: ["layout", "routes"] },
-      { ...base, action: "reset", revision: 7 },
-    ]);
-  });
-
-  it("keeps unconfirmed changes locked by project without storing names and never leaks filters across hosts", async () => {
-    send = async () => {
-      throw new Error("response lost");
-    };
-    await open();
-    await tap(layout);
-    await change(".cc-stream-manager input", "Confidential label");
-    await click(en.stream.create);
-    expect(find(".cc-status").textContent).toContain(en.unconfirmed);
-    expect(button(en.stream.remove).disabled).toBe(true);
-    expect(JSON.stringify(localStorage)).not.toContain("Confidential label");
-    await change(host, peerKey(device));
-    await click("Projects");
-    await openProject(remote.projects[0]);
-    expect(selected()).toBe("");
-    expect(button(en.stream.remove).disabled).toBe(false);
-    await render({ ...device, control: "standby" });
-    expect(button(en.stream.remove).disabled).toBe(true);
-    await tap(layout);
-    await tap(".cc-history button");
-    expect(button(en.stream.save).disabled).toBe(true);
-    expect(mutations()).toHaveLength(1);
-  });
-
-  it("hides filtering and membership on old hosts even if names remain in a partial projection", async () => {
-    delete local.projects[0]!.workstreamRevision;
-    await open();
-    expect(container.querySelector(".cc-streams, .cc-stream-manager")).toBeNull();
-    expect(find(".cc-history").textContent).not.toContain("Page design");
-    await tap(".cc-history button:last-child");
-    expect(container.querySelector(".cc-session-streams")).toBeNull();
-  });
+it("shows all project members, questions and results even with legacy labels, and keeps the draft on return", async () => {
+  const project = local.projects[0]!;
+  Object.assign(project, { workstreamRevision: 4, workstreams: [{ id: "layout", name: "Old label", sessionIds: ["cover", "search"] }] });
+  project.sessionIds.push("other");
+  local.sessions.push({ ...local.sessions[0]!, id: "other", title: "Unsorted", question: { ...local.sessions[0]!.question!, title: "Unsorted question" } });
+  local.entries.push({ ...local.entries[1]!, id: "other-result", title: "Unsorted result", sessionId: "other" });
+  await render();
+  await click(en.projects);
+  await openProject();
+  const detail = find(".cc-detail");
+  expect(detail.querySelector("[data-workstream]")).toBeNull();
+  expect(detail.textContent).not.toContain("Old label");
+  expect(detail.textContent).toContain("Unsorted question");
+  expect(detail.textContent).toContain("Unsorted result");
+  expect(detail.textContent).toContain(local.entries[1]!.title);
+  const history = find(".cc-history");
+  expect(history.textContent).not.toContain(local.sessions[1]!.title);
+  for (const session of local.sessions.filter(item => project.sessionIds.includes(item.id)))
+    expect(history.textContent).toContain(session.title);
+  await change(text, "Keep this draft");
+  find(".cc-scroll").scrollTop = 123;
+  await tap(".cc-history button:last-child");
+  expect(find(".cc-detail h1").textContent).toBe("Unsorted");
+  await click(en.back);
+  expect(find(".cc-scroll").scrollTop).toBe(123);
+  expect(find<HTMLTextAreaElement>(text).value).toBe("Keep this draft");
+  expect(mutations()).toEqual([]);
 });
 
 describe("projects, delivered work and care", () => {
-  it("opens a project decision directly, edits its agreement, and requires a separate choice to reassign the conversation", async () => {
+  it("opens a project decision directly, edits its agreement, and keeps the conversation detail free of project assignment", async () => {
     await render();
     await click("Projects");
     await openProject();
     await tap(".cc-detail > .cc-item:nth-of-type(2)");
     expect(find(".cc-brief h1").textContent).toBe(local.sessions[0]!.question!.title);
     await click("Back");
-    const form = ".cc-detail > details:last-of-type";
-    await tap(`${form} summary`);
-    await change(`${form} textarea`, "Autumn issue");
-    await tap(`${form} input`);
+    const edit = button(en.editProject);
+    expect(edit.closest(".cc-row")?.querySelector("h1")?.textContent).toBe(local.projects[0]!.name);
+    expect(edit.getAttribute("aria-expanded")).toBe("false");
+    await click(en.editProject);
+    expect(edit.getAttribute("aria-expanded")).toBe("true");
+    await change(".cc-detail form textarea", "Autumn issue");
+    await tap(".cc-detail form input");
     await click("Save");
     expect(mutations()[0]!.input).toMatchObject({ op: "saveProject", id: "issue", revision: 2, paused: true, name: "Autumn issue" });
+    expect(edit.getAttribute("aria-expanded")).toBe("false");
+    expect(container.querySelector(".cc-detail form")).toBeNull();
+    expect(find(".cc-status").textContent).not.toContain(en.receipt.saved);
     await tap(".cc-detail > div > .cc-item:last-child");
-    expect(find<HTMLDetailsElement>(".cc-assignment").open).toBe(false);
-    await tap(".cc-assignment > summary");
-    await change(".cc-assignment select", "store");
-    await tap(".cc-assignment > summary");
     expect(find(".cc-detail > small").textContent).toContain(local.projects[0]!.name);
+    expect(container.querySelector(".cc-assignment")).toBeNull();
     expect(mutations()).toHaveLength(1);
-    await tap(".cc-assignment > summary");
-    expect(find<HTMLSelectElement>(".cc-assignment[open] select").value).toBe("store");
-    await click("Change assignment");
-    expect(mutations()[1]!.input).toMatchObject({ op: "assign", sessionId: "cover", previousProjectId: "issue", projectId: "store" });
     await click(local.sessions[0]!.question!.title);
     expect(find(".cc-brief").textContent).toContain("printer sent two quotes");
+  });
+
+  it("keeps a rejected agreement draft open and discards it on cancel", async () => {
+    await render();
+    await click(en.projects);
+    await openProject();
+    await click(en.editProject);
+    const name = ".cc-detail form textarea";
+    await change(name, "Autumn issue");
+    send = async (view, input) => ({ ...view, receipt: { requestId: input.requestId, status: "rejected" } });
+    await click(en.save);
+    expect(find<HTMLTextAreaElement>(name).value).toBe("Autumn issue");
+    await click(en.cancel);
+    expect(container.querySelector(name)).toBeNull();
+    await click(en.editProject);
+    expect(find<HTMLTextAreaElement>(name).value).toBe(local.projects[0]!.name);
+    expect(mutations()).toHaveLength(1);
+  });
+
+  it("puts project deletion beside the title and removes a project with history when the host allows it", async () => {
+    local.projects[0]!.detachable = true;
+    await render();
+    await click("Projects");
+    await openProject();
+    const remove = button("Remove project");
+    expect(remove.disabled).toBe(false);
+    expect(remove.closest(".cc-row")?.querySelector("h1")?.textContent).toBe(local.projects[0]!.name);
+    await click("Remove project");
+    await click("Confirm: Remove project");
+    expect(mutations()).toMatchObject([{ input: { op: "removeFiledProject", projectId: "issue", revision: 2 } }]);
   });
 
   it("can detach a missing session and remove only an empty project after confirmation", async () => {
@@ -1997,69 +1924,6 @@ describe("projects, delivered work and care", () => {
     await tap(".cc-unassigned summary");
     await tap(".cc-group .cc-item");
     expect(find(".cc-detail h1").textContent).toBe("Summit editorial");
-  });
-
-  it("saves the chosen memory scope and date range, with an explicit separate forget", async () => {
-    local.entries[0]!.projectId = "issue";
-    await render();
-    await click("Projects");
-    await openProject();
-    const form = ".cc-detail article details";
-    await tap(`${form} summary`);
-    await change(`${form} select[aria-label='Memory type']`, "fact");
-    await change(`${form} select[aria-label=Access]`, "localOnly");
-    await tap(`${form} input[type=checkbox]`);
-    await change(`${form} textarea`, "Keep both proofs");
-    await change(`${form} input[aria-label]`, "editor");
-    await change(`${form} label:first-child input:not([type])`, "print");
-    await change(`${form} label:nth-child(2) input:not([type])`, "issue-4");
-    await change(`${form} label select`, "report");
-    await change(`${form} input[type=datetime-local]`, "2026-11-01T10:05");
-    await change(`${form} label:nth-child(2) input[type=datetime-local]`, "2027-01-20T17:00");
-    await tap(`${form} .cc-row:last-of-type input`);
-    await click("Save memory");
-    expect(mutations()[0]!.input).toMatchObject({ op: "saveMemory", memory: { id: "decision-1", revision: 1, projectId: "issue", source: "editor", text: "Keep both proofs", kind: "fact", access: "localOnly", required: false, topic: "print", build: "issue-4", workId: "report", phases: ["implement", "review"], validFrom: Date.parse("2026-11-01T10:05"), validUntil: Date.parse("2027-01-20T17:00") } });
-    await click("Forget");
-    await click("Confirm: Forget");
-    expect(mutations()[1]!.input).toMatchObject({ op: "forgetMemory", projectId: "issue", id: "decision-1", revision: 1 });
-  });
-
-  it("drafts a check with explicit source, interval and expiry; reviews the incident and edits without activating", async () => {
-    const expires = "2035-01-01T13:45";
-    local.incidents = [{ id: "i", dutyId: "duty-0", openedAtMs: Date.now() - 9000, closedAtMs: Date.now(), evidence: "Measured again" }];
-    await render();
-    await click("Checks needing attention: 1");
-    await tap(".cc-detail > .cc-item");
-    expect(button("Save draft").disabled).toBe(true);
-    await change(".cc-detail input", "Printing costs");
-    await change(".cc-detail label select", "cover");
-    await change(".cc-detail label:nth-of-type(3) input", "v3");
-    await change(note, "Compare quotes");
-    await change(".cc-detail input[type=number]", "45");
-    await change(".cc-detail input[type=datetime-local]", expires);
-    await click("Save draft");
-    expect(mutations()[0]!.input).toMatchObject({ op: "saveDuty", duty: { projectId: "issue", title: "Printing costs", sourceId: "cover", target: "v3", check: "Compare quotes", freshnessMs: 2700000, expiresAtMs: Date.parse(expires) } });
-    await tap(".cc-detail .cc-group .cc-item");
-    expect(find(".cc-detail").textContent).toContain("Measured again");
-    await tap(".cc-detail details summary");
-    await change(".cc-detail input[type=datetime-local]", expires);
-    await click("Save draft");
-    expect(mutations()[1]!.input).toMatchObject({ op: "saveDuty", duty: { id: "duty-0", revision: 2 } });
-    expect(mutations()).toHaveLength(2);
-  });
-
-  it("separates a new duty from ordinary dispatch in the global composer", async () => {
-    await render();
-    await change(text, "Watch issues");
-    await click(en.options);
-    await change(intentPicker, "duty");
-    await click(en.chooseProject);
-    expect(container.textContent).toContain("Choose a project first");
-    await change(projectPicker, "issue");
-    await change(text, "Watch this issue");
-    await click(en.submit.duty);
-    expect(find<HTMLInputElement>(".cc-detail input").value).toBe("Watch this issue");
-    expect(mutations()).toEqual([]);
   });
 
   it("drills through activity and receipts and marks just the selected result as read", async () => {
@@ -2085,7 +1949,7 @@ describe("projects, delivered work and care", () => {
     local.entries[2]!.folded = true;
     local.entries[3]!.pinned = true;
     await render();
-    await click("All briefs");
+    await openRecords();
     await change(".cc-filters select", "issue");
     expect(find(".cc-tile").textContent).toContain("Pinned");
     await click("Stack · 1");
@@ -2109,19 +1973,17 @@ describe("board shortcuts and refusal recovery", () => {
     await click("Invitations: 1");
     expect(find(".cc-brief h1").textContent).toContain("cover");
     await click("Back");
-    await tap(".cc-notes .cc-item");
+    expect(container.querySelectorAll(".cc-task")).toHaveLength(3);
+    expect(find(".cc-board").textContent).not.toContain(local.entries[2]!.title);
+    await openRecords();
+    await tap(".cc-tile");
     expect(find(".cc-detail h1").textContent).toBe(local.entries[2]!.title);
     await click("Back");
-    expect(container.querySelectorAll(".cc-task")).toHaveLength(3);
-    await click("All briefs");
     expect(find(".cc-tile").textContent).toContain(local.entries[2]!.title);
     await tap(".cc-brand");
-    await click("Results: 2");
+    await click(en.results);
     expect(find(".cc-results").children.length).toBe(2);
     await click(en.briefs);
-    await click("See all");
-    expect(find(".cc-detail h1").textContent).toBe("Ongoing care");
-    await click("Back");
     await click("Permissions: 1");
     expect(find("h2.cc-heading + .cc-group").textContent).toContain("Permission required");
     await escape();
@@ -2133,7 +1995,9 @@ describe("board shortcuts and refusal recovery", () => {
     work.status = "accepted";
     local.entries.push({ ...work, kind: "result", status: "saved", id: "sample", sourceId: work.id, title: "Review sample" });
     await render();
-    await tap(".cc-notes .cc-item");
+    expect(find(".cc-board").textContent).not.toContain("Review sample");
+    await click(en.results);
+    await tap(".cc-replies button");
     expect(find(".cc-detail h1").textContent).toBe("Review sample");
     await tap(".cc-detail .cc-item");
     expect(find(".cc-detail h1").textContent).toBe(work.title);
@@ -2146,17 +2010,10 @@ describe("board shortcuts and refusal recovery", () => {
     expect(find(".cc-group:last-child").children).toHaveLength(1);
   });
 
-  it("reaches care, outputs, notes and individual conversation history from projects", async () => {
-    local.duties[0]!.state = "paused";
+  it("reaches outputs, notes and individual conversation history from projects", async () => {
     await render();
     await click("Projects");
-    await click("Ongoing care");
-    expect(find(".cc-detail .cc-group").textContent).toContain("Paused");
-    await click("Back");
     await openProject();
-    await click("Draft a duty");
-    expect(button("Save draft").disabled).toBe(true);
-    await click("Back");
     await tap(".cc-detail > .cc-item");
     expect(find(".cc-detail h1").textContent).toBe(local.entries[1]!.title);
     await click("Back");
@@ -2189,12 +2046,12 @@ describe("board shortcuts and refusal recovery", () => {
     session.status = "idle";
     delete session.question;
     await render();
+    await composeIn(local.projects[0]!);
     await openAdvanced();
-    const project = projectPicker;
-    await change(project, "issue");
     await change(`select[aria-label="${en.sessionLabel}"]`, "cover");
     await change(text, "do not overwrite");
-    await change(project, "");
+    await click(en.briefs);
+    await openAdvanced();
     await change(text, "new text");
     await change("select[aria-label='Add a reference']", "lake");
     await click(`Remove: ${local.entries[1]!.title}`);
@@ -2242,15 +2099,15 @@ describe("board shortcuts and refusal recovery", () => {
   });
 });
 
-it("prevents project deletion while even one check remains open", async () => {
+it("prevents project deletion while a legacy conversation binding remains open", async () => {
   local.entries = [];
   local.projects[1]!.sessionIds = [];
+  local.duties = [{ ...local.duties[0]!, projectId: local.projects[1]!.id }];
   await render();
   await click("Projects");
   await openProject(local.projects[1]);
   expect(button("Remove project").disabled).toBe(true);
-  for (const duty of local.duties)
-    duty.state = "ended";
+  local.duties[0]!.state = "ended";
   await click("Refresh");
   expect(button("Remove project").disabled).toBe(false);
 });
@@ -2289,19 +2146,6 @@ describe("changing projections", () => {
     local.sessions = [];
     await click("Refresh");
     expect(find(".cc-detail").textContent).toContain("Changed or already handled");
-    await click("Back");
-    expect(find(".cc-today").textContent).toContain("Checks needing attention: 1");
-    await tap(".cc-care .cc-item");
-    const projects = local.projects;
-    local.projects = [];
-    await click("Refresh");
-    expect(find(".cc-detail > small").textContent).toBe(local.duties[0]!.projectId);
-    expect(find(".cc-detail").textContent).toContain(en.dutyAuto.unavailable);
-    expect(find(".cc-detail .cc-source").disabled).toBe(true);
-    local.projects = projects;
-    local.duties = [];
-    await click("Refresh");
-    expect(find(".cc-detail").textContent).toContain("Changed or already handled");
     await click("Projects");
     await openProject();
     local.projects = [];
@@ -2323,14 +2167,15 @@ describe("changing projections", () => {
     await render();
     expect(find(".cc-task").textContent).toContain("Memory issue");
     expect(find(".cc-main-wall > .cc-task[data-tone=invite]").textContent).toContain("printer sent two quotes");
-    await click("All briefs");
+    await click("All to-dos");
     const filter = ".cc-filters select[aria-label=Filter]";
-    for (const [value, count] of [["decision", 1], ["invite", 1], ["output", 2], ["unseen", local.sessions.length + local.entries.length - 1]] as const) {
+    for (const [value, count] of [["decision", 1], ["invite", 1], ["records", local.entries.length + 1], ["unseen", local.entries.length]] as const) {
       await change(filter, value);
       expect(container.querySelectorAll(".cc-tile")).toHaveLength(count);
     }
     await click("Projects");
-    await click("Briefs");
+    await click(en.briefs);
+    await change(filter, "records");
     await change(".cc-filters input", "Memory issue");
     const item = local.sessions[1]!;
     item.status = "idle";
@@ -2342,17 +2187,18 @@ describe("changing projections", () => {
     expect(find("[role=alert]").textContent).toContain("No matching local conversation");
     await render(device, true, true);
     await render();
-    expect(find(".cc-filters").textContent).toContain("All briefs");
+    expect(find(".cc-filters").textContent).toContain("All to-dos");
   });
 });
 
 it("holds a two-file comparison until the reader closes one, without showing raw digests by default", async () => {
   const work = local.entries[0]!;
-  work.artifacts = [first, second, { id: digest("third"), title: "Revision C" }];
+  work.artifacts = [first, second, { id: digest("third"), title: "Revision C", mime: "text/plain" }];
   delete work.artifactId;
   delete work.artifactDigest;
   inspect = async (view, input) => ({ ...view, preview: proof(view, input.op === "preview" && input.artifactId === second.id ? second : first) });
   await render();
+  await click(en.results);
   await tap(".cc-output");
   await click("Preview: Revision A");
   await click("Preview: Revision B");
@@ -2369,7 +2215,7 @@ it("holds a two-file comparison until the reader closes one, without showing raw
 it("never offers feedback on a blank delivery identifier", async () => {
   local.entries[0]!.buildId = "  ";
   await render();
-  await click("All briefs");
+  await openRecords();
   await change(".cc-filters input", local.entries[0]!.title);
   await tap(".cc-tile");
   expect(find(".cc-detail").textContent).not.toContain("Send feedback");
@@ -2377,14 +2223,13 @@ it("never offers feedback on a blank delivery identifier", async () => {
 });
 
 describe("routing without implicit consent", () => {
-  const project = projectPicker;
   const add = "select[aria-label='Add a reference']";
   const model = `select[aria-label="${en.model}"]`;
 
   it("can revoke sharing consent before sending, and never adds an empty reference", async () => {
     await render();
+    await composeIn(local.projects[0]!);
     await openAdvanced();
-    await change(project, "issue");
     await change(text, "compare");
     await change(add, "");
     expect(container.querySelector(".cc-routing input")).toBeNull();
@@ -2399,10 +2244,11 @@ describe("routing without implicit consent", () => {
   it("preserves a reference-only draft when an ambiguous suggestion offers a choice of projects", async () => {
     inspect = async view => ({ ...view, suggestion: { reason: "ambiguous", alternatives: ["issue", "store"] } });
     await render();
+    await composeIn(local.projects[0]!);
     await openAdvanced();
-    await change(project, "issue");
     await change(add, "lake");
-    await change(project, "");
+    await click(en.briefs);
+    await openAdvanced();
     await change(text, "check both");
     await click("Suggest routing");
     expect(find(".cc-routing").textContent).toContain("Several possible projects");
@@ -2410,7 +2256,8 @@ describe("routing without implicit consent", () => {
     await click("Copy draft to Summit editorial");
     expect(find(".cc-routing [role=alert]").textContent).toContain("already has a draft");
     expect(find<HTMLTextAreaElement>(text).value).toBe("check both");
-    await change(project, "issue");
+    await composeIn(local.projects[0]!);
+    await openAdvanced();
     expect(find<HTMLTextAreaElement>(text).value).toBe("");
     expect(find(".cc-routing").textContent).toContain(local.entries[1]!.title);
     expect(mutations()).toEqual([]);
@@ -2418,8 +2265,8 @@ describe("routing without implicit consent", () => {
 
   it("does not change an explicit project on mismatch or transport failure, or offer to copy to itself", async () => {
     await render();
+    await composeIn(local.projects[1]!);
     await openAdvanced();
-    await change(project, "store");
     await change(text, "compare");
     inspect = async () => {
       throw new Error("transport lost");
@@ -2429,7 +2276,7 @@ describe("routing without implicit consent", () => {
     inspect = async view => ({ ...view, suggestion: { reason: "name", projectId: "issue", alternatives: [] } });
     await click("Suggest routing");
     expect(find(".cc-routing [role=alert]").textContent).toContain("Changed or already handled");
-    expect(find<HTMLSelectElement>(project).value).toBe("store");
+    expect(find(".cc-footnote").textContent).toContain("Merchant app");
     inspect = async view => ({ ...view, suggestion: { reason: "explicit", projectId: "store", alternatives: [] } });
     await click("Suggest routing");
     expect(find(".cc-routing span").textContent).toBe("Merchant app");
@@ -2467,8 +2314,8 @@ describe("routing without implicit consent", () => {
     delete session.question;
     inspect = async view => ({ ...view, suggestion: { reason: "explicit", projectId: "issue", sessionId: "cover", alternatives: [] } });
     await render();
+    await composeIn(local.projects[0]!);
     await openAdvanced();
-    await change(project, "issue");
     await change(model, "studio/editor");
     await change(text, "same project");
     await click("Suggest routing");
@@ -2487,6 +2334,7 @@ describe("rejected changes keep the original scope and draft", () => {
   it("does not clear feedback, mark read, or exit the version when the host refuses the change", async () => {
     send = refuse;
     await render();
+    await click(en.results);
     await tap(".cc-output");
     const feedback = "textarea[aria-label='Report a problem or suggest a change']";
     await tap(".cc-feedback > summary");
@@ -2509,7 +2357,8 @@ describe("rejected changes keep the original scope and draft", () => {
     delete idea.projectId;
     idea.pinned = true;
     await render();
-    await tap(".cc-notes .cc-item");
+    await openRecords();
+    await tap(".cc-tile");
     await tap(".cc-organize > summary");
     await click("Forget");
     await click("Confirm: Forget");
@@ -2518,78 +2367,28 @@ describe("rejected changes keep the original scope and draft", () => {
     expect(find(".cc-status").textContent).toContain("Changed or already handled");
   });
 
-  it("shows missing sources before drafting a check and stays on the project if removal was rejected", async () => {
+  it("stays on the project if removal was rejected", async () => {
     send = refuse;
     const project = local.projects[0]!;
     project.sessionIds = [];
     local.entries = [];
+    local.duties = [];
     await render();
     await click("Projects");
     await openProject();
-    await click("Draft a duty");
-    expect(find(".cc-detail").textContent).toContain("Assign a source conversation");
-    expect(button("Save draft").disabled).toBe(true);
-    await click("Back");
     await click("Remove project");
     await click("Confirm: Remove project");
     expect(find(".cc-detail h1").textContent).toBe(project.name);
     expect(mutations()).toMatchObject([{ input: { op: "removeProject", id: project.id, revision: project.revision } }]);
   });
-
-  it("keeps the interval and deadline required and retains the edited agreement on refusal", async () => {
-    send = refuse;
-    await render();
-    await tap(".cc-care .cc-item");
-    await tap(".cc-detail details summary");
-    const interval = ".cc-detail input[type=number]";
-    const expiry = ".cc-detail input[type=datetime-local]";
-    await change(expiry, "");
-    expect(button("Save draft").disabled).toBe(true);
-    await change(expiry, "2035-01-01T13:45");
-    await change(interval, "");
-    expect(button("Save draft").disabled).toBe(true);
-    await change(interval, "90");
-    await change(note, "keep watching this build");
-    await click("Save draft");
-    expect(mutations()).toMatchObject([{ input: { op: "saveDuty", duty: { id: "duty-0", revision: 2, freshnessMs: 5400000 } } }]);
-    expect(find<HTMLTextAreaElement>(note).value).toBe("keep watching this build");
-    expect(find<HTMLInputElement>(interval).value).toBe("90");
-  });
-
-  it("surfaces a missing work scope instead of silently broadening memory, and keeps a refused edit", async () => {
-    send = refuse;
-    const memory = local.memories[0]!;
-    memory.workId = "missing-work";
-    memory.validUntil = Date.parse("2035-01-01T13:45");
-    await render();
-    await click("Projects");
-    await openProject();
-    const form = ".cc-detail article details";
-    await tap(`${form} summary`);
-    const scope = `${form} label select`;
-    const expires = `${form} label:nth-child(2) input[type=datetime-local]`;
-    expect(find<HTMLSelectElement>(scope).value).toBe("missing-work");
-    expect(find<HTMLInputElement>(expires).value).toBe("2035-01-01T13:45");
-    await change(`${form} textarea`, "Retain the original layout");
-    await change(scope, "");
-    await change(expires, "");
-    await click("Save memory");
-    expect(mutations()).toMatchObject([{ input: { op: "saveMemory", memory: { id: memory.id, projectId: memory.projectId, revision: memory.revision, topic: undefined, build: undefined, workId: undefined, validUntil: undefined } } }]);
-    expect(find<HTMLTextAreaElement>(`${form} textarea`).value).toBe("Retain the original layout");
-    expect(find<HTMLSelectElement>(scope).value).toBe("");
-    expect(find<HTMLInputElement>(expires).value).toBe("");
-  });
 });
 
 describe("scoped work and responsibility", () => {
-  it("shows the project description and open incident when paused, without permitting a restart", async () => {
+  it("shows the project description and pause state without permitting a restart", async () => {
     const project = local.projects[1]!;
     project.paused = true;
     project.goal = "";
     project.description = "Improve order search";
-    const duty = local.duties[0]!;
-    duty.state = "paused";
-    local.incidents = [{ id: "fault", dutyId: duty.id, openedAtMs: Date.now(), evidence: "Timeout during search" }];
     await render();
     await click("Projects");
     const card = projectRow(project);
@@ -2597,32 +2396,8 @@ describe("scoped work and responsibility", () => {
     expect(card.textContent).toContain(project.name);
     await act(async () => card.click());
     expect(find(".cc-detail").textContent).toContain(project.description);
-    expect(button("Draft a duty").disabled).toBe(true);
-    await tap(".cc-detail .cc-group .cc-item");
-    expect(find(".cc-detail").textContent).toContain("Open incident");
-    expect(find(".cc-detail").textContent).toContain("Timeout during search");
-    expect(button("Resume").disabled).toBe(true);
-    expect(button("End").disabled).toBe(false);
+    expect(find(".cc-detail").textContent).toContain(en.state.paused);
     expect(mutations()).toEqual([]);
-  });
-
-  it("sends the actual previous assignment on detach and reattach", async () => {
-    const issue = local.projects[0]!;
-    await render();
-    await openActivity();
-    await tap("h2.cc-heading + .cc-group .cc-item");
-    await tap(".cc-assignment > summary");
-    await change(".cc-assignment select", "");
-    await click("Change assignment");
-    issue.sessionIds = [];
-    await click("Refresh");
-    await tap(".cc-assignment > summary");
-    await change(".cc-assignment select", "store");
-    await click("Change assignment");
-    expect(mutations()).toMatchObject([
-      { input: { op: "assign", sessionId: "cover", previousProjectId: "issue", projectId: null } },
-      { input: { op: "assign", sessionId: "cover", previousProjectId: null, projectId: "store" } },
-    ]);
   });
 
   it("allows a new work run to refer back but never treats another run’s excerpt as evidence", async () => {
@@ -2631,11 +2406,12 @@ describe("scoped work and responsibility", () => {
     local.entries.push({ ...source, kind: "result", id: "excerpt", sourceId: source.id, runId: "r2", status: "saved", title: "Unrelated note", pinned: true });
     local.entries.push({ ...source, id: "followup", sourceId: source.id, runId: "r3", title: "Follow up", pinned: true });
     await render();
-    await tap(".cc-notes .cc-item");
+    await openRecords();
+    await tap(".cc-tile");
     expect(find(".cc-detail h1").textContent).toBe("Unrelated note");
     expect(find(".cc-detail").textContent).not.toContain("Review the original work");
     await click("Back");
-    await tap(".cc-notes .cc-item:last-child");
+    await tap(".cc-tile:nth-child(2)");
     expect(find(".cc-detail h1").textContent).toBe("Follow up");
     expect(find(".cc-detail").textContent).toContain("Review the original work");
   });
@@ -2645,7 +2421,7 @@ describe("scoped work and responsibility", () => {
     delete work.buildId;
     work.artifacts = [first];
     await render();
-    await click("All briefs");
+    await openRecords();
     await change(".cc-filters input", work.title);
     await tap(".cc-tile");
     expect(find(".cc-detail").textContent).toContain("A preview is not proof");
@@ -2680,6 +2456,7 @@ describe("scoped work and responsibility", () => {
     session.runId = remote.entries[0]!.runId;
     await render();
     await change(host, peerKey(device));
+    await click(en.results);
     await tap(".cc-output");
     expect(find(".cc-detail").textContent).not.toContain("Record outcome");
     expect(button("Open conversation").disabled).toBe(false);
@@ -2715,6 +2492,7 @@ describe("scoped work and responsibility", () => {
     if (reason === "ambiguous")
       local.projects[0]!.sessionIds.push("search");
     await render();
+    await click(en.results);
     await tap(".cc-output");
     expect(find(".cc-detail").textContent).toContain("Record outcome");
     expect(find(".cc-detail").textContent).not.toContain("Open question");
@@ -2722,6 +2500,7 @@ describe("scoped work and responsibility", () => {
 
   it("ties rework to the delivered version rather than a proposed replacement", async () => {
     await render();
+    await click(en.results);
     await tap(".cc-output");
     await change("select[aria-label=Outcome]", "delivered");
     await change("input[aria-label='Build ID']", "replacement");
@@ -2860,18 +2639,6 @@ describe("time and freshness boundaries", () => {
     expect(mutations()).toHaveLength(0);
   });
 
-  it("does not mistake a blank duty expiry for a valid date without a sync timestamp", async () => {
-    await act(async () => root.render(<UndatedCouncil />));
-    await tap(".cc-care .cc-item");
-    await tap(".cc-detail details summary");
-    const expiry = ".cc-detail input[type=datetime-local]";
-    await change(expiry, "2035-01-01T13:45");
-    expect(button("Save draft").disabled).toBe(false);
-    await change(expiry, "");
-    expect(button("Save draft").disabled).toBe(true);
-    expect(mutations()).toHaveLength(0);
-  });
-
   it("snoozes only a current question and uses its latest participation kind", async () => {
     await render();
     await click("Invitations: 1");
@@ -2911,7 +2678,7 @@ describe("a quiet Council", () => {
     expect(find(".cc-practice p[role=status]").textContent).toMatch(/240 copies/);
     await click("Hide examples");
     await click("Projects");
-    await click("Briefs");
+    await click("To-dos");
     expect(container.querySelector(".cc-practice")).toBeNull();
     await click("Show examples");
     expect(container.querySelectorAll(".cc-practice")).toHaveLength(3);
@@ -2950,6 +2717,7 @@ describe("a quiet Council", () => {
     send = async (snapshot, req) => ({ ...snapshot, receipt: { requestId: req.requestId, status: "unknown" } });
     await render();
     await click("Projects");
+    await click(en.start.ideas);
     await tap(".cc-idea-toggle");
     const name = ".cc-idea input:not([type=checkbox])";
     await change(name, " Remote-only project ");
@@ -3006,7 +2774,7 @@ describe("desktop Council screenshot fixtures", () => {
     const projectId = saved.receipt!.entryId!;
     const request = { op: "discoverProjects", scopeId, action: "restart", generation: "spring" } as const;
     const existing = read({ ...request, projectId: "issue", projectRevision: 2 });
-    expect(existing.discovery?.groups[0]?.workstreams).toContain("Page design");
+    expect(existing.discovery?.groups[0]).toMatchObject({ projectId: "issue", projectRevision: 2 });
     const scoped = read({ ...request, projectId, projectRevision: 1, generation: existing.discovery!.generation });
     expect(scoped.discovery?.targetId).toBe(projectId);
     expect(scoped.discovery?.groups[0]?.name).toBe("Trail map");
@@ -3067,7 +2835,7 @@ describe("desktop Council screenshot fixtures", () => {
   });
 });
 
-describe("opt-in AI brief review", () => {
+describe("opt-in AI replies", () => {
   const copy = en.briefReview;
   const settings = () => render(device, true, true);
   const section = ".cc-review-settings";
@@ -3657,7 +3425,53 @@ describe("automatic composer", () => {
     view.suggestion = { intent: "delegate", reason: "none", decider: true, alternatives: [], ...suggestion };
   }
 
-  it("makes local choices immediately on an older host and keeps manual intent until that draft is delivered", async () => {
+  it("keeps local files on their draft until acknowledgment and never gives them to the router or a paired host", async () => {
+    enable(local, { projectId: "issue" });
+    local.submitAttachments = true;
+    pickFiles.mockResolvedValue(["/docs/map.png", "/docs/itinerary.pdf"]);
+    await render();
+    await click("Attach files");
+    await change(text, "Compare the two routes");
+    await change(host, peerKey(device));
+    expect(container.querySelector(".cc-file-chip")).toBeNull();
+    expect(container.querySelector("[aria-label='Attach files']")).toBeNull();
+    await change(host, "");
+    expect(container.querySelectorAll(".cc-file-chip")).toHaveLength(2);
+    const accept = send;
+    send = async (view, input) => ({ ...view, receipt: { requestId: input.requestId, status: "rejected" } });
+    await click(en.submit.delegate);
+    expect(suggestions()).toHaveLength(1);
+    expect(JSON.stringify(suggestions())).not.toContain("/docs/");
+    expect(mutations()[0]).toMatchObject({ target: "local", input: { op: "submit", projectId: "issue", attachments: [
+      { name: "map.png", kind: "image", path: "/docs/map.png" },
+      { name: "itinerary.pdf", kind: "file", path: "/docs/itinerary.pdf" },
+    ] } });
+    expect(container.querySelectorAll(".cc-file-chip")).toHaveLength(2);
+    send = accept;
+    await click("Remove map.png");
+    await click(en.submit.delegate);
+    expect(mutations()[1]!.input).toMatchObject({ attachments: [{ name: "itinerary.pdf" }] });
+    expect(container.querySelector(".cc-file-chip")).toBeNull();
+    expect(find<HTMLTextAreaElement>(text).value).toBe("");
+  });
+
+  it("does not restore removed files when text input arrives in the same render batch", async () => {
+    local.submitAttachments = true;
+    pickFiles.mockResolvedValue(["/docs/guide.pdf"]);
+    await render();
+    await click("Attach files");
+    const editor = find<HTMLTextAreaElement>(text);
+    await act(async () => {
+      button("Remove guide.pdf").click();
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(editor, "Only this text");
+      editor.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(container.querySelector(".cc-file-chip")).toBeNull();
+    await click(en.submit.delegate);
+    expect(mutations()[0]!.input).not.toHaveProperty("attachments");
+  });
+
+  it("honors explicit discussion and notes without charging on older hosts", async () => {
     local.decider = { enabled: true, revision: 1 };
     await render();
     await change(text, "请只记录这次想法");
@@ -3665,9 +3479,7 @@ describe("automatic composer", () => {
     await change(text, "Just discuss possible dates");
     expect(find(".cc-footnote").textContent).toContain(en.steer.noTools);
     await click(en.submit.explore);
-    await click(en.options);
-    await change(intentPicker, "idea");
-    await change(text, "Plan an outing");
+    await change(text, "Idea: Plan an outing");
     await click(en.submit.idea);
     expect(mutations().map(r => r.input)).toMatchObject([{ op: "submit", intent: "explore" }, { op: "saveEntry", kind: "idea" }]);
     expect(suggestions()).toHaveLength(0);
@@ -3678,9 +3490,7 @@ describe("automatic composer", () => {
     enable(remote, { reason: "explicit", projectId: "issue" });
     await render();
     await change(host, peerKey(device));
-    await click(en.options);
-    await change(projectPicker, "issue");
-    await click(en.options);
+    await composeIn(remote.projects[0]!);
     expect(find(".cc-footnote").textContent).not.toContain(en.intentCost);
     await change(text, "Prepare a draft");
     expect(find(".cc-footnote").textContent).toContain(en.intentCost);
@@ -3691,67 +3501,58 @@ describe("automatic composer", () => {
     expect(find<HTMLTextAreaElement>(text).value).toBe("");
   });
 
-  it("confirms a different project before starting a new conversation without overwriting its own draft", async () => {
-    enable(local, { reason: "name", projectId: "issue" });
+  it.each(["decider", "local"] as const)("uses the %s decision directly without overwriting a destination draft", async (intake) => {
+    enable(local, { intake, intent: "explore", reason: "name", projectId: "issue" });
+    local.intake = intake;
+    if (intake === "local") {
+      local.decider!.enabled = false;
+      delete local.suggestion!.decider;
+    }
     await render();
-    await click(en.options);
-    await change(projectPicker, "issue");
+    await composeIn(local.projects[0]!);
     await change(text, "Keep the existing draft");
-    await change(projectPicker, "");
-    await click(en.options);
-    await change(text, "Prepare the cover");
+    await click(en.briefs);
+    await change(text, "Compare cover styles");
     await click(en.submit.delegate);
-    expect(find(".cc-advice").textContent).toContain(local.projects[0]!.name);
-    expect(find(".cc-footnote").textContent).toContain(en.steer.noTools);
-    expect(container.querySelector(".cc-compose .cc-primary")).toBeNull();
-    await act(async () => find(text).dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true })));
-    expect(mutations()).toEqual([]);
-    await tap(".cc-advice .cc-primary");
     expect(suggestions()).toHaveLength(1);
-    expect(mutations()).toMatchObject([{ input: { op: "submit", intent: "delegate", projectId: "issue", sessionId: undefined, model: undefined } }]);
-    await click(en.options);
-    await change(projectPicker, "issue");
+    expect(suggestions()[0]!.input).toMatchObject({ intake, automatic: true, text: "Compare cover styles" });
+    expect(mutations()).toMatchObject([{ input: { op: "submit", intent: "explore", projectId: "issue", sessionId: undefined, model: undefined } }]);
+    await composeIn(local.projects[0]!);
     expect(find<HTMLTextAreaElement>(text).value).toBe("Keep the existing draft");
   });
 
-  it("offers a different intent without applying it and lets the user send their own choice without a second charge", async () => {
+  it("saves a classified note without starting work or asking for a mode", async () => {
     enable(local, { intent: "idea" });
     await render();
     await change(text, "A trip to the lake");
     await click(en.submit.delegate);
-    expect(find(".cc-advice").textContent).toContain(en.intent.idea);
     expect(container.querySelector(intentPicker)).toBeNull();
-    expect(mutations()).toEqual([]);
-    await click(en.intentAdjust);
-    await change(intentPicker, "explore");
-    await click(en.submit.explore);
-    expect(mutations()).toMatchObject([{ input: { op: "submit", intent: "explore" } }]);
+    expect(mutations()).toMatchObject([{ input: { op: "saveEntry", kind: "idea" } }]);
     expect(suggestions()).toHaveLength(1);
   });
 
-  it("only opens a draft for a suggested duty and never enables monitoring", async () => {
+  it("ignores a legacy duty suggestion from an older host and dispatches normally", async () => {
     enable(local, { intent: "duty", projectId: "issue", reason: "name" });
     await render();
     await change(text, "Follow changes in the next issue");
     await click(en.submit.delegate);
-    expect(find(".cc-advice").textContent).toContain(en.intent.duty);
-    await tap(".cc-advice .cc-primary");
-    expect(find<HTMLInputElement>(".cc-detail input").value).toBe("Follow changes in the next issue");
+    expect(find(".cc-advice").textContent).toContain(en.intentUncertain);
     expect(mutations()).toEqual([]);
+    await click(en.intentAdjust);
+    await click(en.submit.delegate);
+    expect(mutations()).toMatchObject([{ input: { op: "submit", intent: "delegate", projectId: undefined, text: "Follow changes in the next issue" } }]);
+    expect(suggestions()).toHaveLength(1);
   });
 
-  it("keeps the text when an explicit local duty needs a project", async () => {
+  it("treats monitoring wording as ordinary dispatch after retiring the care workflow", async () => {
     await render();
     await change(text, "Keep an eye on the print queue");
-    expect(container.querySelector(projectPicker)).toBeNull();
-    await click(en.chooseProject);
-    await change(projectPicker, "issue");
-    await click(en.submit.duty);
-    expect(find<HTMLInputElement>(".cc-detail input").value).toBe("Keep an eye on the print queue");
-    expect(mutations()).toEqual([]);
+    expect(find(".cc-compose .cc-primary").textContent).toBe(en.submit.delegate);
+    await click(en.submit.delegate);
+    expect(mutations()).toMatchObject([{ input: { op: "submit", intent: "delegate", projectId: undefined, text: "Keep an eye on the print queue" } }]);
   });
 
-  it.each(["error", "session", "stale", "ambiguous"])("requires a manual choice after %s, never guessing or resubmitting", async (reason) => {
+  it.each(["error", "session", "stale", "ambiguous"])("asks for clarification after %s without guessing or retrying", async (reason) => {
     enable(local);
     inspect = async (view) => {
       if (reason === "error")
@@ -3767,10 +3568,10 @@ describe("automatic composer", () => {
     expect(button(en.submit.delegate).disabled).toBe(true);
     expect(mutations()).toEqual([]);
     await click(en.intentAdjust);
-    await change(intentPicker, "idea");
-    await click(en.submit.idea);
-    expect(mutations()).toMatchObject([{ input: { op: "saveEntry", text: "Compare quotes", projectId: undefined } }]);
+    expect(document.activeElement).toBe(find(text));
+    expect(find<HTMLTextAreaElement>(text).value).toBe("Compare quotes");
     expect(suggestions()).toHaveLength(1);
+    expect(mutations()).toEqual([]);
   });
 
   it.each(["edit", "cancel", "settings", "project", "host", "snapshot", "park", "draft", "unmount"])("drops a pending check after %s and ignores duplicate sends", async (reason) => {
@@ -3792,10 +3593,8 @@ describe("automatic composer", () => {
       await tap(".cc-compose .cc-link");
     if (reason === "settings")
       await act(async () => latest.setSettings(true));
-    if (reason === "project") {
-      await click(en.options);
-      await change(projectPicker, "store");
-    }
+    if (reason === "project")
+      await composeIn(local.projects[1]!);
     if (reason === "host")
       await change(host, peerKey(device));
     if (reason === "snapshot")
@@ -3820,21 +3619,20 @@ describe("automatic composer", () => {
     await change(`select[aria-label="${en.model}"]`, "studio/editor");
     await change(text, "Make a plan");
     await click(en.submit.delegate);
+    await composeIn(local.projects[0]!);
     await openAdvanced();
-    await change(projectPicker, "issue");
     await change(`select[aria-label="${en.sessionLabel}"]`, "cover");
     await change(text, "Continue here");
     await click(en.submit.delegate);
     const key = JSON.stringify(["composer", "", "", "", null, null, null]);
     latest.book!.drafts.set(key, { intent: "explore", text: "Legacy", phase: "plan", model: "", accept: "", refs: [] });
-    await click(en.options);
-    await change(projectPicker, "");
+    await click(en.briefs);
     await click(en.submit.explore);
     expect(mutations().map(r => r.input)).toMatchObject([{ model: "studio/editor" }, { sessionId: "cover" }, { intent: "explore", text: "Legacy" }]);
     expect(suggestions()).toEqual([]);
   });
 
-  it("warns about both calls and withdraws a proposal when its destination changes", async () => {
+  it("warns about both calls and refuses a response when its destination changes", async () => {
     enable(local, { intent: "explore", reason: "name", projectId: "issue" });
     local.models = ["a", "b"];
     local.policy.mode = "auto";
@@ -3842,11 +3640,9 @@ describe("automatic composer", () => {
     await render();
     await change(text, "Compare layouts");
     expect(find(".cc-footnote").textContent).toContain(en.intentModelCost);
-    await click(en.submit.delegate);
-    expect(find(".cc-advice").textContent).toContain(en.intent.explore);
     local.projects[0]!.paused = true;
     local.projects[0]!.revision++;
-    await click("Refresh");
+    await click(en.submit.delegate);
     expect(container.querySelector(".cc-advice .cc-primary")).toBeNull();
     expect(find(".cc-advice").textContent).toContain(en.intentUncertain);
     expect(mutations()).toEqual([]);
@@ -3866,8 +3662,8 @@ describe("automatic composer", () => {
   it("keeps a reference-bearing submission on the selected project and out of automatic suggestions", async () => {
     enable(local);
     await render();
+    await composeIn(local.projects[0]!);
     await openAdvanced();
-    await change(projectPicker, "issue");
     await change(text, "Review the article");
     await change(`select[aria-label="${en.references}"]`, "lake");
     expect(find(".cc-footnote").textContent).not.toContain(en.intentCost);
@@ -3876,14 +3672,13 @@ describe("automatic composer", () => {
     expect(mutations()).toMatchObject([{ input: { op: "submit", projectId: "issue", references: [{ id: "lake" }] } }]);
   });
 
-  it("opens only project and intent choices, leaving expert options behind a second action", async () => {
+  it("does not ask for a project or action, even in advanced options", async () => {
     await render();
-    expect(find(".cc-toggle").getAttribute("aria-expanded")).toBe("false");
-    await click(en.options);
-    expect(container.querySelectorAll(".cc-footer select")).toHaveLength(2);
+    expect(button(en.advancedOptions).getAttribute("aria-expanded")).toBe("false");
     expect(container.querySelector(".cc-compose select, .cc-routing, .cc-agreement")).toBeNull();
-    expect(find<HTMLSelectElement>(intentPicker).value).toBe("auto");
-    await click(en.advancedOptions);
+    await openAdvanced();
+    expect(container.querySelector(projectPicker)).toBeNull();
+    expect(container.querySelector(intentPicker)).toBeNull();
     expect(find(".cc-routing")).toBeDefined();
     await click(en.advancedOptions);
     expect(container.querySelector(".cc-routing")).toBeNull();
@@ -3981,10 +3776,10 @@ describe("host-scoped Decider consent and drafting", () => {
     await change(picker, "studio/editor");
     expect(find(".cc-footnote").textContent).not.toContain(en.decider.dispatch);
     await change(picker, "");
-    await change(intentPicker, "idea");
+    await change(text, "Idea: check prices");
     expect(find(".cc-footnote").textContent).not.toContain(en.decider.dispatch);
-    await change(intentPicker, "delegate");
-    await change(projectPicker, "issue");
+    await composeIn(local.projects[0]!);
+    await openAdvanced();
     await change(`select[aria-label="${en.sessionLabel}"]`, "ridge");
     expect(find(".cc-footnote").textContent).not.toContain(en.decider.dispatch);
     expect(requests.every(r => ["status", "snapshot"].includes(r.input.op))).toBe(true);
@@ -4046,7 +3841,7 @@ describe("host-scoped Decider consent and drafting", () => {
     expect(find(".cc-routing").textContent).toContain(en.decider.improved);
     expect(find(".cc-routing").textContent).not.toContain(en.suggestion.ambiguous);
     await click("Copy draft to Remote-only project");
-    expect(find<HTMLSelectElement>(projectPicker).value).toBe("issue");
+    expect(find(".cc-footnote").textContent).toContain(remote.projects[0]!.name);
     expect(find<HTMLTextAreaElement>(text).value).toBe("Review both covers");
     expect(mutations()).toEqual([]);
     await click(en.submit.delegate);
@@ -4086,7 +3881,7 @@ describe("history discovery", () => {
   const advance = (ms: number) => act(async () => {
     await vi.advanceTimersByTimeAsync(ms);
   });
-  const group = (name: string) => ({ name, sessions: [
+  const group = (name: string): CouncilDiscovery["groups"][number] => ({ name, sessions: [
     { id: name, title: `Notes for ${name}`, submitStamp: "idle-version", updatedAtMs: 123, status: "idle" as const, cwd: "" },
     { id: `busy-${name}`, title: "Active work", updatedAtMs: 456, status: "running" as const, cwd: "" },
   ] });
@@ -4105,6 +3900,29 @@ describe("history discovery", () => {
   const confirmFind = `Confirm: ${en.manual.find}`;
   const nameInput = ".cc-create-project [name=name]";
 
+  it("promotes session ideas only until the first project exists", async () => {
+    const first = local.projects[0]!;
+    local.projects = [];
+    local.discovery = scan("ready", { count: 1, pages: 1, groups: [group("Guide")] });
+    await openProjects();
+    expect(find(".cc-ideas").textContent).toContain("Guide");
+    expect(container.querySelector(".cc-heading [aria-expanded]")).toBeNull();
+    local.projects = [first];
+    await click(en.refresh);
+    const toggle = button(en.start.ideas);
+    expect(toggle.closest(".cc-heading")).not.toBeNull();
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(container.querySelector(".cc-discovery, .cc-ideas")).toBeNull();
+    const requests = scans().length;
+    await click(en.start.ideas);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(find(".cc-ideas").textContent).toContain("Guide");
+    await click(en.start.ideas);
+    expect(container.querySelector(".cc-discovery, .cc-ideas")).toBeNull();
+    expect(find(".cc-projects").textContent).toContain(first.name);
+    expect(scans()).toHaveLength(requests);
+  });
+
   it("sorts the project list locally by activity, name or size without changing which project opens", async () => {
     const [large, small] = local.projects;
     large!.name = "Atlas";
@@ -4118,6 +3936,8 @@ describe("history discovery", () => {
     expect(names()).toEqual(["Zinnia", "Atlas", "Map"]);
     expect(find<HTMLSelectElement>(sort).value).toBe("recent");
     expect(find(".cc-project-sort").textContent).toContain("Sort by");
+    expect(container.querySelector(".cc-ideas")).toBeNull();
+    await click(en.start.ideas);
     expect(find(".cc-projects").compareDocumentPosition(find(".cc-ideas")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     await change(sort, "name");
     expect(names()).toEqual(["Atlas", "Map", "Zinnia"]);
@@ -4132,12 +3952,13 @@ describe("history discovery", () => {
     expect(mutations()).toEqual([]);
   });
 
-  it("explains an empty scan using the host's usable count and initial threshold without warning about normal sampling", async () => {
+  it("shows only the empty result, not the host's scan counters or selection rules", async () => {
     local.discovery = scan("ready", { failed: 0, total: 7, eligible: 2, minNewSessions: 3 });
     await openProjects();
+    await click(en.start.ideas);
     const summary = find(".cc-discovery");
-    for (const term of ["7 / 7", "2 usable", "at least 3 related", "Sampled: 2", "Excluded: 3"])
-      expect(summary.textContent).toContain(term);
+    expect(summary.textContent).toContain(en.scan.empty);
+    expect(summary.textContent).not.toMatch(/\d|sampled|excluded|usable/i);
     expect(summary.querySelector(".cc-warn, progress")).toBeNull();
     expect(mutations()).toEqual([]);
   });
@@ -4145,16 +3966,18 @@ describe("history discovery", () => {
   it("distinguishes unreadable sessions from samples, without guessing eligibility or a minimum for older hosts", async () => {
     local.discovery = scan("ready");
     await openProjects();
-    expect(find(".cc-discovery .cc-warn").textContent).toMatch(/1.*[Rr]escan/);
+    await click(en.start.ideas);
+    expect(find(".cc-discovery .cc-warn").textContent).toBe(en.scan.incomplete);
     expect(find(".cc-discovery").textContent).not.toMatch(/usable|at least 3/);
   });
 
   it.each([undefined, "issue"])("does not label a stale page as empty: %s", async (targetId) => {
     local.discovery = scan("ready", { stale: 1, targetId, failed: 0, count: 1, minNewSessions: 3 });
     await openProjects();
+    await click(en.start.ideas);
     const summary = find(".cc-discovery").textContent;
-    expect(summary).toContain("Hidden on this page: 1");
-    for (const term of [en.scan.none, en.scan.empty, en.scan.explain, "at least 3"])
+    expect(summary).toContain(en.scan.stale);
+    for (const term of [en.scan.none, en.scan.empty, "at least 3"])
       expect(summary).not.toContain(term);
   });
 
@@ -4166,6 +3989,7 @@ describe("history discovery", () => {
     const append = { ...group(project.name), projectId: project.id, projectRevision: project.revision, generation: "g1" };
     local.discovery = scan("ready", { count: 2, pages: 1, minNewSessions: 3, groups: [first, append] });
     await openProjects();
+    await click(en.start.ideas);
     const toggle = ".cc-idea-toggle";
     expect(container.querySelector(".cc-idea input")).toBeNull();
     expect(find(toggle).textContent).toContain("3");
@@ -4198,11 +4022,26 @@ describe("history discovery", () => {
     expect(mutations()).toMatchObject([{ target: "local", input: { op: "createFromSessions", name: "Road trip", sessions: [{ id: "Guide" }, { id: "b" }, { id: "c" }] } }]);
   });
 
+  it("treats an assignment-only revision as eligible for project creation", async () => {
+    const idea = group("Guide");
+    idea.sessions = [{ id: "Guide", title: "Notes for Guide", assignStamp: "assign-version", updatedAtMs: 123, status: "idle" as const, cwd: "" }];
+    local.discovery = scan("ready", { count: 1, pages: 1, groups: [idea] });
+    await openProjects();
+    await click(en.start.ideas);
+    await tap(".cc-idea-toggle");
+    expect(container.querySelectorAll(".cc-idea input[type=checkbox]:enabled")).toHaveLength(1);
+    expect(button("Create project (1)").disabled).toBe(false);
+    await click("Create project (1)");
+    await click("Confirm: Create project (1)");
+    expect(mutations()).toMatchObject([{ target: "local", input: { op: "createFromSessions", name: "Guide", sessions: [{ id: "Guide", stamp: "assign-version" }] } }]);
+  });
+
   it("blocks conflicting session versions instead of submitting a duplicate or picking a version", async () => {
     const idea = group("Guide");
     idea.sessions.push({ ...idea.sessions[0]!, status: "idle" as const, submitStamp: "different" });
     remote.discovery = scan("ready", { count: 1, pages: 1, groups: [idea] });
     await openProjects(remote);
+    await click(en.start.ideas);
     expect(find(".cc-idea").textContent).toContain(en.scan.changed);
     await tap(".cc-idea-toggle");
     expect(button("Create project (1)").disabled).toBe(true);
@@ -4231,10 +4070,10 @@ describe("history discovery", () => {
     });
     expect(mutations()).toEqual([]);
     await change(nameInput, " Highlands ");
-    await change(".cc-create-project [name=goal]", " Prepare a map ");
+    expect(container.querySelector(".cc-create-project [name=goal]")).toBeNull();
     await change(".cc-create-project [name=description]", "Trail survey");
     await click(en.manual.create);
-    expect(mutations()).toEqual([{ target: "remote", input: { op: "saveProject", scopeId: remote.scopeId, requestId: expect.any(String), name: "Highlands", goal: "Prepare a map", description: "Trail survey", brief: "", paused: false } }]);
+    expect(mutations()).toEqual([{ target: "remote", input: { op: "saveProject", scopeId: remote.scopeId, requestId: expect.any(String), name: "Highlands", goal: "", description: "Trail survey", brief: "", paused: false } }]);
     expect(Object.keys(mutations()[0]!.input)).not.toContain("revision");
     expect(Object.keys(mutations()[0]!.input)).not.toContain("id");
     expect(find(".cc-detail h1").textContent).toBe("Highlands");
@@ -4242,7 +4081,7 @@ describe("history discovery", () => {
     expect(scans()).toEqual([]);
     await click(en.manual.find);
     expect(find(".cc-related").textContent).toContain(en.manual.replace);
-    expect(container.textContent).not.toContain(en.decider.history);
+    expect(container.textContent).not.toContain(en.scan.notice);
     expect(scans()).toEqual([]);
     const idea = { ...group("Highlands"), projectId: "fresh", projectRevision: 1, generation: "g2" };
     discover = async (view, input) => ({ ...view, discovery: scan(input.action === "restart" ? "running" : "ready", { generation: "g2", targetId: "fresh", count: 1, pages: 1, groups: input.action === "restart" ? [] : [idea] }) });
@@ -4255,8 +4094,8 @@ describe("history discovery", () => {
     ]);
     expect(find("nav [aria-current]").textContent).toBe(en.projects);
     expect(container.querySelector(".cc-detail")).toBeNull();
-    expect(find(".cc-discovery").textContent).toContain(en.scan.review);
-    expect(find(".cc-projects").compareDocumentPosition(find(".cc-discovery")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(find(".cc-discovery h2").textContent).toContain("Highlands");
+    expect(find(".cc-discovery").compareDocumentPosition(find(".cc-projects")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     await tap(".cc-idea-toggle");
     expect(find(".cc-idea").textContent).toContain("Notes for Highlands");
     await click("Add to Highlands (1)");
@@ -4299,6 +4138,20 @@ describe("history discovery", () => {
     expect(mutations()).toHaveLength(3);
   });
 
+  it("leaves filing to the host without a manual search row or a rescan on project open", async () => {
+    local.decider = { enabled: true, revision: 2 };
+    local.autoOrganize = true;
+    local.discovery = scan("ready");
+    await openProjects();
+    const initial = scans();
+    await openProject();
+    await click(en.refresh);
+    expect(find(".cc-detail").textContent).not.toContain(en.manual.find);
+    expect(container.querySelector(".cc-related")).toBeNull();
+    expect(scans()).toEqual(initial);
+    expect(mutations()).toEqual([]);
+  });
+
   it("does not expose new actions to older hosts and respects pause, revision, automatic filing and read-only state", async () => {
     await openProjects();
     expect(container.querySelector(".cc-new-project")).toBeNull();
@@ -4310,9 +4163,11 @@ describe("history discovery", () => {
     await change(host, peerKey(device));
     await click(en.projects);
     await openProject(remote.projects[0]);
-    expect(find(".cc-related").textContent).toContain(en.manual.automatic);
+    expect(container.querySelector(".cc-related")).toBeNull();
+    remote.autoOrganize = false;
+    await click(en.refresh);
     await click(en.manual.find);
-    expect(find(".cc-related").textContent).toContain(en.decider.history);
+    expect(find(".cc-related").textContent).toContain(en.scan.notice);
     remote.projects[0]!.revision++;
     await click(en.refresh);
     expect(container.textContent).not.toContain(confirmFind);
@@ -4335,11 +4190,11 @@ describe("history discovery", () => {
     await render();
     await advance(3000);
     expect(scans()).toEqual([]);
-    expect(find(".cc-generating").textContent).toContain(en.decider.history);
+    expect(find(".cc-generating").textContent).toContain(en.scan.notice);
     expect(find(".cc-generating").querySelector(".cc-landscape")).toBeNull();
     discover = async view => ({ ...view, discovery: scan("ready") });
     await click(en.scan.start);
-    expect(scans()[0]!.input).toMatchObject({ action: "start" });
+    expect(scans()[0]!.input).toStrictEqual({ op: "discoverProjects", scopeId: local.scopeId, action: "start", generation: "" });
     await openProject();
     await click(en.manual.find);
     let resolve!: (view: CouncilSnapshot) => void;
@@ -4353,12 +4208,470 @@ describe("history discovery", () => {
     expect(find(".cc-discovery").textContent).toContain(en.scan.none);
     expect(find(".cc-discovery h2").textContent).toContain(local.projects[0]!.name);
     expect(scans().filter(({ input }) => "action" in input && input.action === "restart")).toHaveLength(1);
-    await click(en.scan.all);
+    await click(en.scan.restart);
     expect(scans().pop()?.input).toMatchObject({ action: "poll" });
     discover = async view => ({ ...view, discovery: scan("ready", { generation: "g3" }) });
-    await click(`Confirm: ${en.scan.all}`);
+    await click(`Confirm: ${en.scan.restart}`);
     expect(scans().pop()?.input).toEqual({ op: "discoverProjects", scopeId: local.scopeId, action: "restart", generation: "g2" });
     expect(find(".cc-discovery").textContent).toContain(en.scan.empty);
+  });
+
+  it.each(["en", "zh"])("opens the %s discovery shot at first use or ready for a rescan", async (lang) => {
+    const original = window.location.href;
+    try {
+      await i18n.changeLanguage(lang);
+      window.history.replaceState({}, "", `?council=1&chatDemo=1&lang=${lang}&flashScan=1`);
+      const shotHost = `flash-${lang}`;
+      const request = { op: "snapshot", scopeId: `shot-${shotHost}` } as const;
+      local = councilShot(request, shotHost);
+      discover = async (_, input) => councilShot(input, shotHost);
+      await render();
+      const notice = i18n.t("council:scan.paidNotice");
+      expect(find(".cc-generating").textContent).toContain(notice);
+      expect(find(".cc-generating").textContent).not.toMatch(/DeepSeek|Flash|Future|Decider|\d/);
+      expect(notice).toMatch(/Charges|费用/);
+      expect(scans()).toHaveLength(0);
+      await tap(".cc-generating .cc-primary");
+      expect(find(".cc-discovery h2").textContent).toContain("5");
+      expect(container.querySelectorAll(".cc-idea")).toHaveLength(5);
+      expect(find(".cc-idea-toggle").textContent).toMatch(/FutureOS93/);
+      expect(find(".cc-discovery").textContent).not.toMatch(/Flash|Decider|模型|model|采样|排除/);
+      expect(find("nav [aria-current]").textContent).toBe(i18n.t("council:projects"));
+      expect(find(".cc-ideas-toggle").getAttribute("aria-expanded")).toBe("true");
+      expect(find(".cc-ideas").compareDocumentPosition(find(".cc-projects")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      window.history.replaceState({}, "", `?council=1&chatDemo=1&lang=${lang}&flashScan=ready`);
+      local = councilShot(request, shotHost);
+      expect(local.addSuggestedProjects).toBe(true);
+      expect(local.discovery).toMatchObject({ state: "ready", method: "defaultModel", pages: 2 });
+      await tap(".cc-discovery .cc-sub");
+      expect(find(".cc-discovery").textContent).toContain(notice);
+      find(".cc-scroll").scrollTop = 400;
+      await tap(".cc-discovery .cc-primary");
+      expect(find(".cc-scroll").scrollTop).toBe(0);
+      expect(find(".cc-ideas-toggle").getAttribute("aria-expanded")).toBe("true");
+      expect(find(".cc-ideas").compareDocumentPosition(find(".cc-projects")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(scans().map(r => r.input)).toMatchObject([{ action: "start", discoveryRevision: 1 }, { action: "poll", page: 1 }, { action: "restart", discoveryRevision: 1 }, { action: "poll", page: 1 }]);
+    }
+    finally {
+      window.history.replaceState({}, "", original);
+      await act(async () => {
+        await i18n.changeLanguage("en");
+      });
+    }
+  });
+
+  async function openReadyShot() {
+    const original = window.location.href;
+    const shotHost = randomUUID();
+    try {
+      window.history.replaceState({}, "", "?council=1&lang=en&flashScan=ready");
+      local = councilShot({ op: "snapshot", scopeId: `shot-${shotHost}` }, shotHost);
+      discover = async (_, input) => councilShot(input, shotHost);
+      await openProjects();
+      await click(en.start.ideas);
+    }
+    finally {
+      window.history.replaceState({}, "", original);
+    }
+  }
+
+  it("dismisses every batch by original name, not the edited title or selection, then reloads the list", async () => {
+    const original = window.location.href;
+    const shotHost = randomUUID();
+    try {
+      window.history.replaceState({}, "", "?council=1&lang=en&flashScan=ready");
+      local = councilShot({ op: "snapshot", scopeId: `shot-${shotHost}` }, shotHost);
+      const { projects, sessions } = local;
+      discover = async (_, input) => councilShot(input, shotHost);
+      send = async (_, input) => {
+        local = councilShot(input, shotHost);
+        return local;
+      };
+      await openProjects();
+      await click(en.start.ideas);
+      expect(container.querySelectorAll(".cc-idea-toggle[aria-expanded=false]")).toHaveLength(5);
+      await click("Remove suggestion: City walks");
+      expect(find(".cc-idea:nth-child(2)").textContent).toContain("“City walks”");
+      expect(container.querySelector(".cc-idea-review")).toBeNull();
+      expect(mutations()).toEqual([]);
+      await click(en.cancel);
+      await tap(".cc-idea-toggle");
+      expect(find(".cc-idea").textContent).not.toContain("Mobile experience · Remote connections");
+      await change(".cc-idea input", "Renamed");
+      await tap(".cc-idea input[type=checkbox]");
+      await tap(".cc-idea-toggle");
+      await click("Remove suggestion: Renamed");
+      expect(find(".cc-idea").textContent).toContain("Existing projects and conversations won’t change.");
+      expect(mutations()).toEqual([]);
+      await click(`Confirm: ${en.scan.dismiss}`);
+      expect(mutations()).toStrictEqual([{ target: "local", input: { op: "dismissSuggestion", name: "FutureOS", generation: "spring", scopeId: local.scopeId, requestId: expect.any(String) } }]);
+      await advance(1000); // The board refresh may supersede the initial page read.
+      expect(find(".cc-discovery h2").textContent).toBe("Suggested projects (4)");
+      expect(find(".cc-ideas").textContent).not.toContain("FutureOS");
+      expect(latest.snapshot).toMatchObject({ projects, sessions });
+      expect(latest.book?.pending.size).toBe(0);
+    }
+    finally {
+      window.history.replaceState({}, "", original);
+    }
+  });
+
+  it("requires a current, supported suggestion and fences adds behind a lost dismissal", async () => {
+    const idea = { ...group("Alpine"), generation: "g1" };
+    local.discovery = scan("ready", { pages: 1, count: 1, groups: [idea] });
+    await openProjects();
+    await click(en.start.ideas);
+    await tap(".cc-idea-toggle");
+    const dismiss = "Remove suggestion: Alpine";
+    expect(container.querySelector(`[aria-label="${dismiss}"]`)).toBeNull();
+    local.canDismissSuggestions = true;
+    local.discovery.stale = 1;
+    await click(en.refresh);
+    expect(button(dismiss).disabled).toBe(true);
+    local.discovery.stale = 0;
+    await click(en.refresh);
+    await click(dismiss);
+    idea.generation = local.discovery.generation = "g2";
+    await click(en.refresh);
+    expect(container.textContent).not.toContain(`Confirm: ${en.scan.dismiss}`);
+    await tap(".cc-idea-toggle");
+    await click(dismiss);
+    send = async () => {
+      throw new Error("lost");
+    };
+    await click(`Confirm: ${en.scan.dismiss}`);
+    await advance(16000);
+    expect(button(dismiss).disabled).toBe(true);
+    expect(button("Create project (1)").disabled).toBe(true);
+    expect(JSON.stringify(localStorage)).not.toContain("Alpine");
+    expect(mutations()).toHaveLength(1);
+  });
+
+  it("checks host permission and revision again before deleting a filed project with conversations", async () => {
+    const project = remote.projects[0]!;
+    await openProjects(remote);
+    await openProject(project);
+    expect(button(en.removeProject).disabled).toBe(true);
+    project.detachable = true;
+    await click(en.refresh);
+    await click(en.removeProject);
+    expect(find(".cc-detail").textContent).toContain("Conversations and files are kept.");
+    expect(find(".cc-detail").textContent).toContain("project grouping and project memory");
+    project.revision++;
+    await click(en.refresh);
+    expect(container.textContent).not.toContain(`Confirm: ${en.removeProject}`);
+    await click(en.removeProject);
+    delete project.detachable;
+    await click(en.refresh);
+    expect(button(en.removeProject).disabled).toBe(true);
+    expect(mutations()).toEqual([]);
+    project.detachable = true;
+    await click(en.refresh);
+    await click(en.removeProject);
+    await click(`Confirm: ${en.removeProject}`);
+    expect(mutations()).toStrictEqual([{ target: "remote", input: { op: "removeFiledProject", projectId: project.id, revision: project.revision, scopeId: remote.scopeId, requestId: expect.any(String) } }]);
+    expect(latest.book?.pending.size).toBe(0);
+    expect(container.querySelector(".cc-detail")).toBeNull();
+  });
+
+  it("confirms all merged projects once with edited names and only the checked sessions, fencing ambiguous receipts", async () => {
+    await openReadyShot();
+    expect(scans().map(r => r.input)).toStrictEqual([0, 1].map(page => ({ op: "discoverProjects", scopeId: local.scopeId, action: "poll", page, generation: "spring" })));
+    expect(find(".cc-discovery h2").textContent).toBe("Suggested projects (5)");
+    expect(container.querySelectorAll(".cc-idea")).toHaveLength(5);
+    expect(find(".cc-idea-toggle").textContent).toBe("FutureOS93 conversations");
+    await click(en.scan.addAll);
+    expect(find(".cc-discovery").textContent).toContain("5 projects with 136 conversations");
+    await tap(".cc-idea-toggle");
+    await change(".cc-idea input", " City walks ");
+    expect(button(en.scan.addAll).disabled).toBe(true);
+    await change(".cc-idea input", "  My workspace  ");
+    await tap(".cc-idea input[type=checkbox]");
+    await tap(".cc-idea-toggle");
+    await click(en.scan.addAll);
+    expect(find(".cc-discovery").textContent).toContain("5 projects with 135 conversations");
+    expect(mutations()).toHaveLength(0);
+    send = async () => {
+      throw new Error("lost");
+    };
+    discover = async view => ({ ...view, discovery: scan("ready", { pages: 1, count: 1, groups: [{ ...group("Lake"), generation: "g1" }] }) });
+    await click(`Confirm: ${en.scan.addAll}`);
+    const request = mutations()[0]!.input;
+    if (request.op !== "addSuggestedProjects")
+      throw new Error(request.op);
+    expect(request.generation).toBe("spring");
+    expect(request.groups.map(g => g.name)).toEqual(["My workspace", "City walks", "Studio website", "Reading club", "Field recordings"]);
+    expect(request.groups[0]!.sessions).toEqual(Array.from({ length: 92 }, (_, i) => ({ id: `FutureOS-${i + 2}`, stamp: `FutureOS-${i + 2}-v1` })));
+    expect(JSON.stringify(localStorage)).not.toMatch(/My workspace|FutureOS-2|City walks/);
+    await advance(16000);
+    expect(button(en.scan.addAll).disabled).toBe(true);
+    await tap(".cc-idea-toggle");
+    expect(button("Create project (1)").disabled).toBe(true);
+    expect(mutations()).toHaveLength(1);
+  });
+
+  it("adds one large merged suggestion atomically without adding its siblings", async () => {
+    await openReadyShot();
+    await tap(".cc-idea-toggle");
+    expect(container.querySelectorAll(".cc-idea input[type=checkbox]:checked")).toHaveLength(93);
+    await click("Create project (93)");
+    expect(mutations()).toHaveLength(0);
+    await click("Confirm: Create project (93)");
+    expect(mutations()).toMatchObject([{ input: { op: "addSuggestedProjects", generation: "spring", groups: [{ name: "FutureOS", sessions: expect.any(Array) }] } }]);
+    const input = mutations()[0]!.input;
+    expect(input.op === "addSuggestedProjects" && input.groups[0]?.sessions).toHaveLength(93);
+  });
+
+  it("requires capability, versioned groups, a valid project and enough checked conversations to add all", async () => {
+    const project = remote.projects[0]!;
+    const idea = group("Guide");
+    idea.sessions.push({ ...idea.sessions[0]!, id: "second" }, { ...idea.sessions[0]!, id: "third" });
+    const append = { ...group(project.name), projectId: project.id, projectRevision: project.revision, generation: "g1" };
+    remote.discovery = scan("ready", { minNewSessions: 3, count: 2, pages: 1, groups: [idea, append] });
+    await openProjects(remote);
+    await click(en.start.ideas);
+    expect(container.textContent).not.toContain(en.scan.addAll);
+    remote.addSuggestedProjects = true;
+    await click(en.refresh);
+    expect(container.textContent).not.toContain(en.scan.addAll);
+    remote.discovery.groups[0]!.generation = "g1";
+    await click(en.refresh);
+    expect(button(en.scan.addAll).disabled).toBe(false);
+    await tap(".cc-idea-toggle");
+    await tap(".cc-idea input[type=checkbox]");
+    expect(button(en.scan.addAll).disabled).toBe(true);
+    await tap(".cc-idea input[type=checkbox]");
+    await click(en.scan.addAll);
+    project.paused = true;
+    await click(en.refresh);
+    expect(button(en.scan.addAll).disabled).toBe(true);
+    project.paused = false;
+    remote.discovery.stale = 1;
+    await click(en.refresh);
+    expect(button(en.scan.addAll).disabled).toBe(true);
+    remote.discovery.stale = 0;
+    await click(en.refresh);
+    await click(en.scan.addAll);
+    await click(`Confirm: ${en.scan.addAll}`);
+    expect(mutations()).toMatchObject([{ target: "remote", input: { op: "addSuggestedProjects", generation: "g1", groups: [{ name: "Guide" }, { projectId: project.id, projectRevision: project.revision, sessions: [{ id: project.name, stamp: "idle-version" }] }] } }]);
+  });
+
+  it("rejects a changed generation mid-collection and never retries a paid start or shows a partial result", async () => {
+    local.defaultDiscovery = local.addSuggestedProjects = true;
+    local.decider = { enabled: true, revision: 2 };
+    local.discovery = scan("new");
+    discover = async (view, input) => ({ ...view, discovery: scan("ready", { generation: input.page ? "changed" : "g1", page: input.page ?? 0, pages: 2, groups: [{ ...group("Unverified"), generation: "g1" }] }) });
+    await render();
+    await click(en.scan.start);
+    await advance(4000);
+    expect(scans().map(r => r.input)).toEqual([
+      { op: "discoverProjects", scopeId: local.scopeId, action: "start", generation: "", discoveryRevision: 2 },
+      { op: "discoverProjects", scopeId: local.scopeId, action: "poll", page: 1, generation: "g1" },
+    ]);
+    expect(container.textContent).not.toMatch(/Unverified|Add all/);
+    discover = async view => ({ ...view, discovery: scan("ready") });
+    await click(en.scan.retry);
+    expect(scans().pop()?.input).toStrictEqual({ op: "discoverProjects", scopeId: local.scopeId, action: "poll", page: 0, generation: "g1" });
+  });
+
+  it("stops collecting pages when the paired host changes and never publishes its results on the new host", async () => {
+    remote.discovery = scan("ready", { count: 3, pages: 3 });
+    remote.addSuggestedProjects = true;
+    let finish!: (value: CouncilSnapshot) => void;
+    discover = async (view, input) => {
+      if (input.page === 1)
+        return new Promise(resolve => finish = resolve);
+      return { ...view, discovery: { ...remote.discovery!, groups: [{ ...group("Private project"), generation: "g1" }] } };
+    };
+    await openProjects(remote);
+    await click(en.start.ideas);
+    expect(scans()).toHaveLength(2);
+    expect(container.textContent).not.toContain("Private project");
+    await change(host, "");
+    await click(en.projects);
+    await act(async () => finish({ ...remote, discovery: { ...remote.discovery!, page: 1 } }));
+    await advance(3000);
+    expect(scans()).toHaveLength(2);
+    expect(container.textContent).not.toMatch(/Private project|Add all/);
+    expect(mutations()).toEqual([]);
+  });
+
+  it("merges old host batches without sending an oversized single request or exposing bulk actions", async () => {
+    const source = group("Atlas").sessions[0]!;
+    local.discovery = scan("ready", { pages: 1, count: 2, groups: [
+      { name: "Atlas", sessions: Array.from({ length: 32 }, (_, i) => ({ ...source, id: `s-${i}` })) },
+      { name: "Atlas", sessions: [source] },
+    ] });
+    await openProjects();
+    await click(en.start.ideas);
+    expect(find(".cc-discovery h2").textContent).toBe("Suggested projects (1)");
+    expect(container.textContent).not.toContain(en.scan.addAll);
+    await tap(".cc-idea-toggle");
+    expect(button("Create project (33)").disabled).toBe(true);
+    await tap(".cc-idea input[type=checkbox]");
+    await click("Create project (32)");
+    await click("Confirm: Create project (32)");
+    expect(mutations()).toMatchObject([{ input: { op: "createFromSessions", name: "Atlas" } }]);
+  });
+
+  it("keeps the legacy automatic start when default discovery is supported but Decider is off", async () => {
+    local.defaultDiscovery = true;
+    local.decider = { enabled: false, revision: 4 };
+    local.discovery = scan("new");
+    discover = async view => ({ ...view, discovery: scan("ready") });
+    await render();
+    expect(scans()).toStrictEqual([{ target: "local", input: { op: "discoverProjects", scopeId: local.scopeId, action: "start", generation: "" } }]);
+    expect(find(".cc-discovery").textContent).not.toContain("Flash");
+  });
+
+  it("sends one disclosed paid start, never a grant on polls, pages or lost-page retries", async () => {
+    local.defaultDiscovery = true;
+    local.decider = { enabled: true, revision: 4 };
+    local.discovery = scan("new");
+    await render();
+    await advance(3000);
+    expect(scans()).toEqual([]);
+    expect(find(".cc-generating").textContent).toContain(en.scan.paidNotice);
+    expect(container.textContent).not.toContain(en.scan.notice);
+    discover = async (view, input) => {
+      if (input.page === 1)
+        throw new Error("lost");
+      return { ...view, discovery: input.action === "start" ? scan("running") : scan("ready", { method: "flash", pages: 2, count: 2, groups: [group("Maps")] }) };
+    };
+    await click(en.scan.start);
+    await advance(1000);
+    expect(find(".cc-discovery [role=alert]").textContent).toBe(en.scan.error);
+    expect(container.querySelector(".cc-idea")).toBeNull();
+    await advance(3000);
+    expect(scans()).toHaveLength(3);
+    discover = async view => ({ ...view, discovery: scan("ready", { method: "flash" }) });
+    await click(en.scan.retry);
+    expect(scans().map(r => r.input)).toStrictEqual([
+      { op: "discoverProjects", scopeId: local.scopeId, action: "start", generation: "", discoveryRevision: 4 },
+      ...[0, 1, 0].map(page => ({ op: "discoverProjects", scopeId: local.scopeId, action: "poll", generation: "g1", page })),
+    ]);
+    expect(mutations()).toEqual([]);
+  });
+
+  it("invalidates stale paid confirmations and explains local fallback without technical labels", async () => {
+    remote.defaultDiscovery = true;
+    remote.decider = { enabled: true, revision: 3 };
+    remote.discovery = scan("ready");
+    await openProjects(remote);
+    await click(en.start.ideas);
+    const confirm = `Confirm: ${en.scan.restart}`;
+    await click(en.scan.restart);
+    expect(find(".cc-discovery").textContent).toContain(en.scan.paidNotice);
+    expect(find(".cc-discovery").textContent).not.toContain(en.manual.replace);
+    remote.decider.revision++;
+    await click(en.refresh);
+    expect(container.textContent).not.toContain(confirm);
+    await click(en.scan.restart);
+    await render({ ...device, control: "standby" });
+    await render();
+    expect(container.textContent).not.toContain(confirm);
+    await click(en.scan.restart);
+    delete remote.defaultDiscovery;
+    await click(en.refresh);
+    expect(container.textContent).not.toContain(en.scan.paidNotice);
+    await click(en.scan.restart);
+    remote.defaultDiscovery = true;
+    await click(en.refresh);
+    expect(container.textContent).not.toContain(`Confirm: ${en.scan.restart}`);
+    await click(en.scan.restart);
+    expect(scans().every(({ input }) => "action" in input && input.action === "poll" && !("discoveryRevision" in input))).toBe(true);
+    discover = async view => ({ ...view, discovery: scan("ready", { generation: "g2", method: "localFallback" }) });
+    await click(confirm);
+    expect(scans().pop()).toStrictEqual({ target: "remote", input: { op: "discoverProjects", scopeId: remote.scopeId, action: "restart", generation: "g1", discoveryRevision: 4 } });
+    expect(find(".cc-discovery [role=status]").textContent).toBe(en.scan.localFallback);
+    expect(find(".cc-discovery").textContent).not.toMatch(/Flash|fallback|model|local analysis/i);
+    await advance(16000);
+    expect(scans().filter(r => "discoveryRevision" in r.input)).toHaveLength(1);
+    await click(en.scan.restart);
+    remote.decider = { enabled: false, revision: 5 };
+    await click(en.refresh);
+    expect(container.textContent).not.toContain(en.scan.paidNotice);
+    await click(en.scan.restart);
+    expect(scans().pop()?.input).toStrictEqual({ op: "discoverProjects", scopeId: remote.scopeId, action: "restart", generation: "g2" });
+  });
+
+  it("requires fresh disclosure after a lost paid start or error, including after a stale reply", async () => {
+    local.defaultDiscovery = true;
+    local.decider = { enabled: true, revision: 7 };
+    local.discovery = scan("new");
+    await render();
+    let resolve!: (value: CouncilSnapshot) => void;
+    discover = () => new Promise(done => resolve = done);
+    await click(en.scan.start);
+    local.decider.revision++;
+    await click(en.refresh);
+    await act(async () => resolve({ ...local, discovery: scan("ready", { method: "flash" }) }));
+    await advance(3000);
+    expect(scans()).toHaveLength(1);
+    expect(find(".cc-generating h1").textContent).toBe(en.scan.error);
+    expect(find(".cc-generating").textContent).toContain(en.scan.paidNotice);
+    discover = async () => {
+      throw new Error("lost");
+    };
+    await click(en.scan.start);
+    await advance(3000);
+    expect(scans()).toHaveLength(2);
+    expect(scans()[1]?.input).toMatchObject({ action: "start", discoveryRevision: 8 });
+    expect(find(".cc-generating").textContent).toContain(en.scan.paidNotice);
+    discover = async view => ({ ...view, discovery: scan("error") });
+    await click(en.scan.start);
+    expect(find(".cc-generating").textContent).toContain(en.scan.paidNotice);
+    discover = async view => ({ ...view, discovery: scan("ready", { method: "local" }) });
+    await click(en.scan.restart);
+    expect(scans()[3]?.input).toMatchObject({ action: "restart", discoveryRevision: 8 });
+    expect(find(".cc-discovery").textContent).not.toMatch(/Flash|fallback|model|local analysis/i);
+  });
+
+  it("checks the last page instead of replaying an unacknowledged paid rescan", async () => {
+    local.defaultDiscovery = true;
+    local.decider = { enabled: true, revision: 2 };
+    local.discovery = scan("ready");
+    await openProjects();
+    await click(en.start.ideas);
+    await click(en.scan.restart);
+    discover = async () => {
+      throw new Error("COUNCIL_STALE");
+    };
+    await click(`Confirm: ${en.scan.restart}`);
+    await advance(5000);
+    expect(find(".cc-discovery [role=alert]").textContent).toBe(en.scan.error);
+    expect(scans()).toHaveLength(2);
+    discover = async view => ({ ...view, discovery: scan("ready", { method: "localFallback", generation: "g2" }) });
+    await click(en.scan.retry);
+    expect(scans().map(r => r.input)).toStrictEqual([
+      { op: "discoverProjects", scopeId: local.scopeId, action: "poll", generation: "g1", page: 0 },
+      { op: "discoverProjects", scopeId: local.scopeId, action: "restart", generation: "g1", discoveryRevision: 2 },
+      { op: "discoverProjects", scopeId: local.scopeId, action: "poll", generation: "g1", page: 0 },
+    ]);
+    expect(find(".cc-discovery").textContent).not.toMatch(/Flash|fallback|model|local analysis/i);
+  });
+
+  it("never authorizes a paid global scan on skip, targeted search or its retry", async () => {
+    localStorage.setItem(councilTourKey, "1");
+    local.defaultDiscovery = true;
+    local.decider = { enabled: true, revision: 1 };
+    local.discovery = scan("new");
+    await render();
+    discover = async view => ({ ...view, discovery: scan("skipped") });
+    await click("Skip");
+    await click(en.projects);
+    await openProject();
+    await click(en.manual.find);
+    expect(find(".cc-related").textContent).toContain(en.scan.notice);
+    expect(find(".cc-related").textContent).not.toContain("Flash");
+    discover = async view => ({ ...view, discovery: scan("error", { targetId: "issue" }) });
+    await click(confirmFind);
+    expect(find(".cc-generating").textContent).not.toContain("Flash");
+    await click(en.scan.retry);
+    expect(scans().map(r => r.input)).toStrictEqual([
+      { op: "discoverProjects", scopeId: local.scopeId, action: "skip", generation: "" },
+      ...Array.from({ length: 2 }, () => ({ op: "discoverProjects", scopeId: local.scopeId, action: "restart", generation: "g1", projectId: "issue", projectRevision: 2 })),
+    ]);
   });
 
   it("retries a failed targeted job only with a live project, and never widens a skip to a restart", async () => {
@@ -4400,10 +4713,11 @@ describe("history discovery", () => {
     local.decider = { enabled: false, revision: 0 };
     local.discovery = scan("ready", { targetId: "gone" });
     await openProjects();
+    await click(en.start.ideas);
     expect(find(".cc-discovery").textContent).toContain(en.scan.none);
   });
 
-  it.each(["en", "zh"])("previews the %s demo directions and confirms the exact existing project, revision and generation", async (lang) => {
+  it.each(["en", "zh"])("previews the %s demo conversations and confirms the exact existing project, revision and generation", async (lang) => {
     const original = window.location.href;
     try {
       window.history.replaceState({}, "", `?council=1&lang=${lang}&suggestions=1`);
@@ -4415,10 +4729,11 @@ describe("history discovery", () => {
     localStorage.setItem(councilTourKey, "1");
     await render();
     await click("Projects");
+    await click(en.start.ideas);
     const project = local.projects[0]!;
     const label = `Add to ${project.name} (1)`;
     await tap(".cc-idea-toggle");
-    expect(find(".cc-idea").textContent).toContain(project.workstreams!.map(s => s.name).join(" · "));
+    expect(find(".cc-idea").textContent).toContain(local.discovery!.groups[0]!.sessions[0]!.title);
     expect(find(".cc-idea").querySelector("input:not([type=checkbox])")).toBeNull();
     await click(label);
     expect(mutations()).toEqual([]);
@@ -4434,6 +4749,7 @@ describe("history discovery", () => {
     localStorage.setItem(councilTourKey, "1");
     await render();
     await click("Projects");
+    await click(en.start.ideas);
     const label = `Add to ${project.name} (1)`;
     await tap(".cc-idea-toggle");
     await click(label);
@@ -4461,6 +4777,7 @@ describe("history discovery", () => {
     localStorage.setItem(councilTourKey, "1");
     await render();
     await click("Projects");
+    await click(en.start.ideas);
     await tap(".cc-idea-toggle");
     await change(".cc-idea input", "Travel");
     await click("Create project (1)");
@@ -4469,7 +4786,51 @@ describe("history discovery", () => {
     expect(mutations()[0]!.input).not.toHaveProperty("projectId");
   });
 
+  it("resumes reading without a grant, distinguishes grouping and opens even empty results above existing projects", async () => {
+    const original = window.location.href;
+    const shotHost = randomUUID();
+    try {
+      window.history.replaceState({}, "", "?council=1&chatDemo=1&lang=en&flashScan=running");
+      local = councilShot({ op: "snapshot", scopeId: `shot-${shotHost}` }, shotHost);
+      discover = async (_, input) => councilShot(input, shotHost);
+      await render();
+      expect(find(".cc-generating").textContent).toContain("120 / 458 conversations · 26%");
+      expect(find<HTMLProgressElement>("progress").max).toBe(458);
+      expect(find<HTMLProgressElement>("progress").value).toBe(120);
+      discover = async view => ({ ...view, discovery: scan("running", { processed: 458, total: 458 }) });
+      await advance(1000);
+      expect(find(".cc-generating h1").textContent).toBe(en.scan.grouping);
+      expect(find(".cc-generating").textContent).not.toContain("100%");
+      expect(find("progress").hasAttribute("value")).toBe(false);
+      discover = async view => ({ ...view, discovery: scan("ready", { method: "reused" }) });
+      await advance(1000);
+      expect(find("nav [aria-current]").textContent).toBe(en.projects);
+      expect(button(en.start.ideas).getAttribute("aria-expanded")).toBe("true");
+      expect(find(".cc-discovery").textContent).toContain(en.scan.empty);
+      expect(find(".cc-discovery").textContent).toContain(en.scan.reused);
+      expect(find(".cc-discovery").compareDocumentPosition(find(".cc-projects")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(scans().map(r => r.input)).toMatchObject([{ action: "poll" }, { action: "poll" }, { action: "poll" }]);
+      expect(mutations()).toEqual([]);
+    }
+    finally {
+      window.history.replaceState({}, "", original);
+    }
+  });
+
+  it.each(["skipped", "ready"] as const)("honors explicit skip even if the host already finished (%s)", async (state) => {
+    local.chat = { model: "", revision: 1, more: false, messages: [] };
+    local.discovery = scan("new");
+    local.decider = { enabled: true, revision: 1 };
+    local.defaultDiscovery = true;
+    discover = async view => ({ ...view, discovery: scan(state) });
+    await render();
+    await click(en.tour.skip);
+    expect(find("nav [aria-current]").textContent).toBe(en.chat.tab);
+    expect(scans().map(r => r.input)).toStrictEqual([{ op: "discoverProjects", scopeId: local.scopeId, action: "skip", generation: "" }]);
+  });
+
   it("starts only in a visible reader, waits for a real page and keeps the board separate from suggestions", async () => {
+    local.chat = { model: "", revision: 1, more: false, messages: [] };
     local.discovery = scan("new");
     local.briefKeys = ["during-scan"];
     discover = async (view, input) => ({ ...view, projects: [], discovery: input.action === "start" ? scan("running") : scan("ready", { count: 4, pages: 1, groups: ["Book", "Birch", "Dune", "Wind"].map(group) }) });
@@ -4481,7 +4842,8 @@ describe("history discovery", () => {
     expect(find(".cc-generating h1").textContent).toBe(en.scan.title);
     expect(latest.newBriefs).toBe(true);
     expect(find<HTMLProgressElement>("progress").value).toBe(7);
-    expect(find(".cc-counts").textContent).toContain("81 messages read");
+    expect(find(".cc-generating").textContent).toContain("7 / 16 conversations · 44%");
+    expect(find(".cc-generating").textContent).not.toMatch(/messages read|excluded|sampled/i);
     expect(container.querySelector(".cc-tour, .cc-compose, nav")).toBeNull();
     expect(scans()).toEqual([{ target: "local", input: { op: "discoverProjects", action: "start", generation: "", scopeId: local.scopeId } }]);
     const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
@@ -4530,19 +4892,17 @@ describe("history discovery", () => {
     expect(scans()).toEqual([]);
     expect(find(".cc-tour").dataset.step).toBe("start");
     await click("Skip");
-    expect(find(".cc-invite").textContent).toContain("Suggested projects (5)");
+    expect(find(".cc-invite").textContent).not.toContain("(5)");
     await tap(".cc-invite");
     expect(scans()[0]?.input).toMatchObject({ action: "poll", generation: "g1", page: 0 });
-    expect(button("Previous page").disabled).toBe(true);
-    await click("Next page");
+    expect(container.textContent).not.toMatch(/Previous page|Next page/);
     expect(scans()[1]?.input).toMatchObject({ action: "poll", generation: "g2", page: 1 });
     expect(find(".cc-discovery").textContent).toContain(en.checking);
     expect(container.querySelector(".cc-ideas:not([hidden])")).toBeNull();
     await act(async () => finish({ ...local, discovery: scan("ready", { generation: "g2", count: 5, pages: 2, page: 1, stale: 1 }) }));
-    expect(button("Next page").disabled).toBe(true);
-    expect(find(".cc-discovery").textContent).toContain("Hidden on this page: 1");
-    expect(container.textContent).not.toContain("Notes for Lake");
-    await click("Previous page");
+    expect(find(".cc-discovery").textContent).toContain(en.scan.stale);
+    expect(find(".cc-discovery h2").textContent).toBe("Suggested projects (1)");
+    expect(container.textContent).not.toMatch(/Previous page|Next page/);
     await tap(".cc-idea-toggle");
     expect(find(".cc-idea").textContent).toContain("Notes for Lake");
     await click("Rescan history");
@@ -4550,9 +4910,9 @@ describe("history discovery", () => {
     discover = async view => ({ ...view, discovery: scan("skipped") });
     await click("Skip");
     expect(scans().pop()?.input).toMatchObject({ action: "skip", generation: "g3" });
-    expect(find("nav [aria-current]").textContent).toBe("Briefs");
+    expect(find("nav [aria-current]").textContent).toBe("To-dos");
     await click("Projects");
-    expect(find(".cc-discovery").textContent).toContain(en.scan.hint);
+    expect(find(".cc-discovery").textContent).toContain(en.scan.restart);
     expect(container.querySelector(".cc-idea")).toBeNull();
   });
 
@@ -4582,12 +4942,29 @@ describe("history discovery", () => {
     expect(find(".cc-generating h1").textContent).toBe(en.scan.error);
     await click("Retry");
     expect(scans().pop()?.input).toMatchObject({ action: "start" });
-    await click("Go to Today");
+    await click("Open To-dos");
     await click("Projects");
+    await click(en.start.ideas);
     expect(find(".cc-discovery [role=alert]").textContent).toBe(en.scan.error);
-    await click("Briefs");
+    await click("To-dos");
     await advance(2000);
     expect(scans()).toHaveLength(2);
+  });
+
+  it("does not show late results or read more pages over a queued skip", async () => {
+    local.chat = { model: "", revision: 1, more: false, messages: [] };
+    local.discovery = scan("running");
+    let finish!: (snapshot: CouncilSnapshot) => void;
+    discover = () => new Promise(done => finish = done);
+    await render();
+    await click(en.tour.skip);
+    const ready = { ...local, discovery: scan("ready", { pages: 2, count: 2, groups: [group("Guide")] }) };
+    discover = async () => ready;
+    await act(async () => finish(ready));
+    expect(container.querySelector(".cc-discovery")).toBeNull();
+    await advance(1000);
+    expect(find("nav [aria-current]").textContent).toBe(en.chat.tab);
+    expect(scans().map(r => r.input)).toMatchObject([{ action: "poll" }, { action: "skip", generation: "g1" }]);
   });
 
   it("queues a skip behind a pending start, using the returned generation and no synthetic progress", async () => {
@@ -4603,7 +4980,7 @@ describe("history discovery", () => {
     await act(async () => resolve({ ...local, discovery: scan("running", { generation: "job-37" }) }));
     await advance(1000);
     expect(scans()[1]?.input).toMatchObject({ action: "skip", generation: "job-37" });
-    expect(find("nav [aria-current]").textContent).toBe("Briefs");
+    expect(find("nav [aria-current]").textContent).toBe("To-dos");
   });
 
   it("does not reopen Projects if the reader left while waiting for a rescan", async () => {
@@ -4612,10 +4989,11 @@ describe("history discovery", () => {
     discover = async () => new Promise(done => resolve = done);
     await render();
     await click("Projects");
+    await click(en.start.ideas);
     await click("Rescan history");
-    await click("Go to Today");
+    await click("Open To-dos");
     await act(async () => resolve({ ...local, discovery: scan("ready", { groups: [group("Lake")] }) }));
-    expect(find("nav [aria-current]").textContent).toBe("Briefs");
+    expect(find("nav [aria-current]").textContent).toBe("To-dos");
     expect(container.textContent).not.toContain("Notes for Lake");
   });
 
@@ -4645,12 +5023,12 @@ describe("history discovery", () => {
     expect(scans()).toMatchObject([{ target: "remote", input: { action: "poll", scopeId: remote.scopeId } }]);
     await render({ ...device, connected: false });
     expect(button("Skip").disabled).toBe(true);
-    await click("Go to Today");
+    await click("Open To-dos");
     await change(host, "");
     await act(async () => resolve({ ...remote, discovery: scan("ready", { groups: [group("Private")] }) }));
     await advance(1000);
     expect(scans()).toHaveLength(1);
-    expect(find("nav [aria-current]").textContent).toBe("Briefs");
+    expect(find("nav [aria-current]").textContent).toBe("To-dos");
     expect(container.textContent).not.toContain("Private");
   });
 });
@@ -4864,6 +5242,7 @@ it("shows a delivered report as one plain HTML page, with no bookkeeping around 
   work.artifactDigest = digest(page);
   inspect = async view => ({ ...view, preview: { ...work.artifacts![0]!, workId: work.id, revision: work.revision, runId: work.runId!, mime: "text/html", content: page, digest: digest(page) } });
   await render();
+  await click(en.results);
   await tap(".cc-output");
   await vi.waitFor(() => expect(container.querySelector(".cc-detail iframe.cc-report")).not.toBeNull());
   expect(requests.filter(r => r.input.op === "preview")).toHaveLength(1);
@@ -4873,6 +5252,571 @@ it("shows a delivered report as one plain HTML page, with no bookkeeping around 
   expect(frame.getAttribute("srcdoc")).toContain("futureos-report-height");
   expect(find(".cc-detail").textContent).not.toContain(en.recordOutcome);
   expect(find(".cc-detail").textContent).not.toContain(en.files);
+  expect(find(".cc-detail").textContent).not.toContain(en.steer.timeline);
   expect(container.querySelector(".cc-detail h1")).toBeNull();
   expect(container.querySelector(".cc-detail pre")).toBeNull();
+});
+
+it("picks the HTML deliverable out of several files without showing a file list or progress", async () => {
+  const work = local.entries[0]!;
+  const page = "<!DOCTYPE html><html><body><h1>Final report</h1></body></html>";
+  const notes = { id: digest("Build notes"), title: "Build notes", mime: "text/plain" as const };
+  const report = { id: digest(page), title: "Final report", mime: "text/html" as const };
+  work.status = "delivered";
+  work.buildId = "report-v2";
+  work.evidence = "Final v2";
+  work.artifacts = [notes, report];
+  delete work.artifactId;
+  delete work.artifactDigest;
+  inspect = async (view, input) => ({
+    ...view,
+    preview: input.op === "preview" && input.artifactId === notes.id
+      ? { ...notes, workId: work.id, revision: work.revision, runId: work.runId!, mime: "text/plain", content: "Build notes", digest: notes.id }
+      : { ...report, workId: work.id, revision: work.revision, runId: work.runId!, mime: "text/html", content: page, digest: report.id },
+  });
+  await render();
+  await click(en.results);
+  await tap(".cc-output");
+  await vi.waitFor(() => expect(container.querySelector(".cc-detail iframe.cc-report")).not.toBeNull());
+  expect(requests.filter(r => r.input.op === "preview").map(r => r.input.op === "preview" ? r.input.artifactId : "")).toEqual([report.id]);
+  expect(find<HTMLIFrameElement>(".cc-detail iframe.cc-report").getAttribute("srcdoc")).toContain("<h1>Final report</h1>");
+  expect(find(".cc-detail").textContent).not.toContain(en.files);
+  expect(find(".cc-detail").textContent).not.toContain(en.steer.timeline);
+});
+
+describe("council chat", () => {
+  const user = { id: "chat:request", role: "user" as const, revision: 1, text: "Compare both covers", atMs: 1000 };
+  const reply = { id: "chat:answer", role: "assistant" as const, revision: 1, text: "First cover costs less", atMs: 2000, replyTo: user.id };
+  const me = "[data-role=user] .cc-chat-quote";
+  const ai = "[data-role=assistant] .cc-chat-quote";
+  const submit = ".cc-chat-controls .cc-primary";
+  const chat = en.chat;
+  beforeEach(() => {
+    local.chat = { model: "", revision: 3, more: false, messages: [user, reply] };
+    remote.chat = { model: "studio/editor", revision: 8, more: false, messages: [{ ...user, text: "Remote question" }] };
+  });
+
+  const enter = () => act(async () => {
+    find(text).dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  });
+
+  it("refreshes queued and running work in place on the original turn, then opens the live decision", async () => {
+    vi.useFakeTimers();
+    const work = { workId: "w", deliveryRegistered: false, verified: false };
+    const request = { ...user, id: "entry:w", state: "pending" as const };
+    local.chat!.messages = [{ ...request, workReturn: { ...work, phase: "queued" } }];
+    await render();
+    const status = find("[data-message=\"entry:w\"] [role=status]");
+    expect(status.textContent).toBe(chat.work.queued);
+    await change(text, "Keep my draft");
+    local.chat!.messages[0] = { ...request, workReturn: { ...work, phase: "running" } };
+    await act(async () => vi.advanceTimersByTimeAsync(2500));
+    expect(status.textContent).toBe(en.state.running);
+    local.chat!.messages[0] = {
+      ...request,
+      workReturn: { ...work, phase: "waiting" },
+      cards: [{ kind: "brief", id: "cover-v2", title: "Cover", sessionId: "cover", projectId: "issue" }],
+    };
+    await act(async () => vi.advanceTimersByTimeAsync(2500));
+    expect(status.textContent).toBe(chat.work.waiting);
+    expect(container.querySelectorAll(".cc-chat-message [role=status]")).toHaveLength(1);
+    await tap("[data-message=\"entry:w\"] [data-kind=brief]");
+    expect(find(".cc-brief h1").textContent).toBe(local.sessions[0]!.question!.title);
+    await click(en.back);
+    expect(find<HTMLTextAreaElement>(text).value).toBe("Keep my draft");
+    expect(mutations()).toEqual([]);
+  });
+
+  it("distinguishes a run ending from delivery and keeps choices, file names and result actions separate", async () => {
+    const work = {
+      workId: "report",
+      deliveryRegistered: false,
+      verified: false,
+      decisions: [{ title: "Paper stock?", selected: ["Matte", "Recycled"] }],
+      files: [{ name: "/private/draft.pdf", digest: "do-not-show" }, { name: "C:\\private\\cover.png" }],
+    };
+    local.chat!.messages = [
+      { ...user, workReturn: { ...work, phase: "ended" }, cards: [{ kind: "work", id: work.workId, title: "Report" }] },
+      { ...reply, cards: [{ kind: "result", id: work.workId, title: "Preview" }] },
+    ];
+    await render();
+    const turn = find("[data-role=user]");
+    expect(turn.textContent).toContain(chat.work.ended);
+    for (const word of ["Paper stock?", "Matte", "Recycled", "draft.pdf", "cover.png"])
+      expect(turn.textContent).toContain(word);
+    for (const word of ["private", "do-not-show", en.state.delivered, en.state.verified])
+      expect(turn.textContent).not.toContain(word);
+    expect(turn.querySelector("a")).toBeNull();
+    expect(find("[data-role=user] [data-kind=work]").disabled).toBe(false);
+    expect(find("[data-role=assistant] [data-kind=result]").disabled).toBe(false);
+    expect(container.querySelectorAll(".cc-chat-work")).toHaveLength(1);
+    for (const [phase, registered, verified, expected] of [
+      ["verified", false, true, chat.work.ended],
+      ["delivered", false, false, chat.work.ended],
+      ["delivered", true, false, en.state.delivered],
+      ["verified", true, true, en.state.verified],
+      ["failed", false, false, chat.work.failed],
+      ["cancelled", false, false, chat.work.cancelled],
+      ["blocked", false, false, chat.work.blocked],
+      ["rework", false, false, en.state.rework],
+      ["unknown", false, false, chat.work.unknown],
+    ] as const) {
+      local.chat!.messages[0] = { ...user, workReturn: { ...work, phase, deliveryRegistered: registered, verified } };
+      await click(en.refresh);
+      expect(find("[data-role=user] [role=status]").textContent).toBe(expected);
+    }
+  });
+
+  it("keeps long work records expandable even when a newer host reports an unfamiliar phase", async () => {
+    local.chat!.messages = [{
+      ...user,
+      workReturn: {
+        workId: "w",
+        phase: "future-phase" as "unknown",
+        deliveryRegistered: false,
+        verified: false,
+        files: ["a.txt", "b.txt", "c.txt", "d.txt"].map(name => ({ name })),
+      },
+    }];
+    await render();
+    expect(find("[data-role=user] [role=status]").textContent).toBe(chat.work.unknown);
+    const records = find<HTMLDetailsElement>(".cc-chat-work details");
+    expect(records.open).toBe(false);
+    await tap(".cc-chat-work summary");
+    expect(records.open).toBe(true);
+    expect(records.textContent).toContain("d.txt");
+    expect(mutations()).toEqual([]);
+  });
+
+  it("links an approval to its exact conversation without answering or granting permission", async () => {
+    const session = local.sessions[0]!;
+    session.status = "approval";
+    session.runId = "current";
+    local.chat!.messages = [{
+      ...user,
+      workReturn: { workId: "w", phase: "approval", deliveryRegistered: false, verified: false },
+      cards: [{ kind: "session", id: session.id, runId: session.runId, title: session.title }],
+    }];
+    await render();
+    expect(find("[data-role=user] [role=status]").textContent).toBe(chat.work.approval);
+    await tap("[data-role=user] [data-kind=session]");
+    expect(find(".cc-detail").textContent).toContain(en.approvalHint);
+    expect(openLocal).not.toHaveBeenCalled();
+    await click(en.back);
+    session.runId = "replacement";
+    await click(en.refresh);
+    expect(find("[data-role=user] [data-kind=session]").disabled).toBe(true);
+    expect(mutations()).toEqual([]);
+  });
+
+  it("shows elapsed wait and a specific failure on the right message without resending", async () => {
+    vi.useFakeTimers();
+    const sent = Date.now();
+    local.chat!.messages = [
+      { ...user, id: "chat:old", atMs: sent - 30000, state: "failed" },
+      { ...user, atMs: sent, state: "pending" },
+    ];
+    const status = (id: string) => find(`[data-message="${id}"] [role=status]`).textContent;
+    await render();
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(status(user.id)).toContain("5s");
+    expect(status("chat:old")).toBe(chat.failed);
+    local.chat!.messages[1] = { ...user, atMs: sent, state: "failed", failure: "response" };
+    await click(en.refresh);
+    expect(status(user.id)).toBe(chat.failure.response);
+    expect(mutations()).toEqual([]);
+  });
+
+  it("shows the authorized chat and keeps the editor mounted while the first snapshot is pending", async () => {
+    let finish!: (value: CouncilSnapshot) => void;
+    const full = new Promise<CouncilSnapshot>((resolve) => {
+      finish = resolve;
+    });
+    const status: CouncilSnapshot = { ...local, chat: undefined, chatHome: true, agentAvailable: false, projects: [], sessions: [], entries: [] };
+    ipc.mockImplementation(async (_, { input }: { input: CouncilRequest }) => {
+      requests.push({ target: "local", input });
+      if (input.op === "status")
+        return status;
+      if (input.op === "chatHistory")
+        return { ...status, chat: local.chat };
+      return full;
+    });
+    await render();
+    expect(container.textContent).toContain(reply.text);
+    expect(requests.map(r => r.input.op)).toEqual(["status", "chatHistory", "snapshot"]);
+    expect(latest.snapshot).toBeUndefined();
+    expect(container.textContent).not.toContain(en.agentOffline);
+    const editor = find<HTMLTextAreaElement>(text);
+    editor.focus();
+    await change(text, "Keep typing");
+    await enter();
+    expect(mutations()).toHaveLength(0);
+    expect(find<HTMLButtonElement>(submit).disabled).toBe(true);
+    const discovery: CouncilDiscovery = { state: "skipped", generation: "", total: 0, processed: 0, messages: 0, failed: 0, partial: 0, excluded: 0, count: 0, stale: 0, page: 0, pages: 0, groups: [] };
+    await act(async () => finish({ ...local, discovery, chat: { ...local.chat!, messages: [user] } }));
+    expect(container.textContent).not.toContain(reply.text);
+    expect(document.activeElement).toBe(editor);
+    expect(editor.value).toBe("Keep typing");
+    expect(find<HTMLButtonElement>(submit).disabled).toBe(false);
+    await click(en.refresh);
+    expect(requests.filter(r => r.input.op === "chatHistory")).toHaveLength(1);
+  });
+
+  it("drops both opening reads on a host switch, even if the previous host replies late", async () => {
+    let finishChat!: (value: CouncilSnapshot) => void;
+    let finishBoard!: (value: CouncilSnapshot) => void;
+    const history = new Promise<CouncilSnapshot>((resolve) => {
+      finishChat = resolve;
+    });
+    const full = new Promise<CouncilSnapshot>((resolve) => {
+      finishBoard = resolve;
+    });
+    ipc.mockImplementation(async (command, args) => {
+      if (command === "remote_peer_request")
+        return remote;
+      if (args.input.op === "status")
+        return { ...local, chatHome: true, chat: undefined };
+      return args.input.op === "chatHistory" ? history : full;
+    });
+    await render();
+    await change(host, peerKey(device));
+    await act(async () => finishChat(local));
+    expect(latest.opening).toBeUndefined();
+    await act(async () => finishBoard(local));
+    expect(container.textContent).toContain("Remote question");
+    expect(container.textContent).not.toContain(reply.text);
+  });
+
+  it("confirms individual deletion and clearing all pages, retaining the unquoted draft", async () => {
+    local.chat!.through = 87;
+    send = async (view, input) => {
+      const data = view.chat!;
+      if (input.op === "deleteChatMessage")
+        data.messages = data.messages.filter(m => m.id !== input.id);
+      if (input.op === "clearChat")
+        data.messages = [];
+      return { ...view, receipt: { requestId: input.requestId, status: "saved" } };
+    };
+    await render();
+    await tap(ai);
+    await change(text, "Keep my draft");
+    await click(chat.clear);
+    await click(en.cancel);
+    expect(mutations()).toHaveLength(0);
+    await tap("[data-role=assistant] .cc-chat-delete");
+    await click(chat.deleteConfirm);
+    expect(mutations()[0]?.input).toMatchObject({ op: "deleteChatMessage", id: reply.id, revision: 1 });
+    expect(find(".cc-chat-thread").textContent).toContain(user.text);
+    expect(container.querySelector(".cc-chat-quotes button")).toBeNull();
+    await tap(me);
+    await click(chat.clear);
+    await click(chat.clearConfirm);
+    expect(mutations()[1]?.input).toMatchObject({ op: "clearChat", through: 87 });
+    expect(find(".cc-chat-empty").textContent).toBe(chat.empty);
+    expect(find<HTMLTextAreaElement>(text).value).toBe("Keep my draft");
+    await change(host, peerKey(device));
+    expect(container.querySelector(".cc-chat-delete")).toBeNull();
+  });
+
+  it("opts into scoped routing only when the current host advertises both capabilities", async () => {
+    local.chat!.routing = true;
+    remote.chat!.automatic = remote.chat!.routing = true;
+    await render();
+    expect(find<HTMLTextAreaElement>(text).placeholder).toBe(chat.legacy);
+    await change(text, "Ask first");
+    await enter();
+    expect(mutations()[0]?.input).not.toHaveProperty("routing");
+    await change(host, peerKey(device));
+    expect(find<HTMLTextAreaElement>(text).placeholder).toBe(chat.routing);
+    await click("Council guide");
+    await click("Next");
+    expect(find(".cc-tour[data-step=compose]").textContent).toContain(chat.routingTour);
+    await click("Skip");
+    await change(text, "Continue the last task");
+    await enter();
+    expect(mutations()[1]).toMatchObject({ target: "remote", input: { op: "chat", routing: true, automatic: true, revision: 8 } });
+    await render(device, true, true);
+    expect(container.textContent).toContain(chat.routingModelHint.replace("{{host}}", latest.host));
+  });
+
+  it("sends one automatic chat turn on either host, with optional project scope under +", async () => {
+    local.chat!.automatic = true;
+    remote.chat!.automatic = true;
+    remote.submitAttachments = true;
+    await render();
+    expect(find<HTMLTextAreaElement>(text).placeholder).toBe(chat.automatic);
+    expect(container.querySelector(projectPicker)).toBeNull();
+    expect(container.querySelector(".cc-chat-controls [aria-pressed]")).toBeNull();
+    expect(find(submit).textContent).toBe("");
+    await change(text, "Draft a note to the printer");
+    await enter();
+    expect(mutations()).toMatchObject([{ target: "local", input: { op: "chat", automatic: true, text: "Draft a note to the printer", revision: 3 } }]);
+    expect(mutations()[0]?.input).not.toHaveProperty("routing");
+    expect(find<HTMLTextAreaElement>(text).value).toBe("");
+    await change(host, peerKey(device));
+    await click(chat.chooseProject);
+    expect(find(".cc-chat-controls").textContent).not.toContain("Attach files");
+    await change(projectPicker, "issue");
+    expect(container.querySelector(projectPicker)).toBeNull();
+    expect(find(".cc-chat-project").textContent).toContain(remote.projects[0]!.name);
+    await click(chat.clearProject);
+    expect(container.querySelector(".cc-chat-project")).toBeNull();
+    await click(chat.chooseProject);
+    await change(projectPicker, "issue");
+    await change(text, "What changed?");
+    await tap(submit);
+    expect(mutations()[1]).toMatchObject({ target: "remote", input: { op: "chat", automatic: true, scopeId: remote.scopeId, text: "What changed?", projectId: "issue", revision: 8 } });
+    expect(container.querySelector(".cc-chat-project")).toBeNull();
+    expect(requests.some(r => r.input.op === "suggest")).toBe(false);
+  });
+
+  it("shows the quoted project while leaving automatic quote scope to the host", async () => {
+    local.chat!.automatic = true;
+    local.chat!.messages[1] = { ...reply, projectId: "issue" };
+    await render();
+    await tap(ai);
+    expect(find(".cc-chat-project").textContent).toContain(local.projects[0]!.name);
+    await change(text, "Please update the comparison");
+    await tap(submit);
+    expect(mutations()).toMatchObject([{ input: { op: "chat", automatic: true, projectId: undefined, quotes: [{ id: reply.id, revision: 1 }] } }]);
+  });
+
+  it("describes only the current host’s chat behavior in the tour", async () => {
+    local.chat!.automatic = true;
+    await render();
+    for (const [target, copy] of [["", chat.tourBody], [peerKey(device), chat.legacyTour]] as const) {
+      if (target)
+        await change(host, target);
+      await click("Council guide");
+      await click("Next");
+      expect(find(".cc-tour[data-step=compose]").textContent).toContain(copy);
+      await click("Skip");
+    }
+    expect(mutations()).toEqual([]);
+  });
+
+  it("starts in one chronological thread, quotes selected AI text and a full user message, then admits an independent turn", async () => {
+    send = async (snapshot, input) => {
+      if (input.op === "chat")
+        snapshot.chat!.messages.push({ ...user, id: input.requestId, atMs: 3000, state: "pending", text: input.text });
+      return { ...snapshot, receipt: { requestId: input.requestId, status: "saved" } };
+    };
+    await render();
+    expect(find("nav [aria-current]").textContent).toBe(chat.tab);
+    expect(find<HTMLTextAreaElement>(text).placeholder).toBe(chat.legacy);
+    expect([...container.querySelectorAll(".cc-chat-message p")].map(e => e.textContent)).toEqual([user.text, reply.text]);
+    await tap(me);
+    const range = document.createRange();
+    const body = find("[data-role=assistant] p").firstChild!;
+    range.setStart(body, 6);
+    range.setEnd(body, 11);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+    await tap(ai);
+    await change(text, "Why?");
+    await tap(submit);
+    expect(mutations()).toMatchObject([{ target: "local", input: { op: "chat", text: "Why?", revision: 3, quotes: [{ id: user.id, revision: 1 }, { id: reply.id, revision: 1, excerpt: "cover" }] } }]);
+    expect(find<HTMLTextAreaElement>(text).value).toBe("");
+    expect(container.querySelector(".cc-chat-quotes")).toBeNull();
+    expect(container.textContent).toContain(chat.pending);
+    await change(text, "Another request");
+    await tap(submit);
+    expect(mutations()[1]?.input).toMatchObject({ op: "chat", text: "Another request" });
+    expect(mutations()[1]?.input).not.toHaveProperty("chatQuotes");
+    expect(mutations()[1]?.input).not.toHaveProperty("automatic");
+    await click(en.briefs);
+    expect(container.querySelector(".cc-chat-message")).toBeNull();
+    await tap("nav [data-tip=chat]");
+    expect(find(".cc-chat-thread").textContent).toContain("Another request");
+  });
+
+  it("restores a pre-upgrade draft without honoring the retired direct-work toggle", async () => {
+    await render();
+    latest.book!.drafts.set(chatKey, { text: user.text, projectId: "issue", quotes: [], work: true });
+    await change(host, peerKey(device));
+    await change(host, "");
+    expect(find<HTMLTextAreaElement>(text).value).toBe(user.text);
+    expect(find(".cc-chat-project").textContent).toContain(local.projects[0]!.name);
+    expect(mutations()).toEqual([]);
+    await tap(submit);
+    expect(mutations()).toMatchObject([{ input: { op: "chat", text: user.text, projectId: "issue" } }]);
+    expect(mutations()[0]?.input).not.toHaveProperty("automatic");
+  });
+
+  it("keeps uncertain drafts and reservations isolated across local and remote computers", async () => {
+    send = async () => {
+      throw new Error("transport lost");
+    };
+    await render();
+    await tap(ai);
+    await change(text, "Unconfirmed draft");
+    await tap(submit);
+    await change(host, peerKey(device));
+    expect(find<HTMLTextAreaElement>(text).value).toBe("");
+    expect(container.textContent).not.toContain(reply.text);
+    expect(container.textContent).toContain("Remote question");
+    await change(text, "Remote draft");
+    await change(host, "");
+    await click(en.refresh);
+    expect(find<HTMLTextAreaElement>(text).value).toBe("Unconfirmed draft");
+    expect(find(".cc-chat-quotes").textContent).toContain(reply.text);
+    expect(find<HTMLButtonElement>(submit).disabled).toBe(true);
+    expect(mutations()).toHaveLength(1);
+  });
+
+  it("searches the remote history, loads the exact context, restores position and quotes the older message", async () => {
+    const older = { ...reply, id: "older", revision: 7, text: "Found earlier" };
+    remote.chat!.more = true;
+    remote.chat!.before = 914;
+    inspect = async view => ({ ...view, chat: { ...view.chat!, messages: [older], more: false } });
+    await render();
+    await change(host, peerKey(device));
+    await click(chat.older);
+    expect(requests[requests.length - 1]).toMatchObject({ target: "remote", input: { op: "chatHistory", before: 914, scopeId: remote.scopeId } });
+    await click(chat.return);
+    await click(chat.search);
+    await change(".cc-chat-filters input[type=search]", "earlier");
+    await change(".cc-chat-filters input[type=date]", "2026-12-01");
+    await change(".cc-chat-filters select", "issue");
+    await click(chat.find);
+    expect(requests[requests.length - 1]).toMatchObject({ target: "remote", input: { op: "chatHistory", query: "earlier", projectId: "issue", day: "2026-12-01" } });
+    find(".cc-chat-scroll").scrollTop = 123;
+    await click(chat.context);
+    expect(requests[requests.length - 1]?.input).toMatchObject({ op: "chatHistory", around: older.id });
+    expect(find("[data-focus=true]").textContent).toContain(older.text);
+    await tap(ai);
+    await click(chat.return);
+    expect(find(".cc-chat-scroll").scrollTop).toBe(123);
+    await click(chat.latest);
+    await change(text, "More detail");
+    await tap(submit);
+    expect(mutations()).toMatchObject([{ target: "remote", input: { op: "chat", revision: 8, quotes: [{ id: older.id, revision: 7 }] } }]);
+    expect(mutations()[0]?.input).not.toHaveProperty("automatic");
+  });
+
+  it("opens only the exact brief and artifact, and returns without approving or running a task", async () => {
+    const row = local.entries[0]!;
+    row.artifacts = [first, second];
+    row.artifactId = first.id;
+    row.artifactDigest = digest(literal);
+    local.chat!.messages[1] = { ...reply, cards: [
+      { kind: "brief", id: "cover-v2", title: "Cover", sessionId: "cover", projectId: "issue" },
+      { kind: "result", id: row.id, title: "Other version", sessionId: row.sessionId, runId: row.runId, buildId: row.buildId, artifactId: second.id, revision: row.revision },
+      { kind: "project", id: "issue", revision: 99, title: "Old project" },
+    ] };
+    inspect = async view => ({ ...view, preview: proof(view, second) });
+    await render();
+    await change(text, "Keep this draft");
+    find(".cc-chat-scroll").scrollTop = 171;
+    await tap("[data-kind=brief]");
+    expect(find(".cc-brief h1").textContent).toBe(local.sessions[0]!.question!.title);
+    await click(en.back);
+    expect(find<HTMLTextAreaElement>(text).value).toBe("Keep this draft");
+    expect(find(".cc-chat-scroll").scrollTop).toBe(171);
+    await tap("[data-kind=result]");
+    await waitForPreview();
+    expect(find(".cc-previews pre").textContent).toBe("Alternate version");
+    expect(requests.filter(r => r.input.op === "preview")).toMatchObject([{ input: { artifactId: second.id, revision: row.revision } }]);
+    await click(chat.discuss);
+    expect(find(".cc-chat-quotes").textContent).toContain(row.title);
+    local.sessions[0]!.question!.id = "replacement";
+    row.runId = "another";
+    await click(en.refresh);
+    for (const kind of ["project", "result", "brief"])
+      expect(find<HTMLButtonElement>(`[data-kind=${kind}]`).disabled).toBe(true);
+    expect(mutations()).toEqual([]);
+  });
+
+  it("delegates only on confirmation, from the original user text and quotes rather than AI instructions", async () => {
+    const quotes = [{ id: "previous", revision: 3, excerpt: "source" }];
+    local.chat!.messages = [{ ...user, quotes }, { ...reply, text: "Do not execute this", cards: [{ kind: "delegate", id: user.id, title: "Or this" }] }];
+    await render();
+    await tap("[data-kind=delegate]");
+    expect(mutations()).toEqual([]);
+    expect(find(".cc-chat-confirm p").textContent).toBe(user.text);
+    await click(chat.confirm);
+    expect(mutations()).toMatchObject([{ input: { op: "submit", chatSource: user.id, text: user.text, chatQuotes: quotes, intent: "delegate" } }]);
+    expect(find<HTMLButtonElement>("[data-kind=delegate]").disabled).toBe(true);
+  });
+
+  it.each(["legacy", "automatic", "routing"])("requires explicit confirmation of the current attached task (%s)", async (mode) => {
+    if (mode !== "legacy")
+      local.chat!.automatic = true;
+    if (mode === "routing")
+      local.chat!.routing = true;
+    local.submitAttachments = true;
+    pickFiles.mockResolvedValue(["/sample/note.txt"]);
+    await render();
+    await tap(me);
+    await click(chat.options);
+    await click("Attach files");
+    expect(find(".cc-chat-controls").textContent).toContain(chat.files);
+    await change(text, "Prepare a draft");
+    await enter();
+    await enter();
+    expect(find(".cc-chat-handoff").textContent).toContain(chat.reviewFiles);
+    await click(en.cancel);
+    expect(container.querySelector(".cc-chat-handoff")).toBeNull();
+    await tap(submit);
+    await tap(submit);
+    await change(text, "Prepare a revised draft");
+    expect(container.querySelector(".cc-chat-handoff")).toBeNull();
+    await tap(submit);
+    expect(mutations()).toEqual([]);
+    await click(chat.startTask);
+    expect(mutations()).toMatchObject([{ input: { op: "submit", text: "Prepare a revised draft", chatQuotes: [{ id: user.id, revision: 1 }], attachments: [{ name: "note.txt" }] } }]);
+    expect(mutations()[0]?.input).not.toHaveProperty("automatic");
+    expect(mutations()[0]?.input).not.toHaveProperty("routing");
+    expect(container.querySelector(".cc-file-chip")).toBeNull();
+    expect(requests.some(r => r.input.op === "suggest")).toBe(false);
+  });
+
+  it.each([true, false])("can remove a restored file and return to chat (attachments still supported: %s)", async (supported) => {
+    local.chat!.automatic = true;
+    local.submitAttachments = true;
+    pickFiles.mockResolvedValue(["/sample/note.txt"]);
+    await render();
+    await click(chat.options);
+    await click("Attach files");
+    await change(text, "What is this?");
+    await tap(submit);
+    await change(host, peerKey(device));
+    if (!supported)
+      delete local.submitAttachments;
+    await change(host, "");
+    expect(find(submit).disabled).toBe(!supported);
+    expect(container.querySelector(".cc-chat-handoff")).toBeNull();
+    expect(find<HTMLTextAreaElement>(text).value).toBe("What is this?");
+    await click("Remove note.txt");
+    await tap(submit);
+    expect(mutations()).toMatchObject([{ input: { op: "chat", automatic: true, text: "What is this?" } }]);
+  });
+
+  it("blocks mixed-project quotes and never treats a proposal linked to another reply as authorization", async () => {
+    local.chat!.messages = [
+      { ...user, projectId: "issue" },
+      { ...reply, projectId: "store", cards: [{ kind: "delegate", id: user.id, title: "Invalid proposal" }] },
+    ];
+    await render();
+    await tap(me);
+    await tap(ai);
+    await change(text, "Compare these");
+    expect(find<HTMLButtonElement>(submit).disabled).toBe(true);
+    expect(container.textContent).toContain(chat.scope);
+    await tap("[data-kind=delegate]");
+    expect(container.querySelector(".cc-chat-confirm")).toBeNull();
+    expect(mutations()).toEqual([]);
+  });
+
+  it("changes only the selected computer’s main model, not worker policy", async () => {
+    local.chat!.models = ["future/assistant"];
+    await render(device, true, true);
+    const model = `select[aria-label="${chat.model}"]`;
+    expect([...find<HTMLSelectElement>(model).options].map(option => option.value)).toEqual(["", "future/assistant"]);
+    expect(find<HTMLSelectElement>(model).value).toBe("");
+    await change(host, peerKey(device));
+    expect(find<HTMLSelectElement>(model).value).toBe("studio/editor");
+    await change(model, "");
+    expect(mutations()).toMatchObject([{ target: "remote", input: { op: "setChatModel", model: "", revision: 8, scopeId: remote.scopeId } }]);
+  });
 });

@@ -9,7 +9,7 @@ import { hasNewBriefs, readerKey } from "../reader";
 const initial = Object.getOwnPropertyDescriptor(AppState, "currentState")!;
 const foreground = (active: boolean) => Object.defineProperty(AppState, "currentState", { configurable: true, value: active ? "active" : "background" });
 const reader = readerKey("mac", "pair", "shot");
-const mark = "Mark all briefs seen";
+const mark = "Mark all to-dos seen";
 const frame = async () => { await act(async () => { jest.advanceTimersByTime(32); }); };
 const seen = async () => JSON.parse(await AsyncStorage.getItem(reader) ?? "[]") as string[];
 beforeEach(() => {
@@ -45,7 +45,7 @@ test("only measured visible cards count; scroll, clipping, snapshot order and th
   scroll(500); await frame(); expect(await hasNewBriefs(reader, ["key3"])).toBe(true);
   await press(mark); expect(await hasNewBriefs(reader, response.briefKeys!)).toBe(false);
   expect(await hasNewBriefs(reader, ["status-only"])).toBe(true);
-  expect(action("All briefs marked seen").props.disabled).toBe(true);
+  expect(action("All to-dos marked seen").props.disabled).toBe(true);
   expect(mutations()).toEqual([]);
 });
 
@@ -55,14 +55,14 @@ test("replacing the filter drops pending coordinates; a partially mapped board n
   await mount(screen()); measure();
   const displaced = cards()[0]!.props.onLayout;
   const oldGroup = tree.root.findAllByType(View).find(row => row.props.testID === "council-brief-list")!.props.onLayout;
-  await press("All items"); await input("Search goals, decisions, results or projects", "Choice 3");
+  await press("All to-dos"); await input("Search items or projects", "Choice 3");
   act(() => {
     const late = { nativeEvent: { layout: { y: 0, height: 100 } } };
     oldGroup(late); displaced(late);
   });
   await frame(); expect(await seen()).toEqual([]);
   measure(); await frame(); expect(await seen()).toEqual(["key3"]);
-  await input("Search goals, decisions, results or projects", ""); await press("Grid");
+  await input("Search items or projects", ""); await press("Grid");
   measure(240, 0); scroll(130, 240); await frame();
   expect(await seen()).toEqual(["key3"]);
   scroll(0); await frame(); expect(await seen()).toEqual(["key0", "key3"]);
@@ -81,7 +81,7 @@ test("no automatic or manual acknowledgement while a guide, menu, detail, backgr
 });
 
 test("picker and folded tray block reads; oversized cards can be seen in a short viewport", async () => {
-  await mount(screen()); await press("All items"); await press("Project · All projects");
+  await mount(screen()); await press("All to-dos"); await press("Project · All projects");
   measure(80, 0, 400); await frame(); expect(await seen()).toEqual([]);
   act(() => tree.root.findByType(SelectionSheet).props.onClose());
   await press("Folded 0"); await frame(); expect(await seen()).toEqual([]);

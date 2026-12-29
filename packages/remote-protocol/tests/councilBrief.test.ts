@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { CouncilEntry, CouncilEstimate, CouncilQuestion, CouncilSession, CouncilSnapshot } from '../src/council';
-import { councilEstimate, councilReadPage, councilResolvePage } from '../src/council';
-import { councilBrief, councilBriefOrder, councilNewBriefs, councilOutcomes, councilSeenBriefs, councilWaitingSession, councilIsDelivery, councilNeedsAttention, councilPick, councilTour, councilTourKey } from '../src/councilBrief';
+import { councilEstimate, councilFetchPage, councilReadPage, councilResolvePage } from '../src/council';
+import { councilBrief, councilBriefOrder, councilNewBriefs, councilOutcomes, councilResultHistory, councilResultWindow, councilSeenBriefs, councilWaitingSession, councilIsDelivery, councilNeedsAttention, councilPick, councilTour, councilTourKey } from '../src/councilBrief';
 
 const q: CouncilQuestion = { id: 'q', title: 'Paper?', context: 'Next issue', background: 'Use a print proof.', phase: 'plan', mode: 'single', options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }] };
 const s: CouncilSession = { id: 's', runId: 'last', title: 'Pricing', cwd: 'studio', status: 'waiting', updatedAtMs: 10, question: q };
@@ -10,6 +10,20 @@ const project = { id: 'p', name: 'Magazine', revision: 1, goal: 'Publish', brief
 const view: CouncilSnapshot = { enabled: true, signedIn: true, scopeId: 'one', sessions: [s], projects: [project], entries: [entry], receipts: [], incidents: [], duties: [], memories: [], models: [], trials: [], agentAvailable: true, policy: { learning: 'off', frozen: false, mode: 'fixed', profiles: [], coordinatorModel: '', revision: 1 } };
 
 describe('Council native brief contract', () => {
+  it('joins result context without reusing the page tag or hiding ambiguous identities', () => {
+    const previous = councilResultHistory({ ...view, sessions: [s, { ...s, id: 'unrelated' }] });
+    const delivery = { ...entry, status: 'delivered' as const, revision: 2, evidence: 'Checked', buildId: 'r2' };
+    const page = { ...view, historyPage: 1, snapshotTag: 'page-one', sessions: [], entries: [delivery] };
+    const merged = councilResultWindow(page, previous);
+    expect(merged.sessions).toEqual([s]);
+    expect(merged.entries).toEqual([delivery]);
+    expect(merged.snapshotTag).toBeUndefined();
+    expect(page.snapshotTag).toBe('page-one');
+    expect(councilResultWindow(page, { ...previous, scopeId: 'other' })).toBe(page);
+    const ambiguous = councilResultWindow({ ...page, entries: [delivery, delivery] }, previous);
+    expect(councilOutcomes(ambiguous.entries).deliveries).toEqual([]);
+  });
+
   it('keeps a bounded seen history, not a count or a single last-read timestamp', () => {
     expect(councilNewBriefs(undefined, [])).toBe(false);
     expect(councilNewBriefs([''], [])).toBe(false);
@@ -128,6 +142,62 @@ describe('Cross-device decision routes', () => {
   });
 });
 
+
+describe('Council chat first paint', () => {
+  const input = councilReadPage('one', undefined, 0);
+  const history: CouncilSnapshot = { ...view, chat: { model: '', revision: 1, more: false, messages: [
+    { id: 'u', role: 'user', text: 'Hello', revision: 1, atMs: 1, cards: [{ kind: 'project', id: 'p', title: 'Magazine' }] },
+  ] } };
+
+  it('publishes only scoped messages, never treats the preview as a checked board', async () => {
+    for (const page of [history, { ...history, scopeId: 'other' }, { ...history, signedIn: false }, { ...history, enabled: false }, view]) {
+      const seen: CouncilSnapshot[] = [];
+      const full = await councilFetchPage(input, undefined, async r => r.op === 'chatHistory' ? page : view, preview => seen.push(preview));
+      expect(full).toBe(view);
+      expect(seen).toHaveLength(page === history ? 1 : 0);
+      if (page === history) {
+        expect(seen[0]).toMatchObject({ agentAvailable: false, projects: [], sessions: [], entries: [], chat: { messages: [{ text: 'Hello' }] } });
+        expect(seen[0]?.chat?.messages[0]?.cards).toBeUndefined();
+        expect(history.chat?.messages[0]?.cards).toHaveLength(1);
+      }
+    }
+  });
+
+  it('never waits for late history or replaces a finished or failed snapshot', async () => {
+    for (const fail of [false, true]) {
+      let release!: (value: CouncilSnapshot) => void;
+      const pending = new Promise<CouncilSnapshot>(resolve => { release = resolve; });
+      const seen: CouncilSnapshot[] = [];
+      const full = councilFetchPage(input, undefined, r => {
+        if (r.op === 'chatHistory') return pending;
+        return fail ? Promise.reject(new Error('COUNCIL_SCOPE')) : Promise.resolve(view);
+      }, preview => seen.push(preview));
+      if (fail) await expect(full).rejects.toThrow('COUNCIL_SCOPE');
+      else await expect(full).resolves.toBe(view);
+      release(history);
+      await pending;
+      expect(seen).toEqual([]);
+    }
+  });
+
+  it('falls back on history failure and never adds a read to paging or refresh', async () => {
+    const calls: string[] = [];
+    const read = async ({ op }: { op: string }) => {
+      calls.push(op);
+      if (op === 'chatHistory') throw new Error('Unavailable');
+      return view;
+    };
+    const seen: CouncilSnapshot[] = [];
+    const show = (preview: CouncilSnapshot) => seen.push(preview);
+    expect(await councilFetchPage(input, undefined, read, show)).toBe(view);
+    await councilFetchPage(input, view, read, show);
+    await councilFetchPage({ ...input, projectId: 'p' }, undefined, read, show);
+    await councilFetchPage({ ...input, historyPage: 2 }, undefined, read, show);
+    await councilFetchPage(input, undefined, read);
+    expect(calls).toEqual(['chatHistory', 'snapshot', 'snapshot', 'snapshot', 'snapshot', 'snapshot']);
+    expect(seen).toEqual([]);
+  });
+});
 
 describe('Council conditional paging', () => {
   it('requests only the bound page and checks the current host before reusing a snapshot', () => {

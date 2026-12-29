@@ -34,7 +34,8 @@ fn setup(db: &mut Connection) -> Value {
 fn submit(db: &mut Connection, project: &Value, request: &str) -> String {
     let run = billing::identity(SOURCE, SESSION, request);
     mutate(db, |tx| {
-        let req = json!({"requestId":request,"op":"submit","phase":"review","intent":"delegate","sessionId":SESSION,"projectId":project,"text":"Review the report","accept":"Check the totals","nowMs":CLOCK});
+        let mut req = json!({"requestId":request,"op":"submit","phase":"review","intent":"delegate","sessionId":SESSION,"projectId":project,"text":"Review the report","accept":"Check the totals","nowMs":CLOCK});
+        if project.is_null() {req.as_object_mut().unwrap().remove("projectId");}
         ledger::reserve(tx,&req)?;
         let mut receipt = ledger::apply(tx,&req)?;
         watch::handoff(tx,receipt["entryId"].as_str().unwrap(),"review",CLOCK)?;
@@ -80,6 +81,39 @@ fn answer(run: &str, text: &str) -> Value {
     json!({"kind":"assistant","role":"assistant","id":"assistant","createdAtMs":CLOCK,
         "runId":run,"run":{"status":"completed"},"usage":{"outputTokens":2},
         "blocks":[{"kind":"reasoning","text":"private"},{"kind":"text","text":text}]})
+}
+
+#[tokio::test]
+async fn standalone_digest_with_a_file_link_survives_failed_prior_work_without_rebinding_it() {
+    let _home = TestHome::new("results-standalone");
+    let mock = mock_agent();
+    let mut db = open(Path::new(":memory:"));
+    apply(&mut db, json!({"op":"enable","enabled":true}));
+    let at = now();
+    let failed = submit(&mut db, &Value::Null, "first");
+    let first = batch(&mut db, at).pop().unwrap();
+    finish(&mut db, &first, Observation::Failure(FAILED), at);
+    let run = submit(&mut db, &Value::Null, "retry");
+    mock.push_typed_data(&format!("get_state#{run}"), terminal(&run, "completed"));
+    let html = format!(
+        "[file](./digest.html)\n```html\n<title>Digest</title>{}\n```",
+        "<article>item</article>".repeat(30)
+    );
+    mock.push_typed_data("get_session_entries",json!({"entries":[answer(&run,&html),answer("unrelated","Other report")],"nextOffset":4,"total":6,"hasMore":true}));
+    let (work, observed) = poll(batch(&mut db, at + POLL_MS)).await.pop().unwrap();
+    finish(&mut db, &work, observed, at + POLL_MS);
+    let rows = entries(&db);
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    assert!(rows
+        .iter()
+        .any(|r| r["status"] == "failed" && r["runId"] == failed));
+    let result = rows.iter().find(|r| r["kind"] == "result").unwrap();
+    assert_eq!(result["runId"], run);
+    assert_eq!(result["sourceId"], work.id);
+    assert!(result["projectId"].is_null());
+    assert!(!result.to_string().contains("digest.html"));
+    assert!(!result.to_string().contains("Other report"));
+    crate::council::sign_out().await;
 }
 
 #[tokio::test]
@@ -415,6 +449,32 @@ fn rotation_reclaims_crashes_ignores_stale_reads_and_never_fails_an_unknown_run(
 }
 
 #[test]
+fn a_live_worker_can_return_on_the_next_chat_refresh_without_double_import() {
+    let mut db = fixture();
+    let first = batch(&mut db, CLOCK).pop().unwrap();
+    finish(&mut db, &first, Observation::Live, CLOCK);
+    assert!(batch(&mut db, CLOCK + 1).is_empty());
+    let at = CLOCK + 2500;
+    let current = batch(&mut db, at).pop().unwrap();
+    finish(
+        &mut db,
+        &current,
+        Observation::Ended(Some("final".into())),
+        at,
+    );
+    finish(
+        &mut db,
+        &first,
+        Observation::Ended(Some("stale".into())),
+        CLOCK,
+    );
+    assert!(batch(&mut db, at + POLL_MS).is_empty());
+    let rows = entries(&db);
+    assert_eq!(rows.iter().filter(|r| r["kind"] == "result").count(), 1);
+    assert!(rows.iter().any(|r| r["text"] == "final"));
+}
+
+#[test]
 fn unobserved_claims_retry_after_a_short_grace_not_a_full_poll_interval() {
     let mut db = fixture();
     let claimed = batch(&mut db, CLOCK + 1);
@@ -542,6 +602,15 @@ async fn refresh_recovers_after_outages_and_a_stalled_catalogue_without_resubmit
     expire();
     assert!(mock.requests_of("get_state").is_empty());
 
+    // A note was just checked while this run was live. Once a real
+    // terminal is committed the next monitor pass must be able to pick it up.
+    db.execute(
+        "INSERT INTO council_controls(work) VALUES(?)",
+        [initial[0]["id"].as_str().unwrap()],
+    )
+    .unwrap();
+    db.execute("INSERT INTO council_notes(work,request,kind,body,at_ms,state,environment,binding,policy_rev,checked)
+        VALUES(?1,'queued','supplement','Add one row',?2,'waiting','test','test',1,?2)",params![initial[0]["id"].as_str().unwrap(),now()]).unwrap();
     mock.push_run_state(&run, terminal(&run, "completed"));
     mock.push_typed_data(
         "get_session_entries",
@@ -552,6 +621,15 @@ async fn refresh_recovers_after_outages_and_a_stalled_catalogue_without_resubmit
     let rows = entries(&db);
     assert_eq!(rows.len(), 2);
     let excerpt = rows.iter().find(|row| row["kind"] == "result").unwrap();
+    assert_eq!(
+        db.query_row(
+            "SELECT checked FROM council_notes WHERE request='queued'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
     assert_eq!(excerpt["text"], "Totals reviewed.");
     assert_eq!(excerpt["sourceId"], initial[0]["id"]);
     assert_eq!(excerpt["runId"], run);

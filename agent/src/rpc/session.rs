@@ -166,6 +166,7 @@ pub struct ServerSession {
     /// schema and prompt into every conversation. Effective only together with
     /// the global setting; persisted in `session_info` as `computer_use_enabled`.
     pub computer_use_enabled: bool,
+    pub multi_agent_enabled: bool,
     /// Whether this session's reader draws `futureos-choice` cards.
     ///
     /// Not persisted with the session: it is the *client's* saved preference
@@ -521,6 +522,7 @@ impl ServerSession {
             auto_retry: true,
             no_context_files: false,
             computer_use_enabled: false,
+            multi_agent_enabled: false,
             choice_cards: false,
             tools_customized: false,
             custom_tool_names: None,
@@ -2248,6 +2250,7 @@ impl ServerSession {
             // including for older records. Reset both the field and the live
             // handler gate before restoring this session's saved choice.
             self.computer_use_enabled = false;
+            self.multi_agent_enabled = false;
             self.cua_program.set_enabled(false);
             // Do not leak a previous session's total into a legacy record.
             let info = session.get_session_info();
@@ -2288,6 +2291,10 @@ impl ServerSession {
                 if let Some(v) = info.get("auto_compaction").and_then(|v| v.as_bool()) {
                     self.auto_compaction = v;
                 }
+                self.multi_agent_enabled = info
+                    .get("multi_agent_enabled")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
                 if let Some(v) = info.get("computer_use_enabled").and_then(|v| v.as_bool()) {
                     self.computer_use_enabled = v;
                     self.cua_program.set_enabled(v);

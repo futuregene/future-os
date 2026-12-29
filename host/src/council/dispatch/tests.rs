@@ -178,7 +178,7 @@ fn implicit_default_must_respect_locality_and_phase_and_policy_is_pinned() {
     write(&mut db, json!({"op":"savePolicy","policy":p}));
     for model in ["host/local", "host/code"] {
         let result = mutate(&mut db, |tx| {
-            admit_request(tx, &req, &[model.to_owned()], Some(model))
+            admit_request(tx, &req, &[model.to_owned()], Some(model), false)
         });
         assert!(matches!(result,Err(e) if e=="COUNCIL_MODEL_UNAVAILABLE"));
     }

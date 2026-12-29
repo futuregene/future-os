@@ -164,6 +164,7 @@ export interface AgentPromptInput {
    * the Host can apply it to the session the prompt creates. Absent elsewhere.
    */
   computerUseEnabled?: boolean;
+  multiAgentEnabled?: boolean;
   onAccepted?: () => void;
 }
 
@@ -179,6 +180,7 @@ export async function sendPromptToFutureAgent({
   busyPolicy,
   choice,
   computerUseEnabled,
+  multiAgentEnabled,
   onAccepted,
 }: AgentPromptInput) {
   const acceptance = onAccepted ? new Channel<null>(() => onAccepted()) : undefined;
@@ -196,6 +198,7 @@ export async function sendPromptToFutureAgent({
       busyPolicy: busyPolicy ?? "",
       ...(choice ? { choice } : {}),
       ...(computerUseEnabled !== undefined ? { computerUseEnabled } : {}),
+      ...(multiAgentEnabled !== undefined ? { multiAgentEnabled } : {}),
     },
   });
   reportUserMessage();

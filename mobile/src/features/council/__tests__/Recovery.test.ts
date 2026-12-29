@@ -44,12 +44,25 @@ test("restored draft data rejects wrong types and duplicate receipt IDs before a
   }
 });
 
+test("legacy duty editor drafts are dropped and composer duty drafts become notes and control reservations stay", async () => {
+  const key = storageKey("mac", "shot");
+  await AsyncStorage.setItem(key, JSON.stringify({
+    drafts: { [composeKey({})]: { text: "Keep watch", intent: "duty" }, [slot("duty", "atlas")]: { text: "Preflight" } },
+    pending: [{ requestId: "control", slot: "controlDuty" }],
+  }));
+  const journal = await readJournal(key);
+  expect(journal.drafts[composeKey({})]?.intent).toBe("idea");
+  expect(journal.drafts[composeKey({})]?.text).toBe("Keep watch");
+  expect(journal.drafts[slot("duty", "atlas")]).toBeUndefined();
+  expect(journal.pending).toEqual([{ requestId: "control", slot: "controlDuty" }]);
+});
+
 test("error messages explain safe next steps rather than echoing opaque host responses", () => {
   const submit = { op: "submit", sessionId: "press", intent: "explore", phase: "plan", text: "Try", accept: "" } as const;
   expect(problem(zh => zh, "COUNCIL_CONFLICT", submit)).toContain("会话是否有新问题或已换项目");
-  expect(problem(zh => zh, "COUNCIL_EXPIRED")).toContain("重新拟定");
-  expect(problem(zh => zh, "COUNCIL_EXPIRED_UNKNOWN")).not.toContain("重新拟定");
-  for (const [code, phrase] of Object.entries({ CONFLICT: "already handled", ACCESS: "Account", BUSY: "Check", DUTY_BLOCKED: "duty", LIMIT: "limit", MODEL: "model", TRIAL: "Trial", MEMORY: "memory", UNRECOGNIZED: "declined" })) {
+  expect(problem(zh => zh, "COUNCIL_EXPIRED")).toContain("请求已过期");
+  expect(problem(zh => zh, "COUNCIL_EXPIRED_UNKNOWN")).not.toContain("请求已过期");
+  for (const [code, phrase] of Object.entries({ CONFLICT: "already handled", ACCESS: "Account", BUSY: "Check", DUTY_BLOCKED: "legacy", LIMIT: "limit", MODEL: "model", TRIAL: "Trial", MEMORY: "memory", UNRECOGNIZED: "declined" })) {
     expect(problem((_, en) => en, `COUNCIL_${code} private text`)).toContain(phrase);
     expect(problem(zh => zh, `COUNCIL_${code} private text`)).not.toContain("private text");
   }
@@ -170,11 +183,11 @@ test("only an exact duty expiry releases the control, and a similar transport er
   });
   await act(async () => { expect(await controller.send(resume)).toBeUndefined(); });
   expect(controller.blocked(key)).toBe(false);
-  expect(controller.notice).toContain("This duty has expired");
+  expect(controller.notice).toContain("Request expired. Refresh to check its status.");
   api.mockRejectedValueOnce(new Error("COUNCIL_EXPIRED"));
   await act(async () => { await controller.send(resume); });
   expect(controller.blocked(key)).toBe(false);
-  expect(controller.notice).toContain("This duty has expired");
+  expect(controller.notice).toContain("Request expired. Refresh to check its status.");
   api.mockRejectedValueOnce(new Error("COUNCIL_EXPIRED_UNKNOWN"));
   await act(async () => { await controller.send(resume); });
   await act(async () => controller.refresh());

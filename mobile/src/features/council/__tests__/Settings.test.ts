@@ -79,7 +79,7 @@ test("manual comparisons never grant permission; draft uses the selected model, 
   expect(control(execute)!.value).toBe(false); await press(details); expect(action(draft)).toBeUndefined();
   expect(messages()).toContain("4 examples"); await toggle(execute, true);
   expect(alert()[1]).toContain("use tools"); expect(alert()[1]).toContain("stops pending reviews");
-  await press("Turn off AI review"); await confirm();
+  await press("Turn off AI replies"); await confirm();
   expect(mutations()).toHaveLength(2); expect(mutations()[1]).toMatchObject({ mode: "off", global: true, learn: false, revision: 10 });
 });
 

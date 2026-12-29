@@ -2,6 +2,7 @@ export * from "./types";
 export * from "./council";
 export * from "./councilBrief";
 export * from "./councilStart";
+export * from "./councilDiscovery";
 export * from "./councilDesk";
 export * from "./command.generated";
 export * from "./codec";

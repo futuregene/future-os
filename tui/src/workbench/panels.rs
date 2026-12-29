@@ -28,7 +28,10 @@
 //! state, and arrives as [`Folded`], so the rows a key moves through and the
 //! rows a frame paints are always the same list.
 
-use std::collections::BTreeSet;
+mod sessions;
+
+use sessions::Branch;
+use std::collections::{BTreeSet, HashMap};
 
 use crate::workbench::ansi::{align_right, fit, width};
 use crate::workbench::i18n::{self, t, Key, Language};
@@ -167,7 +170,7 @@ impl Section {
         )
     }
 
-    /// Does this heading caption a flat block of conversations, rather than
+    /// Does this heading count top-level conversations, rather than
     /// head a run of workspaces?
     ///
     /// 最近's two stretches and 工作区's 置顶 (a pin names a conversation) do, so
@@ -187,115 +190,94 @@ pub fn rows(panel: PanelId, data: &WorkbenchData) -> Vec<Row> {
 /// The panel's rows as the reader is looking at them: a folded workspace paints
 /// its heading and none of its conversations.
 pub fn rows_with(panel: PanelId, data: &WorkbenchData, folded: &Folded) -> Vec<Row> {
-    match panel {
-        PanelId::Recent => {
-            // The desktop's recent view, in the rail's own shape: a run that is
-            // still in flight leads, everything else follows by when it last
-            // spoke. The split is only drawn when there is a split to draw —
-            // with nothing running the whole list *is* 更早, and a heading
-            // saying so would spend a row of a rail that shows twenty.
-            //
-            // 活跃 is ordered by when each conversation *started*, the one stamp
-            // a streaming run does not rewrite: ordering it by activity would
-            // trade places once a second, and a finished run would drop out of
-            // the stretch from a different row every poll. 更早 keeps the list's
-            // own order (most recently spoken first) — the age in each row is
-            // that same fact, so the tail of the rail reads as one clock.
-            let mut streaming: Vec<usize> = (0..data.sessions.len())
-                .filter(|index| data.sessions[*index].streaming)
-                .collect();
-            streaming.sort_by_key(|index| std::cmp::Reverse(data.sessions[*index].created_at_ms));
-            let quiet: Vec<usize> = (0..data.sessions.len())
-                .filter(|index| !data.sessions[*index].streaming)
-                .collect();
-            let split = !streaming.is_empty() && !quiet.is_empty();
-            let mut rows: Vec<Row> = Vec::with_capacity(data.sessions.len() + 2);
-            if !streaming.is_empty() {
-                if split {
-                    rows.push(Row::Section(Section::Active));
-                }
-                rows.extend(streaming.into_iter().map(Row::Session));
-            }
-            if !quiet.is_empty() {
-                if split {
-                    rows.push(Row::Section(Section::Earlier));
-                }
-                rows.extend(quiet.into_iter().map(Row::Session));
-            }
-            rows
-        }
-        PanelId::Files => (0..data.tree.rows().len()).map(Row::File).collect(),
-        PanelId::Workspaces => {
-            let mut rows: Vec<Row> = Vec::new();
-            // The pinned conversations lead, flat: a pin names a conversation,
-            // so it is lifted out of whichever workspace would have filed it
-            // (the desktop's tree view does the same, and its groups are the
-            // unpinned rest). One heading for the block, however many it holds,
-            // and none at all when nothing is pinned.
-            let pinned: Vec<usize> = (0..data.sessions.len())
-                .filter(|index| data.sessions[*index].pinned)
-                .collect();
-            if !pinned.is_empty() {
-                rows.push(Row::Section(Section::Pinned));
-                rows.extend(pinned.into_iter().map(Row::Session));
-            }
-            // Then the workspaces in the order their newest conversation was
-            // spoken, each with what a pin did not lift out. A group with
-            // nothing left to hold is not drawn: a heading is here because
-            // conversations sit under it.
-            let mut headed = false;
-            for index in 0..data.workspaces.len() {
-                let workspace = &data.workspaces[index];
-                let listed = filed_sessions(data, &workspace.session_ids);
-                if listed.is_empty() {
-                    continue;
-                }
-                if !headed {
-                    rows.push(Row::Section(Section::Workspaces));
-                    headed = true;
-                }
-                rows.push(Row::Workspace(index));
-                // A folded workspace is its heading alone, which is what
-                // makes a rail with two hundred conversations scrollable:
-                // one line per group instead of one per conversation.
-                if folded.contains(&workspace.path) {
-                    continue;
-                }
-                rows.extend(listed.into_iter().map(Row::Session));
-            }
-            // …and the conversations that belong to no workspace, a pinned one
-            // again left to 置顶.
-            let mut headed = false;
-            for id in &data.chats {
-                if let Some(at) = data
-                    .sessions
-                    .iter()
-                    .position(|row| &row.id == id && !row.pinned)
-                {
-                    if !headed {
-                        rows.push(Row::Section(Section::Chats));
-                        headed = true;
-                    }
-                    rows.push(Row::Session(at));
-                }
-            }
-            rows
-        }
-    }
+    Model::new(panel, data, folded, &BTreeSet::new()).rows
 }
 
-/// The conversations a workspace heading draws under itself: the ids still in
-/// the list, minus the ones a pin lifted into 置顶.
-///
-/// The lift happens here rather than in the filing because 置顶 is a shape of
-/// the *rail*, not a fact about a directory: the same list is drawn as 最近 (a
-/// pin changes nothing there) and as this tab (it leads), and a filing that had
-/// already dropped the pinned rows could not serve both.
-fn filed_sessions(data: &WorkbenchData, ids: &[String]) -> Vec<usize> {
-    ids.iter()
-        .filter_map(|id| data.sessions.iter().position(|row| &row.id == id))
-        .filter(|index| !data.sessions[*index].pinned)
-        .collect()
+/// The visible rows and their tree decorations, keyed by session index.
+/// The same projection drives painting, hit testing and keyboard navigation.
+#[derive(Default)]
+pub(super) struct Model {
+    pub rows: Vec<Row>,
+    branches: HashMap<usize, Branch>,
+    workspaces: HashMap<usize, (usize, bool)>,
+}
+
+impl Model {
+    pub fn new(
+        panel: PanelId,
+        data: &WorkbenchData,
+        folded: &Folded,
+        expanded: &BTreeSet<String>,
+    ) -> Self {
+        let mut model = Self::default();
+        match panel {
+            PanelId::Files => model
+                .rows
+                .extend((0..data.tree.rows().len()).map(Row::File)),
+            PanelId::Recent => {
+                let all: Vec<_> = (0..data.sessions.len()).collect();
+                model.append_sessions(&data.sessions, &all, expanded, true);
+            }
+            PanelId::Workspaces => {
+                let pinned: Vec<_> = (0..data.sessions.len())
+                    .filter(|&i| data.sessions[i].pinned)
+                    .collect();
+                if !pinned.is_empty() {
+                    model.rows.push(Row::Section(Section::Pinned));
+                    model.append_sessions(&data.sessions, &pinned, expanded, false);
+                }
+                let unpinned: HashMap<_, _> = data
+                    .sessions
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| !s.pinned)
+                    .map(|(i, s)| (&s.id, i))
+                    .collect();
+                let filed = |ids: &[String]| {
+                    ids.iter()
+                        .filter_map(|id| unpinned.get(id).copied())
+                        .collect::<Vec<_>>()
+                };
+                let mut headed = false;
+                for (index, workspace) in data.workspaces.iter().enumerate() {
+                    let listed = filed(&workspace.session_ids);
+                    if listed.is_empty() {
+                        continue;
+                    }
+                    if !headed {
+                        model.rows.push(Row::Section(Section::Workspaces));
+                        headed = true;
+                    }
+                    model.rows.push(Row::Workspace(index));
+                    let closed = folded.contains(&workspace.path);
+                    model.workspaces.insert(index, (listed.len(), closed));
+                    if !closed {
+                        model.append_sessions(&data.sessions, &listed, expanded, false);
+                    }
+                }
+                let chats = filed(&data.chats);
+                if !chats.is_empty() {
+                    model.rows.push(Row::Section(Section::Chats));
+                    model.append_sessions(&data.sessions, &chats, expanded, false);
+                }
+            }
+        }
+        model
+    }
+
+    pub fn parent_at(&self, row: usize) -> Option<usize> {
+        let at = self.rows.get(row)?.session()?;
+        (self.branches.get(&at)?.children > 0).then_some(at)
+    }
+
+    pub fn current_row(&self, data: &WorkbenchData) -> Option<usize> {
+        self.rows.iter().position(|row| {
+            row.session().is_some_and(|at| {
+                data.sessions[at].current
+                    || self.branches.get(&at).is_some_and(|b| !b.open && b.current)
+            })
+        })
+    }
 }
 
 /// The first row the cursor can stand on, starting at `from` and wrapping; `None`
@@ -400,6 +382,25 @@ pub fn render_with(
     folded: &Folded,
     prefix: &str,
 ) -> Vec<String> {
+    let model = Model::new(panel, data, folded, &BTreeSet::new());
+    render_model(
+        panel, data, palette, area, view, hit, lang, frame, prefix, &model,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_model(
+    panel: PanelId,
+    data: &WorkbenchData,
+    palette: &Palette,
+    area: Rect,
+    view: PanelView,
+    hit: &mut HitMap,
+    lang: Language,
+    frame: usize,
+    prefix: &str,
+    model: &Model,
+) -> Vec<String> {
     let PanelView { scroll, selected } = view;
     if area.is_empty() {
         return Vec::new();
@@ -414,8 +415,11 @@ pub fn render_with(
     lines.push(fit("", columns));
 
     let body_rows = rows.saturating_sub(TOP_GAP);
-    let items = item_rows(panel, data, palette, columns, lang, selected, folded, frame);
+    let items = item_rows(panel, data, palette, columns, lang, selected, frame, model);
     let total = items.len();
+    // A refresh can attach many rows to a newly listed, folded parent.
+    let selected = selected.min(total.saturating_sub(1));
+    let scroll = scroll.min(total.saturating_sub(1));
 
     // The window: `scroll` items in, filled a whole item at a time (a
     // conversation's second row is never painted without its first), and the
@@ -472,6 +476,15 @@ pub fn render_with(
         for text in item {
             let y = area.y + (TOP_GAP + painted) as u16;
             hit.push(Rect::new(area.x, y, area.w, 1), format!("{prefix}{index}"));
+            if let Some(at) = model.parent_at(index) {
+                let branch = model.branches[&at];
+                let x = ROW_LEAD + branch.indent(columns);
+                let w = branch.badge_width().min(columns.saturating_sub(x));
+                hit.push(
+                    Rect::new(area.x.saturating_add(x as u16), y, w as u16, 1),
+                    format!("sidebar.children.{index}"),
+                );
+            }
             lines.push(fit(text, columns));
             painted += 1;
         }
@@ -496,13 +509,7 @@ pub fn render_with(
     lines
 }
 
-/// Each item's painted rows, already colourised and clipped to `columns`.
-///
-/// An item is one row or two: 最近 prints the conversation's name and, beneath
-/// it, the workspace it is filed under and when it was refreshed — three facts
-/// that do not fit one 34-column row without shredding the name. Under a
-/// workspace heading the heading already names the workspace, so there the
-/// conversation is one row: its name and its age.
+/// Each visible item has one hit region; a parent also has a fold control.
 #[allow(clippy::too_many_arguments)]
 fn item_rows(
     panel: PanelId,
@@ -511,10 +518,10 @@ fn item_rows(
     columns: usize,
     lang: Language,
     selected: usize,
-    folded: &Folded,
     frame: usize,
+    tree: &Model,
 ) -> Vec<Vec<String>> {
-    let model = rows_with(panel, data, folded);
+    let model = &tree.rows;
     if model.is_empty() {
         // A tree with no rows is either an empty directory or a directory the
         // reader cannot read; both say what they are instead of painting blank
@@ -527,7 +534,7 @@ fn item_rows(
         };
         return vec![vec![palette.dim(&fit(&format!("  {message}"), columns))]];
     }
-    let tail = tail_columns(data, &model, lang);
+    let tail = tail_columns(data, model, lang);
     let items: Vec<Vec<String>> = model
         .iter()
         .enumerate()
@@ -539,7 +546,8 @@ fn item_rows(
                 let count = section.counts_sessions().then(|| {
                     model[index + 1..]
                         .iter()
-                        .take_while(|row| row.session().is_some())
+                        .map_while(|row| row.session())
+                        .filter(|at| tree.branches.get(at).is_none_or(|b| b.depth == 0))
                         .count()
                 });
                 vec![section_row(*section, count, palette, columns, lang)]
@@ -549,10 +557,10 @@ fn item_rows(
                     workspace,
                     // What the heading actually draws under itself: a
                     // conversation the reader pinned is in 置顶, not here.
-                    filed_sessions(data, &workspace.session_ids).len(),
+                    tree.workspaces[at].0,
                     // `▸` over rows that are not there: a fold of a group the
                     // list is showing whole.
-                    folded.contains(&workspace.path),
+                    tree.workspaces[at].1,
                     index == selected,
                     palette,
                     columns,
@@ -562,7 +570,16 @@ fn item_rows(
                 None => vec![fit("", columns)],
             },
             Row::Session(at) => match data.sessions.get(*at) {
-                Some(session) => session_rows(panel, session, palette, columns, frame, tail, lang),
+                Some(session) => session_rows(
+                    panel,
+                    session,
+                    palette,
+                    columns,
+                    frame,
+                    tail,
+                    lang,
+                    tree.branches.get(at).copied().unwrap_or_default(),
+                ),
                 None => vec![fit("", columns)],
             },
             Row::File(at) => match data.tree.get(*at) {
@@ -617,6 +634,21 @@ fn tail_columns(data: &WorkbenchData, model: &[Row], lang: Language) -> TailColu
         }
     }
     columns
+}
+
+impl Branch {
+    fn indent(self, columns: usize) -> usize {
+        // Deep imported histories must still leave room for a title and age.
+        self.depth.min(columns / 9) * 3
+    }
+
+    fn badge_width(self) -> usize {
+        if self.children == 0 {
+            0
+        } else {
+            self.children.ilog10() as usize + 3
+        }
+    }
 }
 
 /// One tree row: the indent, the open/closed marker for a directory, the name,
@@ -778,6 +810,7 @@ fn workspace_row(
 /// A conversation's row: the state slot, the name, and — in 最近 — the
 /// workspace it is filed under and when it was refreshed on the right of the
 /// *same* row.
+#[allow(clippy::too_many_arguments)]
 fn session_rows(
     panel: PanelId,
     session: &SessionRow,
@@ -786,6 +819,7 @@ fn session_rows(
     frame: usize,
     tail: TailColumns,
     lang: Language,
+    branch: Branch,
 ) -> Vec<String> {
     // The leading cell is the row's state slot, the desktop rail's indicator
     // seen from a terminal: a run still in flight spins there (the one thing in
@@ -793,13 +827,24 @@ fn session_rows(
     // quiet row leaves it blank. A streaming row that is *also* the one on
     // screen draws the spinner — the title is already accent-bold, so nothing
     // is lost, and "this one is still writing" is the fact worth the cell.
-    let marker = if session.streaming {
+    let marker = if session.streaming || (!branch.open && branch.busy) {
         palette.text(palette.accent, crate::workbench::widgets::spinner(frame))
-    } else if session.current {
+    } else if session.current || (!branch.open && branch.current) {
         palette.text(palette.accent, "▸")
     } else {
         palette.dim(" ")
     };
+    let mut lead = format!(" {marker} ");
+    let indent = branch.indent(columns);
+    if indent > 0 {
+        let link = if branch.last { "└─ " } else { "├─ " };
+        lead.push_str(&palette.dim(&format!("{}{link}", " ".repeat(indent - 3))));
+    }
+    if branch.children > 0 {
+        let sign = if branch.open { "−" } else { "+" };
+        lead.push_str(&palette.text(palette.accent, &format!("{sign}{} ", branch.children)));
+    }
+    let lead_width = ROW_LEAD + indent + branch.badge_width();
     match panel {
         PanelId::Recent => {
             // One row: the name on the left, what it belongs to on the right.
@@ -831,7 +876,7 @@ fn session_rows(
             // `session-supervisor` both stop where the `·` is — rather than
             // being padded out to a column, which is what used to leave the
             // blank cells a shorter name did not need.
-            let usable = columns.saturating_sub(ROW_LEAD + ROW_GAP);
+            let usable = columns.saturating_sub(lead_width + ROW_GAP);
             let room = (usable / WORKSPACE_SHARE)
                 .min(usable.saturating_sub(width(TAIL_SEPARATOR) + tail.age));
             let age = align_right(&age_text(lang, &session.age), tail.age);
@@ -858,16 +903,16 @@ fn session_rows(
             // is shorter than its budget.
             let title = fit(
                 &session.title,
-                columns.saturating_sub(ROW_LEAD + ROW_GAP + tail_width),
+                columns.saturating_sub(lead_width + ROW_GAP + tail_width),
             );
-            let pad = columns.saturating_sub(ROW_LEAD + width(&title) + tail_width);
+            let pad = columns.saturating_sub(lead_width + width(&title) + tail_width);
             let title = if session.current {
                 palette.strong(palette.accent, &title)
             } else {
                 palette.body(&title)
             };
             vec![format!(
-                " {marker} {title}{}{}",
+                "{lead}{title}{}{}",
                 " ".repeat(pad),
                 palette.dim(&tail)
             )]
@@ -878,16 +923,18 @@ fn session_rows(
             // in the same column: the pad puts it against the panel's edge.
             let age_text = age_text(lang, &session.age);
             let tail_width = width(&age_text);
-            // ` marker ` is three cells (a space, the marker, a space).
-            let title = fit(&session.title, columns.saturating_sub(3 + tail_width));
-            let pad = columns.saturating_sub(3 + width(&title) + tail_width);
+            let title = fit(
+                &session.title,
+                columns.saturating_sub(lead_width + tail_width + ROW_GAP),
+            );
+            let pad = columns.saturating_sub(lead_width + width(&title) + tail_width);
             let title = if session.current {
                 palette.strong(palette.accent, &title)
             } else {
                 palette.body(&title)
             };
             vec![format!(
-                " {marker} {title}{}{}",
+                "{lead}{title}{}{}",
                 " ".repeat(pad),
                 palette.dim(&age_text)
             )]
@@ -1098,6 +1145,101 @@ mod tests {
             text.contains(crate::workbench::widgets::spinner(0)),
             "{text}"
         );
+    }
+
+    #[test]
+    fn sub_sessions_start_folded_and_promote_their_parent_without_inflating_counts() {
+        let mut data = demo::chat();
+        // Newer than the parent, running in a different checkout.
+        data.sessions[2].parent_id = Some("s4".into());
+        data.sessions[2].streaming = true;
+        data.sessions[1].parent_id = Some("s4".into());
+        let model = rows(PanelId::Recent, &data);
+        assert_eq!(
+            model,
+            [
+                Row::Section(Section::Active),
+                Row::Session(3),
+                Row::Section(Section::Earlier),
+                Row::Session(0),
+                Row::Session(4)
+            ]
+        );
+        let text = panel_text(PanelId::Recent, &data, LANG);
+        for label in [
+            "活跃 1",
+            "更早 2",
+            "+2",
+            crate::workbench::widgets::spinner(0),
+        ] {
+            assert!(text.contains(label), "missing {label}: {text}");
+        }
+    }
+
+    #[test]
+    fn sub_sessions_keep_workspace_and_pin_boundaries_and_survive_bad_links() {
+        let mut data = demo::chat();
+        data.sessions[1].parent_id = Some("s1".into());
+        data.sessions[2].parent_id = Some("s1".into());
+        data.sessions[3].parent_id = Some("absent".into());
+        let listed = |panel, data: &WorkbenchData| {
+            rows(panel, data)
+                .into_iter()
+                .filter_map(Row::session)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(listed(PanelId::Recent, &data), [0, 3, 4]);
+        assert_eq!(listed(PanelId::Workspaces, &data), [0, 2, 3, 4]);
+        data.sessions[1].pinned = true;
+        assert_eq!(listed(PanelId::Workspaces, &data), [1, 0, 2, 3, 4]);
+        data.sessions[0].parent_id = Some("s2".into());
+        data.sessions[4].parent_id = Some("s5".into());
+        assert_eq!(listed(PanelId::Recent, &data), [0, 1, 3, 4]);
+    }
+
+    #[test]
+    fn sub_sessions_keep_section_counts_and_age_columns_when_expanded() {
+        let mut data = demo::chat();
+        data.sessions[0].current = false;
+        data.sessions[1].parent_id = Some("s1".into());
+        data.sessions[2].parent_id = Some("s2".into());
+        data.sessions[2].streaming = true;
+        data.sessions[2].current = true;
+        let panel = PanelId::Recent;
+        let mut expanded = BTreeSet::new();
+        for (depth, id) in ["s1", "s2", "s3"].into_iter().enumerate() {
+            let model = Model::new(panel, &data, &Folded::new(), &expanded);
+            assert_eq!(model.current_row(&data), Some(depth + 1));
+            let lines = render_model(
+                panel,
+                &data,
+                &P,
+                area(12),
+                PanelView::default(),
+                &mut HitMap::new(),
+                LANG,
+                0,
+                "sidebar.row.",
+                &model,
+            );
+            let lines: Vec<_> = lines
+                .iter()
+                .map(|l| crate::utils::strip_ansi_codes(l))
+                .collect();
+            assert!(lines[1].contains("活跃 1"), "{lines:?}");
+            assert!(
+                lines[depth + 2]
+                    .trim_end()
+                    .ends_with(&data.sessions[depth].age),
+                "{lines:?}"
+            );
+            assert!(
+                lines[depth + 2].contains(crate::workbench::widgets::spinner(0)),
+                "{lines:?}"
+            );
+            assert!(lines[depth + 3].contains("更早 2"), "{lines:?}");
+            expanded.insert(id.to_owned());
+        }
     }
 
     /// With nothing running the list is undivided: a lone 更早 heading would

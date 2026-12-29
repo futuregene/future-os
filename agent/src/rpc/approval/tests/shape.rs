@@ -81,7 +81,7 @@ fn escalation_suggests_parent_for_nonsecret_but_not_secret() {
         },
         &ws,
     );
-    let home = dirs::home_dir().unwrap();
+    let home = crate::utils::home_dir();
 
     // Non-secret outside-workspace write → suggest the parent dir (~ form).
     let desktop = home.join("Desktop/note.txt");
@@ -213,7 +213,7 @@ fn shape_for_secret_read_suppresses_suggestion() {
     // A secret file (~/.ssh) has no "allow in this workspace" — allow-once only.
     let ws = temp_ws("shape-secret");
     let sandbox = enabled(&ws);
-    let path = dirs::home_dir().unwrap().join(".ssh/id_rsa");
+    let path = crate::utils::home_dir().join(".ssh/id_rsa");
     let args = serde_json::json!({ "path": path.to_string_lossy() });
     let shape = approval_shape("read", &path, Op::Read, &args, &sandbox);
     assert_eq!(shape.kind, "file_read");
@@ -546,7 +546,7 @@ fn denial_paths_survive_an_unterminated_quote_and_shorten_home() {
 
     // Display shortening: the home directory itself is `~`, a child keeps its
     // tail, and a path outside the home is left alone.
-    let home = dirs::home_dir().unwrap();
+    let home = crate::utils::home_dir();
     assert_eq!(shorten_home(&home.to_string_lossy()), "~");
     assert!(
         shorten_home(&home.join("Desktop/note.txt").to_string_lossy()).starts_with("~/"),

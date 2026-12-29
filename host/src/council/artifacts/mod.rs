@@ -4,6 +4,7 @@ mod integrity;
 mod raster;
 mod source;
 pub(super) use integrity::observe_inline;
+pub(super) use source::html_report;
 #[cfg(test)]
 mod tests;
 
@@ -43,6 +44,8 @@ struct Work {
     build: Option<String>,
     binding: Option<(String, String)>,
     current: bool,
+    failed: bool,
+    can_write: bool,
 }
 
 // Reuse the authoritative join for handoff, receipt, active project and exact
@@ -55,11 +58,15 @@ fn work(db: &Connection, req: &Value) -> Result<Option<Work>> {
     let revision = req["revision"].as_i64().filter(|n| *n > 0).ok_or(INVALID)?;
     db.prepare_cached(
         "SELECT b.session,b.run,b.request,e.build_id,a.artifact,a.digest,
-           b.status IN ('accepted','delivered','verified','rework')
+           b.status IN ('accepted','delivered','verified','rework','failed')
+           AND NOT EXISTS(SELECT 1 FROM council_receipts d WHERE d.run_id=b.run
+               AND d.status='accepted' AND d.request_id<>b.request)
            AND NOT EXISTS(SELECT 1 FROM council_outcomes WHERE work_id=e.id AND outcome='failed')
            AND NOT EXISTS(SELECT 1 FROM council_entries child WHERE child.source_id=e.id AND child.kind='work')
            AND NOT EXISTS(SELECT 1 FROM council_entries sibling JOIN council_receipts r ON r.request_id=sibling.request_id
-               WHERE sibling.source_id=e.source_id AND sibling.kind='work' AND sibling.id<>e.id AND r.status<>'rejected')
+               WHERE sibling.source_id=e.source_id AND sibling.kind='work' AND sibling.id<>e.id AND r.status<>'rejected'),
+           b.status='failed',
+           EXISTS(SELECT 1 FROM council_turn_limits WHERE request=b.request AND read_only=0)
          FROM council_bound_runs b JOIN council_entries e ON b.work=e.id
          LEFT JOIN council_artifact_bindings a ON a.work=e.id AND a.build=e.build_id
          WHERE b.work=? AND b.revision=?",
@@ -74,6 +81,8 @@ fn work(db: &Connection, req: &Value) -> Result<Option<Work>> {
             build: r.get(3)?,
             binding: r.get::<_, Option<String>>(4)?.zip(r.get(5)?),
             current: r.get(6)?,
+            failed: r.get(7)?,
+            can_write: r.get(8)?,
         })
     })
     .optional()
@@ -217,6 +226,11 @@ pub(super) fn project(db: &Connection, view: &mut Value) -> Result<()> {
         if row["kind"] != "work" || !row["runId"].is_string() {
             continue;
         }
+        // Do not carry labels or a terminal observation across projections.
+        if let Some(fields) = row.as_object_mut() {
+            fields.remove("files");
+            fields.remove("runStatus");
+        }
         let Some(work) = work(db, row)? else {
             continue;
         };
@@ -229,13 +243,16 @@ pub(super) fn project(db: &Connection, view: &mut Value) -> Result<()> {
             row["artifactId"] = json!(id);
             row["artifactDigest"] = json!(digest);
         }
-        let Some(output) = sources.get_or_insert_with(Sources::open).projection(&work) else {
+        let Some(output) = sources
+            .get_or_insert_with(Sources::open)
+            .projection(&work, row)
+        else {
             continue;
         };
         let items: Vec<_> = output
             .candidates(&work)
             .into_iter()
-            .map(|a| json!({"id":a.id,"title":a.title}))
+            .map(|a| json!({"id":a.id,"title":a.title,"mime":a.mime}))
             .collect();
         if !items.is_empty() {
             row["artifacts"] = Value::Array(items);

@@ -38,6 +38,7 @@ export interface ComposerSendPayload {
    * creates, before the run starts. Absent on every other send.
    */
   computerUseEnabled?: boolean;
+  multiAgentEnabled?: boolean;
   /**
    * The answer a `futureos-choice` card gave this message, when it came from one.
    *
@@ -158,6 +159,8 @@ interface ComposerProps {
   modelId?: string;
   modelCatalog?: AgentModelOption[];
   modelOptions: AgentModelOption[];
+  /** Escape the centered new-conversation scroll area. */
+  portalModelMenu?: boolean;
   /**
    * Why the picker list is empty, to tailor its empty-state copy: nothing
    * loaded, everything the user turned off, or nothing configured at all (no
@@ -274,6 +277,8 @@ interface ComposerProps {
    * (`ComposerSendPayload.computerUseEnabled`). Absent on every other composer.
    */
   draftComputerUse?: {
+    multiAgentEnabled: boolean;
+    onMultiAgentChange: (enabled: boolean) => void;
     enabled: boolean;
     onChange: (enabled: boolean) => void;
   };
@@ -310,6 +315,7 @@ function ComposerImpl({
   onSendBlocked,
   modelId,
   modelOptions,
+  portalModelMenu,
   modelCatalog = modelOptions,
   modelsEmptyReason,
   onModelChange,
@@ -1210,6 +1216,7 @@ function ComposerImpl({
                 modelId={modelId}
                 modelCatalog={modelCatalog}
                 modelOptions={modelOptions}
+                portalModelMenu={portalModelMenu}
                 modelsEmptyReason={modelsEmptyReason}
                 onModelChange={onModelChange}
                 onOpenModels={onOpenModels}
@@ -1220,7 +1227,7 @@ function ComposerImpl({
                 subscriptionActive={subscriptionActive}
                 onChangeApprovalTier={onChangeApprovalTier}
                 sessionModes={sessionId
-                  ? <SessionModesControl sessionId={sessionId} disabled={disabled} />
+                  ? <SessionModesControl key={sessionId} sessionId={sessionId} disabled={disabled} />
                   : draftComputerUse
                     ? (
                         <SessionModesControl

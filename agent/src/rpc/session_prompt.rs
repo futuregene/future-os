@@ -1419,6 +1419,7 @@ impl ServerSession {
         };
         let auto_compaction = self.auto_compaction;
         let computer_use_enabled = self.computer_use_enabled;
+        let multi_agent_enabled = self.multi_agent_enabled;
         let append_system_prompt = if segmented_storage {
             String::new()
         } else {
@@ -2346,6 +2347,7 @@ impl ServerSession {
                     // existing session writes mid-run changes via update_info,
                     // and legacy commits merge the latest value by key.
                     "computer_use_enabled": computer_use_enabled,
+                "multi_agent_enabled": multi_agent_enabled,
                 });
                 if segmented_storage && !automatic_name {
                     // A frozen explicit title is not a run-owned counter. A
@@ -2728,7 +2730,15 @@ impl PromptIdentity {
     pub(super) fn of(session: &ServerSession) -> Self {
         Self {
             session_id: session.session_id.clone(),
-            append_prompt: session.append_system_prompt.clone(),
+            append_prompt: if session.multi_agent_enabled && session.parent_session_id.is_empty() {
+                format!(
+                    "{}\n\n{}",
+                    session.append_system_prompt,
+                    include_str!("multi_agent.md")
+                )
+            } else {
+                session.append_system_prompt.clone()
+            },
             custom_prompt: session.custom_system_prompt.clone(),
             // A session with a parent already sits in a lineage, and the agent
             // refuses a deeper chain (`reject_deep_parent`). Reading the field
@@ -3012,6 +3022,7 @@ impl ServerSession {
                 "session_name": session_name,
                 "auto_compaction": self.auto_compaction,
                 "computer_use_enabled": self.computer_use_enabled,
+            "multi_agent_enabled": self.multi_agent_enabled,
                 "append_system_prompt": self.append_system_prompt.clone(),
                 "system_prompt": self.custom_system_prompt.clone(),
                 "parent_session_id": parent_session_id,

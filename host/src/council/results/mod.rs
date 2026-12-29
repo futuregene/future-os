@@ -133,6 +133,12 @@ fn record(
     ).map_err(storage)? == 0 {
         return Ok(());
     }
+    // A live run is likely to finish before the next chat refresh. Release
+    // its exact lease early so an observer wake or an active chat reader can
+    // collect the committed answer without waiting another ten seconds.
+    if matches!(observed, Observation::Live | Observation::Older(_)) {
+        release(tx, &[work], claim_ms, at)?;
+    }
     if matches!(observed, Observation::Older(_)) {
         return Ok(());
     }
@@ -183,20 +189,40 @@ pub(super) async fn refresh(who: &Account) -> Result<()> {
         .iter()
         .map(|(item, _)| item.id.clone())
         .collect();
-    database(who, move |db| {
-        mutate(db, |tx| {
-            let checked = now();
-            for (item, observation) in observations {
-                record(tx, &item, observation, at, checked)?;
-            }
-            let missed: Vec<_> = work
-                .iter()
-                .filter(|item| !observed.contains(&item.id))
-                .collect();
-            release(tx, &missed, at, checked)
+    let awaiting_update =
+        database(who, move |db| {
+            mutate(db, |tx| {
+                let checked = now();
+                let mut waiting = false;
+                for (item, observation) in observations {
+                    let ended =
+                        matches!(observation, Observation::Ended(_) | Observation::Failure(_));
+                    record(tx, &item, observation, at, checked)?;
+                    if ended {
+                        // A reader can observe a terminal before the GUI observer,
+                        // or just after a live probe deferred this note. Wake the
+                        // existing monitor only for this newly committed terminal.
+                        waiting |= tx.execute(
+                        "UPDATE council_notes SET checked=0 WHERE work=?1 AND state='waiting'
+                           AND EXISTS(SELECT 1 FROM council_run_checks
+                               WHERE work=?1 AND run=?2 AND checked_ms=?3 AND done=1)",
+                        params![item.id,item.run,at],
+                    ).map_err(storage)?==1;
+                    }
+                }
+                let missed: Vec<_> = work
+                    .iter()
+                    .filter(|item| !observed.contains(&item.id))
+                    .collect();
+                release(tx, &missed, at, checked)?;
+                Ok(waiting)
+            })
         })
-    })
-    .await
+        .await?;
+    if awaiting_update {
+        super::watch::terminal_event();
+    }
+    Ok(())
 }
 
 async fn poll(work: Vec<Work>) -> Vec<(Work, Observation)> {

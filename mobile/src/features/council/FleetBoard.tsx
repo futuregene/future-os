@@ -1,13 +1,13 @@
 import { Fragment, useMemo, useState, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import { CircleHelp, X } from "lucide-react-native";
-import { ProjectList } from "./Board";
+import { ProjectList, todayTitle } from "./Board";
 import { OutcomeRow } from "./Outcomes";
 import { Running } from "./Running";
 import { WorkCard } from "./WorkControl";
 import { useTips } from "./Guide";
 import { briefStatus, entryStatus, StatusCard, type CardStatus } from "./StatusCard";
-import { councilBriefOrder, councilNeedsAttention, councilOutcomes, councilProjectActivity, type CouncilEntry, type CouncilSession, type CouncilSnapshot } from "@future-os/remote-protocol";
+import { councilBriefOrder, councilOutcomes, councilProjectActivity, type CouncilEntry, type CouncilSession, type CouncilSnapshot } from "@future-os/remote-protocol";
 import { projectKey, type Feed, type Ticket } from "./fleet";
 import { readableKey, useFleetReader } from "./FleetBoardReader";
 import { answerKey, isResult, projectFor, questions, useReminderClock, wakeAt, type Question, type Route, type Tab } from "./routes";
@@ -62,6 +62,7 @@ export function FleetBoard(props: Props) {
 function Board({ feeds, tab, covered, unavailable, open, review, browse }: Props) {
   const s = useStyles(); const w = useWords();
   const [limits, setLimits] = useState<Record<string, number>>({});
+  const [resultLimit, setResultLimit] = useState(12);
   const tips = useTips(fleetTipsKey); const ink = useInk(); const outline = useFleetOutline();
   const partialFeed = feeds.some(({ data }) => data.partial || data.moreHistory || data.historyPage || !data.agentAvailable);
   const partial = unavailable || partialFeed;
@@ -80,25 +81,23 @@ function Board({ feeds, tab, covered, unavailable, open, review, browse }: Props
   const invitations = manual.filter(t => t.item.invitation && t.item.reminder?.dueMs === undefined);
   const approvals = tab === "projects" ? [] : collect(feeds, d => d.sessions.filter(session => session.status === "approval")).sort(newest);
   // IDs, continuation links and evidence are local to one computer.
-  const outcomes = feeds.map(feed => ({ feed, ...councilOutcomes(feed.data.entries.filter(entry => !entry.control?.active)) }));
+  const outcomes = tab === "results" ? feeds.map(feed => ({ feed, ...councilOutcomes(feed.data.entries.filter(entry => !entry.control?.active)) })) : [];
   const results = outcomes.flatMap(({ feed, deliveries }) => deliveries.map(item => ({ feed, item }))).sort(newest);
   const previews = outcomes.flatMap(({ feed, previews }) => previews.map(item => ({ feed, item }))).sort(newest);
   const excerpts = outcomes.flatMap(({ feed, excerpts }) => excerpts.map(item => ({ feed, item }))).sort(newest);
   const failures = collect(feeds, d => d.sessions.filter(x => x.status === "failed")).sort(newest);
   const unknown = collect(feeds, d => d.sessions.filter(x => x.status === "unknown")).sort(newest);
   const waiting = collect(feeds, d => d.sessions.filter(x => x.status === "waiting" && !x.question?.id));
-  const duties = tab === "projects" ? [] : collect(feeds, d => d.duties.filter(duty => duty.state !== "ended" && (!today || councilNeedsAttention(duty))))
-    .sort((a, b) => Number(councilNeedsAttention(b.item)) - Number(councilNeedsAttention(a.item)));
 
   // Bound native views, not the review queue. Expanding one section shouldn't
-  // mount every loaded conversation, duty and result on every computer.
+  // mount every loaded conversation and result on every computer.
   function section<T>(id: string, title: string, rows: T[], render: (row: T) => ReactNode, size = pageSize) {
     if (!rows.length) return null;
-    const limit = limits[id] ?? size;
+    const limit = tab === "results" ? resultLimit : limits[id] ?? size;
     return <Fragment key={id}>
-      {id !== "decisions" && <Text accessibilityRole="header" style={s.title}>{title} · {rows.length}</Text>}
+      <Text accessibilityRole="header" style={s.title}>{title} · {rows.length}</Text>
       {rows.slice(0, limit).map(render)}
-      {limit < rows.length && <Action label={`${w("查看更多", "Show more")} · ${title}`} onPress={() => setLimits({ ...limits, [id]: limit + 12 })} />}
+      {tab !== "results" && limit < rows.length && <Action label={`${w("查看更多", "Show more")} · ${title}`} onPress={() => setLimits({ ...limits, [id]: limit + 12 })} />}
     </Fragment>;
   }
   const signature = (t: Ticket) => [t.feed.reader, answerKey(t.item), t.item.session.runId, readableKey(t)];
@@ -110,7 +109,6 @@ function Board({ feeds, tab, covered, unavailable, open, review, browse }: Props
     waiting.slice(0, limits.waiting ?? pageSize).map(r => key(r.feed, r.item.id)),
     failures.slice(0, limits.failures ?? pageSize).map(r => key(r.feed, r.item.id)),
     unknown.slice(0, limits.unknown ?? pageSize).map(r => key(r.feed, r.item.id)),
-    results.slice(0, limits.latest ?? 2).map(r => key(r.feed, r.item.id)),
     limits.auto, auto.slice(0, limits.auto ?? pageSize).map(signature),
   ]));
   const brief = (ticket: Ticket) => {
@@ -135,17 +133,17 @@ function Board({ feeds, tab, covered, unavailable, open, review, browse }: Props
   const outcome = ({ feed, item }: Row<CouncilEntry>) => <OutcomeRow key={key(feed, item.id)} fleet data={feed.data} host={feed.name} entry={item}
     onPress={() => open(feed, { page: "entry", entry: item })} />;
   function inbox() {
-    const count = decisions.length;
+    const count = manual.length + approvals.length;
     return <>
       <View testID="council-fleet-daily" style={[outline, { gap: 2 }]}>
         <View style={s.row}>
           <Text accessibilityRole="header" style={[s.title, s.fill]}>
-            {count ? w(`${count} 件待决定`, `Decisions · ${count} waiting`) : w("今日奏折", "Today")}
+            {todayTitle(w, count)}
           </Text>
           {tips.requested === false && <Pressable testID="council-fleet-tips" accessibilityRole="button" accessibilityLabel={w("查看提示", "Show tips")} onPress={tips.replay} style={s.touch}>
             <CircleHelp color={ink.muted} size={18} />
           </Pressable>}
-          {!!manual.length && <Action testID="council-fleet-review" primary={!!count} label={w("开始答复", "Review →")} onPress={() => review(manual)} />}
+          {!!manual.length && <Action testID="council-fleet-review" primary={!!decisions.length} label={w("开始答复", "Review →")} onPress={() => review(manual)} />}
         </View>
         {!!tips.requested && <View style={s.row}>
           <Text style={[s.hint, s.fill]}>{w("先看电脑名。提交才会回复原电脑，邀请可跳过。", "Check the computer. Only Submit sends a reply. Invitations are optional.")}</Text>
@@ -153,7 +151,7 @@ function Board({ feeds, tab, covered, unavailable, open, review, browse }: Props
             <X color={ink.muted} size={18} />
           </Pressable>
         </View>}
-        {!partial && !tickets.length && !approvals.length && !failures.length && !unknown.length && !waiting.length && !duties.length &&
+        {!partial && !tickets.length && !approvals.length && !failures.length && !unknown.length && !waiting.length &&
           <Text style={s.hint}>{w("暂时没有需要你决定的事。", "Nothing needs your decision right now.")}</Text>}
       </View>
       <Fragment key={reading.layout}>
@@ -163,7 +161,6 @@ function Board({ feeds, tab, covered, unavailable, open, review, browse }: Props
         {section("failures", w("未能完成", "Failed"), failures, sessionRow)}
         {section("unknown", w("待核对", "Unconfirmed"), unknown, sessionRow)}
         {section("waiting", w("等待回复", "Waiting"), waiting, sessionRow)}
-        {section("latest", w("最新成果", "Latest results"), results, outcome, 2)}
         {section("invitations", w("共创邀请（可选）", "Invitations (optional)"), invitations, brief)}
         {!!auto.length && (limits.auto ? section("auto", w("等待自动批复", "Auto-reply pending"), auto, brief) :
           <Action compact label={`${w("等待自动批复", "Auto-reply pending")} · ${auto.length}`} onPress={() => setLimits({ ...limits, auto: pageSize })} />)}
@@ -227,23 +224,16 @@ function Board({ feeds, tab, covered, unavailable, open, review, browse }: Props
     {partialFeed && <Text style={s.hint}>{w("仅显示已载入的记录", "Loaded records only")}</Text>}
     {today ? inbox() : tab === "activity" ? activity() : tab === "projects" ? projects() : <>
       {!results.length && <Text style={s.hint}>{w("已载入的记录里还没有交付的成果。", "No deliveries in the loaded records.")}</Text>}
-      {section("results", w("成果", "Results"), results, outcome, 12)}
+      {section("results", w("成果", "Results"), results, outcome)}
       {section("previews", w("可查看的预览 · 尚未交付", "Available previews · Not delivered"), previews, outcome)}
       {section("excerpts", w("回复摘录 · 未核实", "Reply excerpts · unverified"), excerpts, outcome)}
-    </>}
-    {(today || tab === "activity") && <>
-      {section("duties", today ? w("请看看这些情况", "Duties to check") : w("长期照看", "Ongoing duties"), duties, ({ feed, item: d }) => {
-        const states = { active: w("已启用", "Active"), draft: w("草案", "Draft"), expired: w("已到期", "Expired"), paused: w("已暂停", "Paused"), ended: w("已结束", "Ended") };
-        const check = councilNeedsAttention(d);
-        return <OriginCard key={key(feed, d.id)} feed={feed} title={d.title} project={projectName(feed, d.projectId)} status={check ? "check" : undefined}
-          note={[states[d.state], d.lastCheckMs && time(d.lastCheckMs)].filter(Boolean).join(" · ")}
-          onPress={() => open(feed, { page: "duty", dutyId: d.id })} />;
-      }, 2)}
     </>}
     <View style={s.rule} />
     <View style={s.wrap}>{feeds.map(feed => <Action key={feed.reader} label={`${w("打开", "Open")} · ${feed.name}`} onPress={() => browse(feed)} />)}</View>
   </>;
-  return <Content testID="council-fleet-board" covered={covered} onViewport={today ? reading.onViewport : undefined}>
+  const moreResults = tab === "results" && Math.max(results.length, previews.length, excerpts.length) > resultLimit;
+  return <Content testID="council-fleet-board" covered={covered} onViewport={today ? reading.onViewport : undefined}
+    end={moreResults ? { key: `rows:${resultLimit}`, load: () => setResultLimit(resultLimit + 12) } : undefined}>
     {tab === "activity" ? <Running covered={covered} partial={partial} details={contents} sources={feeds.map(feed => ({
       ...feed, open: sessionId => open(feed, { page: "session", sessionId }),
     }))} /> : contents()}

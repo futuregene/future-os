@@ -1,0 +1,327 @@
+use super::*;
+use crate::council::{account, open, store_bound};
+use crate::remote::test_support::{sign_in, MockPlatform};
+use crate::test_support::agent::{mock_agent, TestHome};
+
+const PATH: &str = "/api/v1/chat/completions";
+fn doc(n: usize) -> planner::Input {
+    planner::Input::overview(
+        format!("private-id-{n}"),
+        &history::Read {
+            title: format!("Report {n}"),
+            cwd: "/Users/private-user/OrbitDesk".into(),
+            turns: vec![
+                "Prepare the layout secret: do-not-send".into(),
+                "Check the illustrations".into(),
+                "third-turn".into(),
+            ],
+            messages: 3,
+            partial: false,
+            stamp: Some("private-stamp".into()),
+            assign: Some("private-assign".into()),
+            version: "v".into(),
+        },
+    )
+    .0
+}
+fn review() -> Review {
+    Review {
+        existing: vec![],
+        reserved: HashSet::new(),
+        target: None,
+        revision: Some(7),
+    }
+}
+fn completion(text: &str) -> Value {
+    json!({"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":text}}]})
+}
+
+#[tokio::test]
+async fn custom_default_stream_has_no_tools_and_rejects_truncation() {
+    use future_agent::llm::schema::ResolvedModelTarget;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    for reason in ["stop", "length"] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut stream = BufReader::new(stream);
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                assert!(stream.read_line(&mut line).await.unwrap() > 0);
+                if line.trim().is_empty() {
+                    break;
+                }
+                if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
+                    length = n.trim().parse::<usize>().unwrap();
+                }
+            }
+            let mut raw = vec![0; length];
+            stream.read_exact(&mut raw).await.unwrap();
+            let request: Value = serde_json::from_slice(&raw).unwrap();
+            assert_eq!(request["model"], "chosen-local");
+            assert!(request.get("tools").is_none() || request["tools"] == json!([]));
+            assert!(request["messages"].to_string().contains("catalogue"));
+            let delta =
+                json!({"choices":[{"index":0,"delta":{"role":"assistant","content":"{}"}}]});
+            let stop = json!({"choices":[{"index":0,"delta":{},"finish_reason":reason}]});
+            let body = format!("data: {delta}\n\ndata: {stop}\n\ndata: [DONE]\n\n");
+            stream.get_mut().write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+        });
+        let target =
+            ResolvedModelTarget::openai_chat_compatible("chosen-local", &url, "", None, None);
+        let answer = timeout(
+            Duration::from_secs(10),
+            complete(target, "catalogue".into()),
+        )
+        .await
+        .unwrap();
+        timeout(Duration::from_secs(5), server)
+            .await
+            .unwrap()
+            .unwrap();
+        if reason == "stop" {
+            assert_eq!(answer.unwrap(), "{}");
+        } else {
+            assert!(answer.is_err());
+        }
+    }
+}
+
+#[test]
+fn only_clean_short_evidence_and_complete_unique_answers() {
+    let mut first = doc(1);
+    first.turns[0] = "春".repeat(190);
+    let row = evidence(&first, 9).unwrap();
+    assert_eq!(row["u"][0].as_str().unwrap().chars().count(), 150);
+    assert_eq!(row["id"], 9);
+    first.title = "私人医疗记录".into();
+    assert!(evidence(&first, 1).is_none());
+    first.title.clear();
+    first.turns = vec!["会话总管转达 abc".into()];
+    assert!(evidence(&first, 1).is_none());
+    let second = doc(2);
+    let docs = [&first, &second];
+    for votes in [
+        r#"{"1":0,"1":1,"2":1}"#,
+        r#"{"1":1}"#,
+        r#"{"0":1,"2":1}"#,
+        r#"{"1":1,"2":2}"#,
+        r#"{"1":1,"2":1,"3":0}"#,
+        r#"{"1":"1","2":1}"#,
+    ] {
+        assert!(
+            decode(
+                &format!(r#"{{"projects":[["OrbitDesk","layout"]],"by_id":{votes}}}"#),
+                &docs
+            )
+            .is_none(),
+            "{votes}"
+        );
+    }
+    for names in [
+        json!([["OrbitDesk", ""], ["orbit-desk", ""]]),
+        json!([["/tmp/key", ""]]),
+        json!([["面板最", ""]]),
+        json!([["", ""]]),
+    ] {
+        assert!(decode(
+            &json!({"projects":names,"by_id":{"1":1,"2":0}}).to_string(),
+            &docs
+        )
+        .is_none());
+    }
+    assert!(decode(r#"{"projects":[],"by_id":{"2":0,"1":0}}"#, &docs)
+        .unwrap()
+        .groups
+        .is_empty());
+}
+
+#[test]
+fn request_and_response_are_limited_to_project_assignments() {
+    let docs = (1..=5).map(doc).collect::<Vec<_>>();
+    let inputs = docs.iter().collect::<Vec<_>>();
+    let mut answer = json!({"projects":[["OrbitDesk","layout"],["Maps","navigation"]], "by_id":{"1":1,"2":1,"3":1,"4":2,"5":0}});
+    let plan = decode(&answer.to_string(), &inputs).unwrap();
+    assert_eq!(plan.groups[0].ids.len(), 3);
+    assert_eq!(plan.groups[1].ids, [docs[3].id.clone()]);
+    assert!(!GOAL.contains("directions"));
+    answer["directions"] = json!([["Other", [1, 2]]]);
+    assert!(decode(&answer.to_string(), &inputs).is_none());
+}
+
+#[tokio::test]
+async fn one_request_for_every_window_no_auto_write_or_second_paid_pass() {
+    let _home = TestHome::new("flash-review");
+    let mock = mock_agent();
+    mock.default_data("list_models",json!({"models":[{"provider":"future","id":"selected","label":"Chosen","supportsImages":false,"thinkingLevel":"default","contextWindow":128000,"isDefault":true,"recommended":false}],"defaultModel":"future/selected","isScoped":false}));
+    let server = MockPlatform::start().await;
+    sign_in(server.url());
+    server.push(
+        "/client/v1/account/profile",
+        200,
+        json!({"user_id":"flash","email":""}),
+    );
+    let who = account::verified().await.unwrap().unwrap();
+    who.prepare_directory().unwrap();
+    let mut db = open(&who.path).unwrap();
+    store_bound(
+        &mut db,
+        &json!({"op":"enable","enabled":true,"requestId":"enable","nowMs":1}),
+        true,
+        Some(&who),
+        &[],
+    )
+    .unwrap();
+    assert!(begin_scan(&mut db, "start", "", None, Some(1)).is_err());
+    db.execute_batch("UPDATE council_decider SET enabled=1,revision=7")
+        .unwrap();
+    let generation = begin_scan(&mut db, "restart", "", None, Some(7))
+        .unwrap()
+        .unwrap();
+    assert!(begin_scan(&mut db, "restart", "", None, Some(7))
+        .unwrap()
+        .is_none());
+    let mut docs: Vec<_> = (1..=36).map(doc).collect();
+    docs[1].title = "confidential".into();
+    let mut votes = json!({});
+    for i in 1..=35 {
+        votes[i.to_string()] = json!(if i == 35 {
+            0
+        } else if i > 32 {
+            2
+        } else {
+            1
+        });
+    }
+    server.push(
+        PATH,
+        200,
+        completion(
+            &json!({"projects":[["OrbitDesk","layout"],["Tiny","subtopic"]],"by_id":votes})
+                .to_string(),
+        ),
+    );
+    let (plan, method) = discover(
+        &who,
+        &generation,
+        7,
+        Some("future/selected"),
+        &docs,
+        review(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(method, "defaultModel");
+    assert_eq!(plan.groups[0].ids.len(), 32);
+    assert!(!plan.groups[0].ids.contains(&docs[1].id));
+    assert_eq!(
+        plan.groups[1].ids,
+        [docs[33].id.clone(), docs[34].id.clone()]
+    );
+    publish(
+        &mut db,
+        &generation,
+        Counts {
+            method: Some(method.into()),
+            ..Counts::default()
+        },
+        plan,
+        docs.iter().map(|d| (d.id.clone(), "v".into())).collect(),
+    )
+    .unwrap();
+    let (job, groups) = page(&db, 0).unwrap();
+    assert_eq!(job.summary()["method"], "defaultModel");
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].members.len(), 32);
+    assert!(assigned(&db).unwrap().is_empty());
+    let calls = || {
+        server
+            .requests()
+            .into_iter()
+            .filter(|(_, url, _)| url.starts_with("/api/"))
+            .collect::<Vec<_>>()
+    };
+    let sent = calls();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].1, PATH);
+    let raw = &sent[0].2;
+    let body: Value = serde_json::from_str(raw).unwrap();
+    assert_eq!(body["model"], "selected");
+    assert!(body.get("thinking").is_none());
+    assert!(body.get("tools").is_none());
+    let rows: Vec<Value> =
+        serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(rows.len(), 35);
+    assert_eq!(
+        rows[34],
+        json!({"id":35,"w":"OrbitDesk","t":"Report 36","u":["Prepare the layout","Check the illustrations"]})
+    );
+    for hidden in [
+        "third-turn",
+        "private-",
+        "do-not-send",
+        "confidential",
+        "/Users/",
+    ] {
+        assert!(!raw.contains(hidden));
+    }
+    assert!(begin_scan(&mut db, "restart", &generation, None, Some(6)).is_err());
+    assert_eq!(page(&db, 0).unwrap().1.len(), 1);
+    let next = begin_scan(&mut db, "restart", &generation, None, Some(7))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        discover(
+            &who,
+            &next,
+            7,
+            Some("future/selected"),
+            &docs[..2],
+            review()
+        )
+        .await
+        .unwrap()
+        .1,
+        "local"
+    );
+    let huge: Vec<_> = (0..130)
+        .map(|i| {
+            let mut d = doc(i);
+            d.turns = vec!["山".repeat(150); 2];
+            d
+        })
+        .collect();
+    assert_eq!(
+        discover(&who, &next, 7, Some("future/selected"), &huge, review())
+            .await
+            .unwrap()
+            .1,
+        "localFallback"
+    );
+    assert_eq!(calls().len(), 1);
+    for changed in [Some("future/previous"), None] {
+        let (_, method) = discover(&who, &next, 7, changed, &docs, review())
+            .await
+            .unwrap();
+        assert_eq!(method, "localFallback");
+    }
+    assert_eq!(calls().len(), 1);
+    server.push(PATH, 200, completion(r#"{"projects":[],"by_id":{}}"#));
+    let (plan, method) = discover(&who, &next, 7, Some("future/selected"), &docs, review())
+        .await
+        .unwrap();
+    assert_eq!(method, "localFallback");
+    assert!(!plan.groups.is_empty());
+    assert_eq!(calls().len(), 2);
+    db.execute_batch("UPDATE council_decider SET revision=8,enabled=0")
+        .unwrap();
+    assert!(
+        discover(&who, &next, 7, Some("future/selected"), &docs, review())
+            .await
+            .is_err()
+    );
+    assert!(checkpoint(&db, &next, &Counts::default(), "ready").is_err());
+    assert_eq!(calls().len(), 2);
+}

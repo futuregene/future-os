@@ -210,7 +210,7 @@ agent 解析 `auth.json` 时会先读 `~/.future/agent/auth.json`，只有该文
 
 ## `~/.future/council/` — 军机处
 
-执行主机按平台及账号分别维护 SQLite 账本，保存项目归属、回执、记忆和长期职责等记录。Agent 的原始会话不存放在这里。见[军机处](council.zh-CN.md)。
+执行主机按平台及账号分别维护 SQLite 账本，保存项目归属、回执、记忆和旧版照看等记录。Agent 的原始会话不存放在这里。见[军机处](council.zh-CN.md)。
 
 ## `~/.future/apps/` — 本地应用
 

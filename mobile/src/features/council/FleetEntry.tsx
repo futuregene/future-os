@@ -84,7 +84,7 @@ export function FleetEntry({ desktopId, onOpen, onStartup, shortcut, compact }: 
   const pending = count ? w(`${number} 待答`, `${number} waiting`) : partial ? w("待答未知", "Count unknown") : undefined;
   const coverage = incomplete ? `${available.length}/${desktops.length}` : `${available.length}`;
   const hosts = w(`${coverage} 台电脑`, `${coverage} desktops`);
-  const label = [dot ? w("军机处，有新奏折", "Council, new briefs") : w("军机处", "Council"), pending, hosts,
+  const label = [dot ? w("军机处，有新待办", "Council, new to-dos") : w("军机处", "Council"), pending, hosts,
     ...available.map(item => item.target)].filter(Boolean).join(" · ");
   return <>
     {desktops.map(device => <DesktopScope key={JSON.stringify([device.desktopId, device.pairId])} desktopId={device.desktopId}>

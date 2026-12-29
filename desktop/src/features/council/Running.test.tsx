@@ -27,7 +27,7 @@ const find = (selector: string) => node.querySelector<HTMLButtonElement>(selecto
 const click = (selector: string) => act(async () => find(selector).click());
 const tab = "nav [data-tip=activity]";
 const refresh = `button[aria-label="${en.refresh}"]`;
-const running = { id: "trail", title: "Trail guide", status: "running", runId: "now", cwd: "", updatedAtMs: 42 } as const;
+const running = { id: "trail", title: "Trail guide", status: "running", runId: "now", cwd: "/Users/geilige/future-os", updatedAtMs: 42 } as const;
 
 beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -54,14 +54,20 @@ afterEach(async () => {
   await i18n.changeLanguage("en");
 });
 
-it("moves live sessions, pinned work and its in-flight reply off both brief walls without hiding a previous run", async () => {
+it("excludes live work from to-dos and history, keeping a pinned previous run in history", async () => {
   const work = { id: "work", sessionId: running.id, runId: running.runId, status: "accepted", kind: "work", pinned: true, revision: 1, title: "Active assignment", text: "draft", updatedAtMs: 42 } as const;
   snapshot.entries = [work, { ...work, kind: "result", id: "reply", sourceId: work.id, title: "Unfinished reply", status: "saved" }, { ...work, id: "old", runId: "previous", title: "Saved history" }];
   await render();
   expect(find(".cc-today [data-tip=activity]")).toBeNull();
-  expect(find(".cc-board").textContent).toContain("Saved history");
+  expect(find(".cc-board").textContent).not.toContain("Saved history");
   expect(find(".cc-board").textContent).not.toMatch(/Active assignment|Unfinished reply/);
   await click(".cc-wall-tools button");
+  expect(find(".cc-grid").textContent).not.toMatch(/Trail guide|Active assignment|Unfinished reply|Saved history/);
+  const filter = node.querySelector<HTMLSelectElement>(`select[aria-label="${en.filter}"]`)!;
+  await act(async () => {
+    filter.value = "records";
+    filter.dispatchEvent(new Event("change", { bubbles: true }));
+  });
   expect(find(".cc-grid").textContent).not.toMatch(/Trail guide|Active assignment|Unfinished reply/);
   expect(find(".cc-grid").textContent).toContain("Saved history");
   await click(tab);
@@ -76,17 +82,25 @@ it("orbits real conversations only, separates permissions and exceptions, and re
   expect(find(tab).getAttribute("aria-current")).toBe("page");
   expect(find(".cc-orbit-core b").textContent).toBe("1");
   expect(node.querySelectorAll(".cc-planet")).toHaveLength(1);
-  expect(find(".cc-orbit-tools").textContent).toContain(en.exceptions);
-  expect(find(".cc-orbit-tools").textContent).toContain(en.approvalCount.replace("{{n}}", "1"));
+  expect(find(".cc-orbit").textContent).not.toContain(en.exceptions);
+  expect(find(".cc-orbit").textContent).not.toContain(en.approvalCount.replace("{{n}}", "1"));
+  expect(find(".cc-orbit").textContent).not.toContain(en.orbit.details);
+  expect(node.querySelectorAll(".cc-orbit button")).toHaveLength(2);
   expect(find(".cc-orbit").textContent).not.toContain(running.runId);
   const planet = find(".cc-planet");
   planet.focus();
   await click(".cc-planet");
   expect(find(".cc-detail h1").textContent).toBe(running.title);
+  expect(node.querySelector(".cc-detail select, .cc-assignment")).toBeNull();
+  expect(find(".cc-detail .cc-digest").textContent).toBe(running.runId);
+  expect(find(".cc-detail").textContent).not.toContain(running.cwd);
   expect(find(".cc-orbit").dataset.moving).toBe("false");
   await click(".cc-back-button");
   expect(document.activeElement).toBe(planet);
-  await click(".cc-orbit-tools .cc-warn");
+  await click("nav [data-tip=today]");
+  expect(find(".cc-summary").textContent).toContain(en.exceptions);
+  expect(find(".cc-summary").textContent).toContain(en.approvalCount.replace("{{n}}", "1"));
+  await click(".cc-summary .cc-warn");
   expect(find(".cc-group").textContent).toContain(en.state.approval);
   expect(ipc.mock.calls.every(([, args]) => !args.input.requestId)).toBe(true);
 });
@@ -105,8 +119,9 @@ it("keeps blocked controls accessible without inventing a live session or exposi
   expect(find(".cc-replies")).toBeNull();
   await click(tab);
   expect(find(".cc-orbit-core b").textContent).toBe("0");
-  expect(find(".cc-orbit-tools").textContent).toContain(en.exceptions);
-  await click(".cc-orbit .cc-activity");
+  expect(find(".cc-orbit").textContent).not.toContain(en.exceptions);
+  expect(find(".cc-orbit-core button").title).toBe(en.orbit.details);
+  await click(".cc-orbit-core button");
   expect(find(".cc-work-actions").textContent).toContain("Hold this change");
   expect(find("[data-action=cancelPending]")).not.toBeNull();
 });
@@ -155,7 +170,7 @@ it("counts only verified parent conversations and never falls back to stale chil
   expect(find(".cc-orbit").textContent).toContain(en.activityUnknown);
 });
 
-it("bounds motion, retains every session, and pauses while covered, hidden, blurred or explicitly paused", async () => {
+it("bounds motion, retains every session, and pauses while covered, hidden or blurred", async () => {
   const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
   snapshot.sessions.push(...Array.from({ length: 8 }, (_, index) => ({ ...running, id: String(index), title: index ? `Task ${index}` : "" })));
   await render();
@@ -187,9 +202,6 @@ it("bounds motion, retains every session, and pauses while covered, hidden, blur
   act(() => {
     document.dispatchEvent(new Event("visibilitychange"));
   });
-  await click(".cc-orbit-motion");
-  expect(scene.dataset.moving).toBe("false");
-  await click(".cc-orbit-motion");
   expect(scene.dataset.moving).toBe("true");
   await click(".cc-orbit-more button");
   expect(find(".cc-detail h1").textContent).toBe("Task 3");

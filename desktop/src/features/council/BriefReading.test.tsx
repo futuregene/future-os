@@ -222,7 +222,7 @@ it("ignores unmapped, unadvertised, deferred and non-question cards and never fa
   expect(board.book?.seen).toEqual(["search-1"]);
 });
 
-it("keeps real deadlines ahead of invitations and gaps even in a partial snapshot and links only same-project sent records", async () => {
+it("keeps real deadlines ahead of invitations even in a partial snapshot and links only same-project sent records", async () => {
   view.partial = true;
   view.attention = [{ sessionId: "cover", questionId: "cover-v2", untilMs: 0, dueMs: Date.now() + 60_000 }];
   const record = { id: "reply", title: "Pick a layout", updatedAtMs: 10, status: "sent", sessionId: "ridge", questionId: "previous", projectId: "issue", execute: true, model: "example", label: "Compact" } as const;
@@ -261,7 +261,6 @@ it("keeps real deadlines ahead of invitations and gaps even in a partial snapsho
   expect(element(".cc-summary").textContent).toContain(en.inviteCount.replace("{{n}}", "1"));
   view.sessions[0]!.status = "idle";
   await refresh();
-  expect(element(".cc-summary").textContent).toContain(en.gapCount.replace("{{n}}", "1"));
   expect(mutations()).toEqual([]);
 });
 
@@ -297,38 +296,65 @@ it("keeps a queued auto-reply separate from a decision, receipt or delivery and 
   expect(mutations()).toEqual([]);
 });
 
-it("links ready results to the full catalogue and resets older history when returning to Today", async () => {
+it("does not offer history paging for an empty Results tab", async () => {
+  view.entries = [];
+  view.moreHistory = true;
+  await render();
+  await click(en.results);
+  expect(element(".cc-outcomes").textContent).toContain(en.noOutputs);
+  expect(element(".cc-history-pages")).toBeNull();
+  expect(element(".cc-outcomes").textContent).not.toContain("this page");
+});
+
+it("appends older results once, keeps details available and resets history on returning to Today", async () => {
   view.sessions = [];
   view.duties = [];
   view.briefKeys = [];
   view.moreHistory = true;
   await render();
-  expect(element(".cc-result-count").textContent).toContain(en.outputCount.replace("{{n}}", "2"));
-  await tap(".cc-result-count");
+  expect(element(".cc-result-count")).toBeNull();
+  await click(en.results);
+  expect(element(".cc-outcomes h2").textContent).toContain(en.outputCount.replace("{{n}}", "2"));
   expect(element(".cc-outcomes .cc-output").textContent).toContain(view.entries[0]!.title);
-  await click(en.scan.next);
-  expect(board.page).toBe(1);
+  expect(element(".cc-history-pages")).toBeNull();
+  const first = view.entries;
+  view.entries = [first[1]!, { ...first[0]!, id: "older", title: "Older report", updatedAtMs: 1 }];
+  const end = element(".cc-outcomes [data-results-end]");
+  const observer = latest();
+  expect(observer.targets.has(end)).toBe(true);
+  await act(async () => {
+    observer.show(end);
+    observer.show(end);
+  });
+  expect(requests.filter(req => req.op === "snapshot" && req.historyPage === 1)).toHaveLength(1);
+  expect(node.querySelectorAll(".cc-outcomes .cc-output")).toHaveLength(3);
+  expect(element(".cc-outcomes").textContent).toContain("Older report");
+  expect(element(".cc-outcomes [data-results-end]")).toBeNull();
+  await tap(".cc-outcomes .cc-output");
+  expect(element(".cc-detail").textContent).toContain(first[0]!.title);
+  expect(element(".cc-detail").textContent).not.toContain(en.conflict);
+  await click(en.back);
+  view.entries = first;
   await click(en.results);
   expect(board.page).toBe(1);
   await click(en.briefs);
   expect(board.page).toBe(0);
   expect(board.snapshot?.historyPage).toBe(0);
-  expect(element(".cc-result-count").textContent).toContain(en.outputCount.replace("{{n}}", "2"));
+  expect(element(".cc-result-count")).toBeNull();
+  await click(en.results);
+  expect(element(".cc-outcomes h2").textContent).toContain(en.outputCount.replace("{{n}}", "2"));
   expect(mutations()).toEqual([]);
 });
 
-it("shows the first page without a page echo and opens the supported duty guide without activating a check", async () => {
+it("shows the first page without a page echo and returns to Today", async () => {
   delete view.historyPage;
   view.moreHistory = true;
-  view.runHealth = true;
   await render();
   await click(en.all);
   expect(element(".cc-history-pages [role=status]").textContent).toBe(en.daily.history.replace("{{n}}", "1"));
   expect(button(en.scan.previous).disabled).toBe(true);
   await click(en.today);
-  await click(en.seeAll);
-  expect(element(".cc-detail").textContent).toContain(en.dutyAuto.intro);
-  expect(element(".cc-detail").textContent).not.toContain(en.dutyHint);
+  expect(element(".cc-today")).not.toBeNull();
   expect(mutations()).toEqual([]);
 });
 
@@ -336,7 +362,7 @@ function projectRow(name: string) {
   return [...node.querySelectorAll<HTMLButtonElement>(".cc-project-card")].find(item => item.querySelector("h2")?.textContent === name)!;
 }
 
-it("pages only the requested history and retains a focused project page while visiting its entries", async () => {
+it("pages global history only and retains the focused project while visiting its entries", async () => {
   view.moreHistory = true;
   view.projects[0]!.sessionIds.push("not-loaded");
   await render();
@@ -350,15 +376,14 @@ it("pages only the requested history and retains a focused project page while vi
   await click(en.projects);
   await act(async () => projectRow(view.projects[0]!.name).click());
   expect(button(en.detach)).toBeUndefined();
-  await click(en.scan.next);
-  expect(requests[requests.length - 1]).toMatchObject({ op: "snapshot", projectId: "issue", historyPage: 1 });
-  expect(button(en.detach)).toBeUndefined();
+  expect(button(en.scan.previous)).toBeUndefined();
+  expect(button(en.scan.next)).toBeUndefined();
+  expect(requests[requests.length - 1]).toMatchObject({ op: "snapshot", projectId: "issue" });
   expect(element(".cc-history").textContent).not.toContain("not-loaded");
   await tap(".cc-history button");
   expect(board.memoryProject).toBe("issue");
   await click(en.back);
-  expect(board.page).toBe(1);
-  await click(en.scan.previous);
+  expect(board.page).toBe(0);
   view.moreHistory = false;
   view.partial = true;
   await refresh();
@@ -377,7 +402,8 @@ it("shows host aggregates but only quotes traceable current project sources, nev
   entry.text = "Private body";
   view.entries[2]!.projectId = project.id;
   view.entries[2]!.folded = true;
-  project.portrait = { focus: ["Indexing", "Indexing"], recent: [view.entries[1]!, view.entries[2]!, entry], workCount: 72, delivered: 15 };
+  project.portrait = { recent: [view.entries[1]!, view.entries[2]!, entry], workCount: 72, delivered: 15 };
+  Object.assign(project.portrait, { focus: ["Indexing"] });
   await render();
   await click(en.projects);
   const card = projectRow(project.name);
@@ -390,7 +416,7 @@ it("shows host aggregates but only quotes traceable current project sources, nev
   expect(sources.textContent).toContain("Results: 15");
   expect(sources.textContent).toContain(entry.title);
   expect(sources.textContent).not.toContain("Private body");
-  expect(sources.textContent!.match(/Indexing/g)).toHaveLength(1);
+  expect(sources.textContent).not.toContain("Indexing");
   expect(node.querySelectorAll(".cc-project-sources button")).toHaveLength(1);
   await tap(".cc-project-sources button");
   expect(element(".cc-layer:not([hidden]) > .cc-scroll > .cc-detail h1").textContent).toBe(entry.title);
@@ -437,21 +463,26 @@ it("requires a current named, unassigned conversation and explicit consent, inva
   expect(element(".cc-filing-suggestions")).toBeNull();
 });
 
-it("keeps a single decision, two deliveries and an invitation together on the default wall", async () => {
+it("keeps decisions and invitations on the to-do wall and both deliveries in Results", async () => {
   await render();
   const wall = element(".cc-board .cc-wall");
   const tones = () => [...wall.children].map(card => card.getAttribute("data-tone"));
-  expect(tones()).toEqual(["decision", "delivered", "verified", "invite"]);
+  expect(tones()).toEqual(["decision", "invite"]);
   expect(wall.dataset.layout).toBe("grid");
   expect(wall.querySelectorAll("button button")).toHaveLength(0);
-  expect(wall.querySelectorAll(".cc-card-foot")).toHaveLength(4);
+  expect(wall.querySelectorAll(".cc-card-foot")).toHaveLength(2);
   expect(element(".cc-main-wall [data-tone=invite] .cc-link").textContent).toBe(en.cards.join);
-  expect(element(".cc-main-wall .cc-output .cc-link").textContent).toBe(en.cards.result);
-  expect(wall.querySelectorAll(".cc-output[data-brief-key]")).toHaveLength(0);
+  expect(node.querySelector(".cc-output, .cc-result-count")).toBeNull();
+  expect(element(".cc-today h2").textContent).toContain(" · 2");
   await click(en.cards.list);
   expect(wall.dataset.layout).toBe("list");
-  expect(tones()).toEqual(["decision", "delivered", "verified", "invite"]);
-  await tap(".cc-wall .cc-output");
+  expect(tones()).toEqual(["decision", "invite"]);
+  await click(en.all);
+  expect(node.querySelectorAll(".cc-tile")).toHaveLength(2);
+  expect(node.querySelector(".cc-tile[data-tone=delivered], .cc-tile[data-tone=verified]")).toBeNull();
+  await click(en.results);
+  expect(node.querySelectorAll(".cc-output")).toHaveLength(2);
+  await tap(".cc-outcomes .cc-output");
   expect(element(".cc-detail h1").textContent).toBe(view.entries[0]!.title);
   expect(mutations()).toEqual([]);
 });

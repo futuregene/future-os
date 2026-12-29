@@ -64,6 +64,10 @@ fn discover_skills_in(roots: &[PathBuf]) -> Result<Vec<Skill>> {
                             continue;
                         }
                     };
+                    // Older installs still contain the former built-in. Leave shared user skills alone.
+                    if skill.name == "future-goal" && path == &expand_tilde(APP_SKILLS_DIR) {
+                        continue;
+                    }
                     if seen.insert(skill.name.clone()) {
                         skills.push(skill);
                     }

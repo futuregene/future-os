@@ -45,7 +45,7 @@ export function councilProjectIdeas(snapshot: CouncilSnapshot) {
   const seen = new Set(snapshot.projects.flatMap(p => p.sessionIds));
   const groups = new Map<string, { name: string; sessions: CouncilSession[] }>();
   for (const session of [...snapshot.sessions].sort((a, b) => b.updatedAtMs - a.updatedAtMs)) {
-    if (!session.id || !session.submitStamp || seen.has(session.id) || session.question || !['idle', 'completed', 'failed'].includes(session.status)) continue;
+    if (!session.id || !councilSessionStamp(session) || seen.has(session.id) || session.question || !['idle', 'completed', 'failed'].includes(session.status)) continue;
     seen.add(session.id);
     const title = session.title.replace(/[\u200b-\u200f\u202a-\u202e\u2066-\u2069]/gu, '').replace(/\s+/gu, ' ').trim();
     if (!title || title === session.id || /^(新会话|未命名|new (chat|session)|untitled)$/iu.test(title)) continue;
@@ -72,8 +72,12 @@ export function councilProjectIdeas(snapshot: CouncilSnapshot) {
   return ideas;
 }
 
+export function councilSessionStamp(session: Pick<CouncilSession, 'submitStamp' | 'assignStamp'>): string | undefined {
+  return session.submitStamp ?? session.assignStamp;
+}
+
 export function councilCreateProject(name: string, sessions: CouncilSession[]): Extract<CouncilMutation, { op: 'createFromSessions' }> {
-  return { op: 'createFromSessions', name: name.trim(), sessions: sessions.map(s => ({ id: s.id, stamp: s.submitStamp! })) };
+  return { op: 'createFromSessions', name: name.trim(), sessions: sessions.map(s => ({ id: s.id, stamp: councilSessionStamp(s)! })) };
 }
 
 export function councilPhaseModel(policy: CouncilPolicy, phase: CouncilPhase): string {

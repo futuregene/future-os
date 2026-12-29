@@ -17,7 +17,6 @@ fn docs() -> Vec<Input> {
         workspace: Some("Example".into()),
         title: "past work".into(),
         turns: vec!["一".repeat(400), "real need".into(), "late detail".into()],
-        fixed: None,
         incremental: false,
     }]
 }
@@ -142,8 +141,8 @@ async fn no_unbounded_retry_no_redirect_and_no_read_after_cancellation() {
 
 #[test]
 fn reject_ambiguous_or_unsafe_writes_as_a_unit() {
-    assert!(finish(&docs(), vec![], vec![], vec![]).is_err());
-    assert!(finish(&docs(), vec![], vec![1, 1], vec![]).is_err());
+    assert!(finish(&docs(), vec![], vec![]).is_err());
+    assert!(finish(&docs(), vec![], vec![1, 1]).is_err());
     assert!(Planner::parse(Ok("8080/local".into())).unwrap().is_some());
     assert!(Planner::parse(Err(std::env::VarError::NotUnicode("bad".into()))).is_err());
     for g in [
@@ -230,6 +229,7 @@ async fn discovery_proposes_then_periodic_filing_commits_with_the_same_planner()
             messages: 3,
             partial: false,
             stamp: Some("stamp".into()),
+            assign: Some("assign".into()),
             version: "old".into(),
         },
     );
@@ -365,86 +365,15 @@ async fn discovery_proposes_then_periodic_filing_commits_with_the_same_planner()
     let after = ledger::membership(&db).unwrap();
     assert_eq!(after["projects"][0]["name"], "山行春刊");
     assert_eq!(after["projects"][0]["sessionIds"], json!(["s"]));
-    // One real user turn was sufficient. A later revision only gets to
-    // refresh directions. Include a previously unseen third turn without
-    // also passing the assistant's plausible but unrelated subject.
-    let id = after["projects"][0]["id"].as_str().unwrap();
-    let presence = |rev| json!({"databaseId":"db","restoreGeneration":"gen","sessions":[{"sessionId":"s","status":"present","revision":rev}]});
-    let turn = |id: &str, kind: &str, text: &str| json!({"id":id,"kind":kind,"role":kind,"createdAtMs":1,"blocks":[{"kind":"text","text":text}],"run":{"status":"completed"}});
-    let tail = turn("e", "user", "也要检查印刷颜色");
-    let history = json!({"total":5,"nextOffset":5,"entries":[turn("a","user","为山行选封面"),turn("b","assistant","Should use another project"),turn("c","user","继续"),turn("d","user","春刊封面"),tail]});
-    let due = || {
-        db.execute("UPDATE council_organizer SET started=0", [])
-            .unwrap();
-    };
-    let fresh = || {
-        mock.push_data("get_session_entries", history.clone());
-        mock.push_data(
-            "get_session_entries",
-            json!({"entries":[],"nextOffset":5,"total":5}),
-        );
-        mock.push_data(
-            "get_session_entries",
-            json!({"entries":[tail],"nextOffset":5,"total":5}),
-        );
-    };
-    due();
-    let old = mock.requests_of("get_session_entries").len();
-    organize::tick_with(&who, configured).await.unwrap();
-    assert_eq!(mock.requests_of("get_session_entries").len(), old);
-    mock.default_data("get_session_presence", presence(12));
-    mock.default_data("get_session_entries", history.clone());
-    let result = response(
-        "finish",
-        json!({"groups":[{"name":"山行春刊","sessions":[1]}],"workstreams":[{"name":"封面","sessions":[1]},{"name":"印刷","sessions":[1]}]}),
-    );
-    for stale in [true, false] {
-        due();
-        fresh();
-        platform.push(URL, 200, result.clone());
-        if stale {
-            for rev in [12, 12, 13, 13] {
-                mock.push_data("get_session_presence", presence(rev));
-            }
-        }
-        organize::tick_with(&who, configured).await.unwrap();
-        let names = crate::council::workstreams::names(&db, id).unwrap();
-        if stale {
-            assert!(names.is_empty())
-        } else {
-            assert_eq!(names, ["封面", "印刷"]);
-        }
-        let req: Value = serde_json::from_str(&platform.requests().last().unwrap().2).unwrap();
-        let data: Value =
-            serde_json::from_str(req["messages"][1]["content"].as_str().unwrap()).unwrap();
-        let doc = &data["sessions"][0];
-        assert_eq!(doc["userInputs"], json!(["为山行选封面", "春刊封面"]));
-        assert_eq!(doc["latestInput"], "也要检查印刷颜色");
-        assert_eq!(doc["fixedProject"], "山行春刊");
-        assert!(!data.to_string().contains("Should use another project"));
-    }
+    // Once filed, even a new revision must not prompt the model or reread history.
     let calls = platform.requests().len();
-    due();
+    let reads = mock.requests_of("get_session_entries").len();
+    mock.default_data("get_session_presence", json!({"databaseId":"db","restoreGeneration":"gen","sessions":[{"sessionId":"s","status":"present","revision":14}]}));
+    db.execute("UPDATE council_organizer SET started=0", [])
+        .unwrap();
     organize::tick_with(&who, configured).await.unwrap();
-    assert_eq!(
-        platform.requests().len(),
-        calls,
-        "suggestions must not invalidate their own cache"
-    );
-    // A deferral on an existing conversation keeps its earlier directions.
-    mock.default_data("get_session_presence", presence(14));
-    due();
-    fresh();
-    platform.push(
-        URL,
-        200,
-        response("finish", json!({"groups":[],"defer":[1]})),
-    );
-    organize::tick_with(&who, configured).await.unwrap();
-    assert_eq!(
-        crate::council::workstreams::names(&db, id).unwrap(),
-        ["封面", "印刷"]
-    );
+    assert_eq!(mock.requests_of("get_session_entries").len(), reads);
+    assert_eq!(platform.requests().len(), calls);
     assert_eq!(ledger::membership(&db).unwrap(), after);
     assert!(begin(&mut db, "restart", &generation).unwrap().is_none());
     let again = begin(&mut db, "restart", "later").unwrap().unwrap();
@@ -459,40 +388,14 @@ async fn discovery_proposes_then_periodic_filing_commits_with_the_same_planner()
 }
 
 #[test]
-fn workstreams_overlap_but_cannot_move_or_label_deferred_members() {
-    let mut input = docs();
-    input[0].fixed = Some("Meadow".into());
-    let proposed = |name: &str, tags: Value| {
-        turn(
-            &input,
-            json!([call(
-                "finish",
-                json!({"groups":[{"name":name,"sessions":[1]}],"workstreams":tags})
-            )]),
-            &mut Vec::new(),
-        )
-    };
-    let tags = json!([{"name":"Cover","sessions":[1]},{"name":"Print","sessions":[1]},{"name":"COVER","sessions":[1]}]);
-    assert!(proposed("Other", tags.clone()).is_err());
-    assert_eq!(
-        proposed("Meadow", tags.clone()).unwrap().unwrap().streams["private-id"],
-        ["Cover", "Print"]
-    );
-    assert!(turn(
-        &input,
-        json!([call(
-            "finish",
-            json!({"groups":[],"defer":[1],"workstreams":tags})
-        )]),
-        &mut Vec::new()
-    )
-    .is_err());
-    for bad in [
-        json!([{"name":"Print","sessions":[2]}]),
-        json!([{"name":"/tmp/file","sessions":[1]}]),
-    ] {
-        assert!(proposed("Meadow", bad).is_err());
-    }
+fn planner_requests_only_projects_and_deferrals() {
+    let schema = tools();
+    let fields = schema[1]["function"]["parameters"]["properties"]
+        .as_object()
+        .unwrap();
+    assert_eq!(fields.len(), 2);
+    assert!(fields.contains_key("groups") && fields.contains_key("defer"));
+    assert!(!SYSTEM.contains("workstreams"));
 }
 
 #[test]
@@ -517,28 +420,12 @@ fn later_turn_is_addressable_even_after_a_long_first_message() {
             name: "Studio".into(),
             ids: vec!["a".into(), "b".into()],
         }],
-        streams: HashMap::from([
-            ("a".to_string(), vec!["Print".into()]),
-            ("b".to_string(), vec!["Print".into(), "Layout".into()]),
-        ]),
     };
     for existing in [vec![], vec![Target::from("Studio")]] {
         let names = prior.targets(&existing);
         assert_eq!(names.len(), 1);
-        assert_eq!(names[0].workstreams, ["Print", "Layout"]);
+        assert_eq!(names[0].name, "Studio");
     }
-    let mut larger = prior;
-    larger.streams.insert(
-        "b".into(),
-        (0..12).map(|i| format!("Subject {i}")).collect(),
-    );
-    let overview = larger.targets(&[]);
-    assert_eq!(overview[0].workstreams.len(), 8);
-    assert_eq!(
-        larger.streams["b"].len(),
-        12,
-        "hints must not truncate review evidence"
-    );
 }
 
 #[tokio::test]
@@ -655,6 +542,7 @@ async fn every_window_uses_the_same_global_catalog_in_both_guided_routes() {
                     messages: 2,
                     partial: false,
                     stamp: Some("stamp".into()),
+                    assign: Some("assign".into()),
                     version: "version".into(),
                 },
             );
@@ -723,9 +611,10 @@ fn an_unnamed_chat_does_not_send_its_internal_key_as_the_title() {
         messages: 1,
         partial: false,
         stamp: None,
+        assign: None,
         version: "private".into(),
     };
-    let input = Input::from_history("fallback-id".into(), &row, None);
+    let input = Input::from_history("fallback-id".into(), &row);
     assert!(input.title.is_empty());
     let transmitted = catalog(&[input], &[]).to_string();
     assert!(

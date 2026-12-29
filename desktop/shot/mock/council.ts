@@ -43,11 +43,6 @@ export function exampleCouncil(host: string, en: boolean): CouncilSnapshot {
         brief: say("沿用已确认的内页版式。", "Keep the approved page layout."),
         participation: "explore",
         paused: false,
-        workstreamRevision: 5,
-        workstreams: [
-          { id: "layout", name: say("版式设计", "Page design"), sessionIds: ["cover"] },
-          { id: "routes", name: say("路线采编", "Route stories"), sessionIds: ["ridge", "cover"] },
-        ],
       },
       { id: "store", name: shop, revision: 1, sessionIds: ["search"], goal: say("改善订单搜索，不改变匹配结果", "Improve search without changing matches"), description: "", brief: "", participation: "decisions", paused: false },
     ],
@@ -238,7 +233,6 @@ function nextExample(state: CouncilSnapshot, en: boolean) {
     const entries = state.entries.filter(entry => entry.projectId === project.id && (entry.kind === "work" || entry.kind === "idea"));
     const work = entries.filter(entry => entry.kind === "work");
     project.portrait = {
-      focus: (project.workstreams ?? []).slice().sort((a, b) => b.sessionIds.length - a.sessionIds.length).map(stream => stream.name),
       recent: entries.slice(0, 3).map(({ id, title }) => ({ id, title })),
       workCount: work.length,
       delivered: work.filter(entry => entry.status === "verified" || entry.status === "delivered").length,
@@ -312,16 +306,51 @@ function automationExample(state: CouncilSnapshot, automate: boolean) {
   state.briefReviews = [];
 }
 
+// Opt-in conversations leave all legacy Council scenarios unchanged.
+function chatExample(state: CouncilSnapshot, en: boolean) {
+  const { projects, entries, sessions } = state;
+  const cover = sessions.find(s => s.id === "cover")!;
+  const report = entries.find(e => e.id === "report")!;
+  const issue = projects.find(p => p.id === "issue")!;
+  const at = cover.updatedAtMs;
+  const model = "future/gpt-6.3-astra";
+  state.models = [...new Set([model, "future/gpt-6.3", ...state.models])];
+  state.chat = {
+    automatic: true,
+    through: 5,
+    model,
+    revision: 1,
+    more: false,
+    messages: [
+      { id: "entry:report", role: "assistant", atMs: at - 540000, projectId: "store", revision: report.revision, text: en ? "Return visits rose from 32% to 38%. I checked all twelve monthly reports." : "这季度的回访率从 32% 升到了 38%。我核对了 12 份月报，数据一致。", cards: [
+        { kind: "result", id: report.id, title: report.title, revision: report.revision, projectId: report.projectId, sessionId: report.sessionId, runId: report.runId, buildId: report.buildId, artifactId: report.artifactId },
+      ] },
+      { id: "cover-request", role: "user", revision: 1, atMs: at - 360000, projectId: "issue", text: en ? "For the spring issue, how do the two covers compare at 100 and 600 copies?" : "《山行》春刊如果先印 100 本，和直接印 600 本，分别选哪版封面更合算？" },
+      { id: "cover-help", role: "assistant", revision: 1, replyTo: "cover-request", atMs: at - 300000, projectId: "issue", text: en ? "At 100 copies, Mountain mist saves ¥280. At 600, Dusk saves ¥720. If you’re still testing demand, I’d start with a proof of Mountain mist." : "印 100 本，青岚便宜 280 元；印 600 本，暮色便宜 720 元。要是还想看看读者的反应，我建议先用青岚打样。", cards: [
+        { kind: "brief", id: cover.question!.id, title: cover.question!.title, sessionId: cover.id, projectId: issue.id },
+        { kind: "project", id: issue.id, revision: issue.revision, title: issue.name },
+      ] },
+      { id: "proof-request", role: "user", revision: 1, atMs: at - 120000, projectId: "issue", text: en ? "Draft a note to the printer. Don’t place an order." : "帮我拟一封给印厂的打样询价信，先别下单。", quotes: [{ id: "cover-help", revision: 1, excerpt: en ? "start with a proof of Mountain mist" : "先用青岚打样" }] },
+      { id: "proof-help", role: "assistant", revision: 1, replyTo: "proof-request", atMs: at, projectId: "issue", text: en ? "I’d ask for the proof fee, delivery date and whether the fee counts toward a print run. Nothing has been sent." : "信里可以问清打样费、交样日期，以及正式印刷时能否抵扣打样费。目前还没有联系印厂。", cards: [
+        { kind: "delegate", id: "proof-request", title: en ? "Draft the inquiry" : "起草打样询价信" },
+      ] },
+    ],
+  };
+}
+
 export function councilShot(input: CouncilRequest, host = "local"): CouncilSnapshot {
   const params = new URLSearchParams(window.location.search);
   const controls = params.get("controls") === "1";
   const next = controls || params.get("next") === "1";
   const automation = params.has("automation");
   const empty = params.has("empty");
-  const key = JSON.stringify([host, next, controls, automation, empty]);
+  const flashScan = params.get("flashScan");
+  const key = JSON.stringify([host, next, controls, automation, empty, flashScan, params.get("chatDemo")]);
   const state = hosts.get(key) ?? exampleCouncil(host, params.get("lang") === "en");
   if (!hosts.has(key)) {
     state.enabled = params.has("council");
+    if (host === "local")
+      state.submitAttachments = true;
     if (params.has("review")) {
       const example = params.has("execute") ? executeExample : reviewExample;
       example(state, params.get("lang") === "en");
@@ -330,11 +359,18 @@ export function councilShot(input: CouncilRequest, host = "local"): CouncilSnaps
       state.decider = { enabled: false, revision: 0 };
       state.autoOrganize = false;
     }
+    if (flashScan === "1" || flashScan === "ready" || flashScan === "running") {
+      state.canDismissSuggestions = true;
+      state.defaultDiscovery = true;
+      state.addSuggestedProjects = true;
+      state.decider = { enabled: true, revision: 1 };
+    }
     if (params.has("suggestions") || state.decider) {
       const project = state.projects[0]!;
       const session = { id: "map", title: params.get("lang") === "en" ? "Trail map annotations" : "步道地图标注", cwd: "studio", updatedAtMs: state.sessions[0]!.updatedAtMs, status: "idle" as const, submitStamp: "map-v1" };
       state.discovery = {
-        state: "ready",
+        state: flashScan === "1" ? "new" : "ready",
+        method: flashScan === "ready" ? "defaultModel" : undefined,
         generation: "spring",
         total: 1,
         processed: 1,
@@ -346,8 +382,39 @@ export function councilShot(input: CouncilRequest, host = "local"): CouncilSnaps
         stale: 0,
         page: 0,
         pages: 1,
-        groups: [{ name: project.name, projectId: project.id, projectRevision: project.revision, generation: "spring", workstreams: project.workstreams!.map(s => s.name), sessions: [session] }],
+        groups: [{ name: project.name, projectId: project.id, projectRevision: project.revision, generation: "spring", sessions: [session] }],
       };
+    }
+    if (state.addSuggestedProjects) {
+      const en = params.get("lang") === "en";
+      const scan = state.discovery!;
+      state.sessions.push({ id: "mix", title: en ? "Balance interview levels" : "调整访谈音量", cwd: "audio", updatedAtMs: state.sessions[0]!.updatedAtMs, status: "idle", submitStamp: "mix-v1" });
+      state.projects.push({ id: "podcast", name: en ? "Podcast production" : "播客制作", sessionIds: ["mix"], detachable: true, revision: 1, participation: "decisions", paused: false, goal: "", description: "", brief: "" });
+      const batch = (name: string, size: number, offset = 0) => ({
+        name,
+        generation: scan.generation,
+        sessions: Array.from({ length: size }, (_, i) => {
+          const id = `${name}-${offset + i + 1}`;
+          const topic = en ? "Design review" : "设计评审";
+          return { id, title: `${name} · ${topic} ${offset + i + 1}`, cwd: name, updatedAtMs: state.sessions[0]!.updatedAtMs, status: "idle" as const, submitStamp: `${id}-v1` };
+        }),
+      });
+      scan.groups = [
+        batch("FutureOS", 32),
+        batch(en ? "City walks" : "城市漫游", 16),
+        batch(en ? "Studio website" : "工作室官网", 12),
+        batch("FutureOS", 32, 32),
+        batch(en ? "Reading club" : "读书会", 9),
+        batch("FutureOS", 29, 64),
+        batch(en ? "Field recordings" : "田野录音", 6),
+      ];
+      scan.count = scan.groups.length;
+      scan.minNewSessions = 3;
+      scan.pages = Math.ceil(scan.count / 4);
+      scan.total = scan.processed = scan.groups.reduce((n, group) => n + group.sessions.length, 0);
+      scan.messages = scan.total * 2;
+      if (flashScan === "running")
+        Object.assign(scan, { state: "running", total: 458, processed: 120, messages: 240, count: 0, pages: 0, groups: [] });
     }
     if (controls)
       controlExample(state, params.get("lang") === "en");
@@ -362,8 +429,29 @@ export function councilShot(input: CouncilRequest, host = "local"): CouncilSnaps
     if (empty) {
       state.discovery = { state: "ready", generation: "empty", total: 14, processed: 14, messages: 32, partial: 4, failed: 0, excluded: 3, eligible: 2, minNewSessions: 3, count: 0, stale: 0, page: 0, pages: 0, groups: [] };
     }
+    if (params.get("chatDemo") === "1")
+      chatExample(state, params.get("lang") === "en");
   }
   hosts.set(key, state);
+  if (state.chat && input.op === "clearChat") {
+    state.chat.messages = [];
+    state.chat.more = false;
+  }
+  if (state.chat && input.op === "deleteChatMessage") {
+    state.chat.messages = state.chat.messages.filter(m => m.id !== input.id);
+    for (const m of state.chat.messages) {
+      if (m.replyTo === input.id)
+        delete m.replyTo;
+      m.quotes = m.quotes?.filter(q => q.id !== input.id);
+    }
+  }
+  if (state.chat && input.op === "setChatModel") {
+    state.chat.model = input.model;
+    state.chat.revision++;
+  }
+  if (state.chat && (input.op === "chat" || input.op === "submit")) {
+    state.chat.messages.push({ id: input.requestId, role: "user", text: input.text, revision: 1, atMs: Date.now(), state: input.op === "chat" ? "pending" : "sent", projectId: input.projectId, quotes: input.op === "chat" ? input.quotes : input.chatQuotes });
+  }
   if (input.op === "enable") {
     state.enabled = input.enabled;
     if (state.automationDefaults && input.enabled) {
@@ -444,25 +532,49 @@ export function councilShot(input: CouncilRequest, host = "local"): CouncilSnaps
     state.autoOrganize = state.organizeLocalOnly = true;
   if (input.op === "saveProject" && !input.id) {
     const { name, description, goal, brief, paused } = input;
-    state.projects.unshift({ id: `project-${state.projects.length}`, name, goal, description, brief, paused, sessionIds: [], revision: 1, participation: "decisions", workstreamRevision: 0 });
+    state.projects.unshift({ id: `project-${state.projects.length}`, name, goal, description, brief, paused, sessionIds: [], revision: 1, participation: "decisions" });
+  }
+  if (input.op === "discoverProjects" && state.defaultDiscovery && input.action !== "poll") {
+    const scan = state.discovery!;
+    scan.state = input.action === "skip" ? "skipped" : "ready";
+    scan.method = input.discoveryRevision !== undefined && input.discoveryRevision === state.decider?.revision && state.decider.enabled ? "defaultModel" : undefined;
   }
   if (input.op === "discoverProjects" && input.action === "restart") {
     const scan = state.discovery!;
     const project = state.projects.find(p => p.id === input.projectId) ?? state.projects[0]!;
     scan.generation = `${scan.generation}-next`;
     scan.targetId = input.projectId;
-    scan.groups = scan.groups.map(group => ({ ...group, generation: scan.generation, name: project.name, projectId: project.id, projectRevision: project.revision, workstreams: project.workstreams?.map(s => s.name) }));
+    scan.groups = scan.groups.map(group => state.addSuggestedProjects && !input.projectId
+      ? { name: group.sessions[0]!.cwd, sessions: group.sessions, generation: scan.generation }
+      : { ...group, generation: scan.generation, name: project.name, projectId: project.id, projectRevision: project.revision });
   }
-  if (input.op === "createFromSessions" && input.projectId) {
-    const project = state.projects.find(p => p.id === input.projectId)!;
-    const scan = state.discovery!;
-    for (const session of scan.groups[0]!.sessions) {
-      project.sessionIds.push(session.id);
-      state.sessions.push(session);
+  if (input.op === "dismissSuggestion" && state.canDismissSuggestions && state.discovery?.generation === input.generation) {
+    const scan = state.discovery;
+    scan.generation = `${scan.generation}-next`;
+    scan.groups = scan.groups.filter(g => g.name !== input.name).map(g => ({ ...g, generation: scan.generation }));
+    scan.count = scan.groups.length;
+    scan.pages = Math.ceil(scan.count / 4);
+  }
+  if (input.op === "removeFiledProject")
+    state.projects = state.projects.filter(p => !(p.detachable && p.id === input.projectId && p.revision === input.revision));
+  if ((input.op === "createFromSessions" || input.op === "addSuggestedProjects") && state.discovery) {
+    const scan = state.discovery;
+    for (const group of input.op === "createFromSessions" ? [input] : input.groups) {
+      let project = state.projects.find(p => p.id === group.projectId);
+      if (!project) {
+        project = { id: `project-${state.projects.length}`, name: group.name, goal: "", description: "", brief: "", paused: false, sessionIds: [], revision: 0, participation: "decisions", detachable: true };
+        state.projects.unshift(project);
+      }
+      const ids = new Set(group.sessions.map(s => s.id));
+      for (const session of scan.groups.flatMap(g => g.sessions).filter(s => ids.has(s.id))) {
+        project.sessionIds.push(session.id);
+        state.sessions.push(session);
+      }
+      project.revision++;
+      scan.groups = scan.groups.filter(g => !g.sessions.some(s => ids.has(s.id)));
     }
-    project.revision++;
-    scan.count = 0;
-    scan.groups = [];
+    scan.count = scan.groups.length;
+    scan.pages = Math.ceil(scan.count / 4);
   }
   if (input.op === "improvement") {
     const item = state.improvements?.find(i => i.id === input.id && i.revision === input.revision);
@@ -498,6 +610,17 @@ export function councilShot(input: CouncilRequest, host = "local"): CouncilSnaps
       duty.state = input.action === "pause" ? "paused" : input.action === "end" ? "ended" : "active";
   }
   const result = structuredClone(state);
+  if (result.chat && input.op === "chatHistory") {
+    result.chat.messages = result.chat.messages.filter(m => (!input.query || m.text.toLowerCase().includes(input.query.toLowerCase()))
+      && (!input.projectId || input.projectId === m.projectId) && (!input.day || new Date(m.atMs - new Date(m.atMs).getTimezoneOffset() * 60000).toISOString().startsWith(input.day)));
+  }
+  if (result.discovery?.state === "ready" && result.addSuggestedProjects) {
+    const scan = result.discovery;
+    scan.page = input.op === "discoverProjects" ? input.page ?? 0 : 0;
+    scan.groups = input.op === "discoverProjects" ? scan.groups.slice(scan.page * 4, scan.page * 4 + 4) : [];
+  }
+  if (result.discovery?.state === "new" || result.discovery?.state === "skipped")
+    Object.assign(result.discovery, { generation: "", total: 0, processed: 0, messages: 0, count: 0, pages: 0, groups: [] });
   if (next && state.enabled) {
     result.briefKeys = [];
     for (const [i, session] of result.sessions.entries()) {
@@ -525,6 +648,7 @@ export function councilShot(input: CouncilRequest, host = "local"): CouncilSnaps
     result.suggestion = { projectId, reason: input.projectId ? "explicit" : projectId ? "name" : "none", alternatives: [], model: state.models[0], decider: state.decider?.enabled };
   }
   if (input.op === "status" || !state.enabled) {
+    delete result.chat;
     delete result.reviewPolicy;
     delete result.briefReviews;
     delete result.modelStats;

@@ -4,6 +4,8 @@ import { SessionModesMenu } from "../../../components/ui/SessionModesMenu";
 import { invokeCommand } from "../../../integrations/tauri/invoke";
 import { useAsyncResource } from "../../../lib/useAsyncResource";
 
+interface MultiAgentState { enabled: boolean; available: boolean }
+
 export interface SessionComputerUseState {
   /** This conversation's opt-in. */
   enabled: boolean;
@@ -21,6 +23,8 @@ export interface SessionComputerUseState {
  * to the session it creates (see `ComposerSendPayload.computerUseEnabled`).
  */
 export interface DraftComputerUseState {
+  multiAgentEnabled?: boolean;
+  onMultiAgentChange?: (enabled: boolean) => void;
   enabled: boolean;
   /** Whether the selected model declares image input; Computer Use needs vision. */
   modelSupportsImages?: boolean;
@@ -28,9 +32,7 @@ export interface DraftComputerUseState {
 }
 
 /**
- * One compact icon for the conversation's Computer Use switch. Persistent Mode
- * is shelved and no longer reachable from the composer. The global Computer Use
- * setting remains the outer gate.
+ * Multi-agent collaboration is independent of Computer Use and vision support.
  *
  * With `draft` instead of `sessionId` (the new-conversation screen) the switch
  * edits the caller's draft opt-in, and reads only the saved master switch —
@@ -51,6 +53,40 @@ export function SessionModesControl({
   const [sessionComputerUse, setSessionComputerUse] = useState<SessionComputerUseState | null>(null);
   const [computerUseBusy, setComputerUseBusy] = useState(false);
   const draftMode = !sessionId && draft !== undefined;
+  const [team, setTeam] = useState<MultiAgentState | null>(null);
+  const [teamBusy, setTeamBusy] = useState(false);
+  const [teamError, setTeamError] = useState(false);
+  useEffect(() => {
+    if (!sessionId)
+      return;
+    let cancelled = false;
+    invokeCommand<MultiAgentState>("session_multi_agent", { sessionId }).then((state) => {
+      if (!cancelled)
+        setTeam(state);
+    }).catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [sessionId]);
+  const showTeam = sessionId ? team?.available === true : !!draft?.onMultiAgentChange;
+  const teamOn = (sessionId ? team?.enabled : draft?.multiAgentEnabled) === true;
+  const toggleTeam = async () => {
+    if (!sessionId) {
+      draft?.onMultiAgentChange?.(!teamOn);
+      return;
+    }
+    setTeamBusy(true);
+    setTeamError(false);
+    try {
+      setTeam(await invokeCommand<MultiAgentState>("session_multi_agent", { sessionId, enabled: !teamOn }));
+    }
+    catch {
+      setTeamError(true);
+    }
+    finally {
+      setTeamBusy(false);
+    }
+  };
   // A slow focus read must not undo a newer master-switch change.
   const { data: draftGlobalEnabled, reload: reloadDraft } = useAsyncResource(async () => {
     if (!draftMode)
@@ -151,10 +187,10 @@ export function SessionModesControl({
     if (draftMode && draft?.enabled && (draftGlobalEnabled === false || draft.modelSupportsImages === false))
       draft.onChange(false);
   }, [draft, draftMode, draftGlobalEnabled]);
-  if (!showComputerUse)
+  if (!showComputerUse && !showTeam)
     return null;
 
-  const computerUseOn = computerUse.effective === true;
+  const computerUseOn = computerUse?.effective === true;
   const computerUseStatus = computerUseOn
     ? (zh ? "已开启" : "on")
     : (zh ? "已关闭" : "off");
@@ -164,9 +200,13 @@ export function SessionModesControl({
   const computerUseHint = zh
     ? "开启后，助手可以查看屏幕并操作鼠标和键盘来完成任务；仅对当前会话生效。"
     : "When on, the assistant can view the screen and control the mouse and keyboard to complete tasks. Applies to this conversation only.";
-  const triggerLabel = zh
-    ? `会话模式：Computer Use ${computerUseStatus}`
-    : `Session modes: Computer Use ${computerUseStatus}`;
+  const teamTitle = zh ? "多智能体协作" : "Multi-agent collaboration";
+  const teamStatus = teamOn ? (zh ? "已开启" : "on") : (zh ? "已关闭" : "off");
+  const summary = [
+    showTeam && `${teamTitle} ${teamStatus}`,
+    showComputerUse && `Computer Use ${computerUseStatus}`,
+  ].filter(Boolean).join(zh ? "，" : ", ");
+  const triggerLabel = zh ? `会话模式：${summary}` : `Session modes: ${summary}`;
 
   return (
     <span data-testid="session-modes">
@@ -174,17 +214,34 @@ export function SessionModesControl({
         disabled={disabled}
         label={zh ? "会话模式" : "Session modes"}
         triggerLabel={triggerLabel}
-        computerUse={{
-          title: "Computer Use",
-          status: computerUseStatus,
-          hint: computerUseHint,
-          enabled: computerUse.enabled === true,
-          effective: computerUseOn,
-          busy: computerUseBusy,
-          disabled,
-          toggleLabel: computerUseTitle,
-          onToggle: () => void toggleComputerUse(),
-        }}
+        multiAgent={showTeam
+          ? {
+              title: teamTitle,
+              status: teamStatus,
+              hint: teamError
+                ? (zh ? "设置未保存，请重试。" : "Could not save. Please try again.")
+                : (zh ? "自动拆分任务，按需启动多个子智能体并行处理，由主会话检查并汇总结果。" : "Split tasks and start multiple sub-agents in parallel as needed. The main conversation checks and combines their results."),
+              enabled: teamOn,
+              effective: teamOn,
+              busy: teamBusy,
+              disabled,
+              toggleLabel: zh ? `${teamOn ? "关闭" : "开启"}${teamTitle}` : `Turn ${teamOn ? "off" : "on"} ${teamTitle}`,
+              onToggle: () => void toggleTeam(),
+            }
+          : undefined}
+        computerUse={showComputerUse
+          ? {
+              title: "Computer Use",
+              status: computerUseStatus,
+              hint: computerUseHint,
+              enabled: computerUse.enabled === true,
+              effective: computerUseOn,
+              busy: computerUseBusy,
+              disabled,
+              toggleLabel: computerUseTitle,
+              onToggle: () => void toggleComputerUse(),
+            }
+          : undefined}
       />
     </span>
   );

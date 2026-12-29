@@ -1,6 +1,6 @@
-import type { CouncilMutation, CouncilReceipt, CouncilRequest, CouncilSnapshot } from "@future-os/remote-protocol";
+import type { CouncilMutation, CouncilReceipt, CouncilRequest, CouncilResultHistory, CouncilSnapshot } from "@future-os/remote-protocol";
 import type { RemotePeer } from "../remote-peer/remotePeerClient";
-import { councilNewBriefs, councilReadPage, councilResolvePage } from "@future-os/remote-protocol";
+import { councilFetchPage, councilNewBriefs, councilReadPage, councilResultHistory, councilResultWindow } from "@future-os/remote-protocol";
 import { useCallback, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAsyncResource } from "../../lib/useAsyncResource";
@@ -10,8 +10,8 @@ import { councilError, councilRequest, peerKey, targetIssue } from "./client";
 import { Book, lockKey, storageKey } from "./outbox";
 
 type Inspection = {
-  [Op in "preview" | "suggest" | "discoverProjects"]: Omit<Extract<CouncilRequest, { op: Op }>, "scopeId">;
-}["preview" | "suggest" | "discoverProjects"];
+  [Op in "preview" | "suggest" | "discoverProjects" | "chatHistory"]: Omit<Extract<CouncilRequest, { op: Op }>, "scopeId">;
+}["preview" | "suggest" | "discoverProjects" | "chatHistory"];
 
 interface Projection {
   account: Map<string, Book>;
@@ -37,8 +37,9 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
   const [selection, setSelection] = useState<{ account: Map<string, Book>; target: string }>();
   const [settings, setSettings] = useState(false);
   const [project, setProject] = useState<string>();
-  const [position, setPosition] = useState<{ project?: string; page: number; book?: Book }>();
+  const [position, setPosition] = useState<{ project?: string; page: number; book?: Book; results?: CouncilResultHistory }>();
   const [projection, setProjection] = useState<Projection>();
+  const [opening, setOpening] = useState<CouncilSnapshot>();
   const [notice, setNotice] = useState<string>();
   const [failure, setFailure] = useState<string>();
   const [busy, setBusy] = useState(false);
@@ -71,7 +72,14 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
   const host = target ? t("remote", { name: peer ? peerBadgeText(peer, peer.desktopId) : t("revoked") }) : t("local");
   const current = signedIn && projection?.account === account && projection.target === target && issue !== "revoked" && issue !== "unsupported" ? projection : undefined;
   const page = position && position.project === project && position.book === current?.book ? position.page : 0;
-  const setPage = (n: number) => setPosition({ project, page: n, book: current?.book });
+  const prior = page ? position?.results : undefined;
+  const snapshot = useMemo(() => current?.snapshot && councilResultWindow(current.snapshot, prior), [current?.snapshot, prior]);
+  const setPage = (n: number, appendResults = false) => setPosition({
+    project,
+    page: n,
+    book: current?.book,
+    results: appendResults && snapshot ? councilResultHistory(snapshot) : undefined,
+  });
   const epochRef = useRef(0);
   const sendingRef = useRef(false);
   const readingRef = useRef(false);
@@ -89,6 +97,7 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
     readingRef.current = false;
     sendingRef.current = false;
     setBusy(false);
+    setOpening(undefined);
     setFailure(undefined);
     setNotice(undefined);
     setChecking(true);
@@ -107,12 +116,16 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
   }, [account, signedIn, target, peer?.bridgeInstanceId, issue, invalidate]);
 
   useLayoutEffect(() => {
+    setOpening(undefined);
     if (!sendingRef.current) {
       epochRef.current++;
       readingRef.current = false;
     }
   }, [active, project, page, reload]);
 
+  const chatActive = snapshot?.chat?.messages.some(m => m.workReturn
+    ? m.workReturn.phase === "queued" || m.workReturn.phase === "running"
+    : m.state === "pending" && !m.id.startsWith("entry:"));
   usePolling(async () => {
     if (readingRef.current || sendingRef.current)
       return;
@@ -150,14 +163,19 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
         setProjection(base);
       if (enabled && active) {
         const memoryProject = current?.scopeId === scopeId ? project : undefined;
-        const cached = current?.memoryProject === memoryProject ? current?.snapshot : undefined;
+        const cached = current?.scopeId === scopeId && current.memoryProject === memoryProject ? current.snapshot : undefined;
         const input = { ...councilReadPage(scopeId, memoryProject, page, cached), ...book.receiptPage() };
-        const snapshot = councilResolvePage(input, await councilRequest(target, peer, input), cached);
+        function showChat(preview: CouncilSnapshot) {
+          if (token === epochRef.current)
+            setOpening(preview);
+        }
+        const preview = open && !settings && status.chatHome === true && !current?.snapshot;
+        const snapshot = await councilFetchPage(input, cached, request => councilRequest(target, peer, request), preview ? showChat : undefined);
         if (token !== epochRef.current)
           return;
         const settled = book.reconcile(snapshot.receipts);
         if (settled)
-          setNotice(receiptNotice(settled));
+          setNotice(settled.status === "saved" ? undefined : receiptNotice(settled));
         setProjection({ ...base, snapshot, briefKeys: snapshot.briefKeys, memoryProject, at: Date.now() });
       }
       setFailure(undefined);
@@ -173,16 +191,16 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
     finally {
       if (token === epochRef.current) {
         readingRef.current = false;
+        setOpening(undefined);
         setChecking(false);
       }
     }
-  }, active ? 15_000 : 60_000, {
+  }, active ? (chatActive ? 2500 : 15_000) : 60_000, {
     enabled: signedIn && !issue && !!(preference || preferenceError),
     deps: [account, target, peer?.bridgeInstanceId, project, page, active, reload],
   });
 
-  const snapshot = current?.snapshot;
-  const problem = !signedIn ? "signIn" : issue ?? failure ?? (current?.book.storageError ? "loadError" : checking ? "checking" : undefined);
+  const problem = !signedIn ? "signIn" : issue ?? failure ?? (current?.book.storageError ? "loadError" : checking || opening ? "checking" : undefined);
   const writable = !problem && !busy && !!current;
   useLayoutEffect(() => {
     liveRef.current = writable ? current : undefined;
@@ -229,7 +247,9 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
       return;
     if (change.op !== "enable" && (!current.enabled || !snapshot))
       return;
-    if ((change.op === "answer" || change.op === "submit") && !canSend)
+    if ((change.op === "chat" || change.op === "setChatModel") && !snapshot?.chat)
+      return;
+    if ((change.op === "answer" || change.op === "submit" || change.op === "chat") && !canSend)
       return;
     const { scopeId, book } = current;
     const requestId = crypto.randomUUID();
@@ -256,7 +276,7 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
       setProjection({ ...current, enabled: result.enabled, automationDefaults: result.automationDefaults, briefKeys: result.briefKeys, snapshot: result.enabled ? result : undefined, memoryProject: undefined, at: Date.now() });
       if (!receipt)
         throw new Error("COUNCIL_NO_RECEIPT");
-      setNotice(message(receiptNotice(receipt)));
+      setNotice(receipt.status === "saved" ? undefined : message(receiptNotice(receipt)));
       // A successful caller may reset its editor or navigate away. A later
       // edit owns this slot now; the receipt still belongs on the board.
       return unchanged ? receipt : undefined;
@@ -268,8 +288,9 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
       // Scope/transport/projection failures are possible after admission.
       // Only explicit pre-admission refusals can release without a receipt.
       const reason = /\bCOUNCIL_[A-Z_]+\b/.exec(String(error))?.[0].slice("COUNCIL_".length);
-      // Enabling review probes the model catalog before the host reserves a receipt.
-      const catalogOffline = change.op === "setReviewPolicy" && change.mode !== "off" && reason === "AGENT_UNAVAILABLE";
+      // These model probes precede receipt reservation. A failure after
+      // admission is always reported as unknown, never as a catalog error.
+      const catalogOffline = reason === "AGENT_UNAVAILABLE" && ((change.op === "setReviewPolicy" && change.mode !== "off") || change.op === "chat" || change.op === "setChatModel");
       if (reason && (catalogOffline || /^(?:CONFLICT|INVALID|STALE|NOT_FOUND|AUTH_REQUIRED|FORBIDDEN|MODEL_UNAVAILABLE|PAUSED|TRIAL_BLOCKED|DUTY_BLOCKED|MEMORY_BLOCKED)$/.test(reason) || (change.op === "snooze" && reason === "LIMIT") || (change.op === "controlDuty" && reason === "EXPIRED")))
         book.reconcile([{ requestId, status: "rejected" }]);
       if (code === "access")
@@ -334,6 +355,7 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
     enabled: !!current?.enabled,
     automationDefaults: !current?.enabled && current?.automationDefaults === true,
     snapshot,
+    opening: open && !settings && !issue && !snapshot && current?.scopeId === opening?.scopeId ? opening : undefined,
     at: current?.at,
     locked,
     setProject,

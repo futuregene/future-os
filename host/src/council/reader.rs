@@ -1,5 +1,7 @@
 //! Read models are disposable. No cached content or page cursor can authorize a write.
-use super::{field, items, ledger, status, storage, Result, INVALID, STORAGE};
+#[cfg(test)]
+use super::items;
+use super::{field, ledger, status, storage, Result, INVALID, STORAGE};
 use rusqlite::Connection;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -42,7 +44,7 @@ pub(super) fn project(
     Ok(view)
 }
 
-/// Derive a live portrait from user-authored labels and traceable work. Never
+/// Derive a live portrait from traceable work. Never
 /// write an inferred description into a project's durable brief or memory.
 pub(super) fn portraits(db: &Connection, view: &mut Value) -> Result<()> {
     let mut counts=db.prepare_cached("SELECT (SELECT count(*) FROM council_entries WHERE project_id=?1 AND kind='work' AND source_id IS NULL),
@@ -68,22 +70,9 @@ pub(super) fn portraits(db: &Connection, view: &mut Value) -> Result<()> {
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(storage)?;
         p["lastActivityMs"] = latest.into();
-        let mut directions: Vec<_> = items(p, "workstreams")?
-            .iter()
-            .filter_map(|s| {
-                let members = s["sessionIds"].as_array()?;
-                (!members.is_empty())
-                    .then_some((std::cmp::Reverse(members.len()), s["name"].as_str()?))
-            })
-            .collect();
-        directions.sort_unstable();
-        let focus: Vec<_> = directions
-            .into_iter()
-            .take(3)
-            .map(|(_, label)| label)
-            .collect();
+        // Older phones read focus.length unconditionally. Keep the empty array on the wire.
         p["portrait"] =
-            json!({"focus":focus,"recent":activity,"workCount":work,"delivered":delivered});
+            json!({"focus":[],"recent":activity,"workCount":work,"delivered":delivered});
     }
     Ok(())
 }
@@ -221,7 +210,6 @@ mod tests {
           WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<100) INSERT INTO council_entries(id,kind,project_id,body,title,updated_at_ms) SELECT 'note'||n,'idea','p','body','Note '||n,10+n FROM ids;").unwrap();
         let sessions = [json!({"status":"waiting","runId":"r"})];
         let mut first = project(&db, "", 0, &sessions).unwrap();
-        super::super::workstreams::enrich(&db, &mut first).unwrap();
         portraits(&db, &mut first).unwrap();
         let p = &first["projects"][1]["portrait"];
         assert_eq!(p["workCount"], 1);
@@ -250,16 +238,15 @@ mod paging_tests {
     fn old_continuation_delivery_counts_once_and_recent_excerpt_keeps_source() {
         let db = super::super::open(std::path::Path::new(":memory:")).unwrap();
         db.execute_batch("INSERT INTO council_projects(id,name,description,goal,brief,paused) VALUES('p','P','','','',0);
-         INSERT INTO council_memberships VALUES('s','p');INSERT INTO council_workstreams VALUES('d','p','Print','print',0),('z','p','Empty','empty',1);INSERT INTO council_workstream_links VALUES('s','d');
+         INSERT INTO council_memberships VALUES('s','p');
          INSERT INTO council_receipts(request_id,operation,status,session_id,run_id) VALUES('one','submit','accepted','s','a'),('two','answer','accepted','s','b');
          INSERT INTO council_entries(id,project_id,kind,request_id,source_id,status,title,body,acceptance,updated_at_ms,build_id,evidence) VALUES('parent','p','work','one',NULL,'accepted','Task','work','proof',1,NULL,NULL),('child','p','work','two','parent','verified','Done','answer','proof',2,'build','verified');
          WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<60) INSERT INTO council_entries(id,kind,project_id,body,title,updated_at_ms) SELECT 'note'||n,'idea','p','body','Note '||n,10+n FROM ids;
          INSERT INTO council_entries(id,kind,project_id,body,title,source_id,updated_at_ms) VALUES('result','result','p','report','Report','parent',90);").unwrap();
         let mut view = project(&db, "p", 0, &[]).unwrap();
-        super::super::workstreams::enrich(&db, &mut view).unwrap();
         portraits(&db, &mut view).unwrap();
         let p = &view["projects"][0]["portrait"];
-        assert_eq!(p["focus"], json!(["Print"]));
+        assert_eq!(p["focus"], json!([]));
         assert_eq!(p["delivered"], 1);
         assert_eq!(p["workCount"], 1);
         for id in ["child", "parent", "result"] {

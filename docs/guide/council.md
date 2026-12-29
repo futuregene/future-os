@@ -7,22 +7,40 @@ Describe the outcome you want and what is off limits. Leave routine details to y
 ## Open Council
 
 1. Sign in and enable **Settings → Council** on each computer you want to use. You can also open each paired computer’s settings from your phone. Opening settings alone doesn’t scan history. The recommended first-use action, **Enable Council with automation**, enables Decider, model-assisted filing and automatic replies with execution (when a suitable Future reviewer is available). This shares cleaned excerpts with Future and uses account credits. Choose local filing instead to start without these platform services.
-2. Open **Council** in the phone’s conversation list or the desktop sidebar. When you first open one computer’s Council, let the computer group past conversations or skip to Today. If Decider is on, review the notice before a platform-assisted scan.
-3. Open **Projects** to see your project list. The system reads all eligible conversations once, then proposes names. Suggestions appear one per row; expand one to check its conversations, rename it or confirm. Initial discovery only proposes a new project with at least 3 distinct conversations and clear evidence for its name. Adding to an existing project or creating one manually has no such minimum. Large groups come in batches. Skipped the scan? Run it again from Projects. Files and conversations stay where they are. If there are no suggestions, check how many eligible unassigned conversations were found. Sampling long conversations is not a read failure. Run discovery again after updating the work computer. Completed full-access conversations can be filed with confirmation, not resumed through Council.
+2. Open **Council** in the phone’s conversation list or the desktop sidebar. When you first open one computer’s Council, let the computer group past conversations or skip to Chat. If Decider is on, review the notice before a platform-assisted scan.
+3. While reading, Council shows the conversation count, total and percentage. It then groups the conversations and opens **Projects** with suggestions above existing projects, one row per project. Expand a row to rename a new project, uncheck conversations or add it separately. Or select **Add all** and confirm the project and conversation totals. Initial suggestions require at least three distinct conversations per new project. Manual creation and additions to existing projects have no such minimum.
 4. Projects are ordered by latest activity by default; you can sort by name or conversation count. Sorting only changes the display.
+
+**Rescan:** In Projects, choose **Rescan history** (**Rescan** on mobile). This replaces unconfirmed suggestions only. Files and confirmed projects stay in place. When model assistance is enabled, confirming a scan lets your computer send cleaned workspace labels, titles and excerpts from the first two meaningful user messages to its default model. Charges may apply. Assistant replies are excluded. If the default model cannot be used safely or its answer is invalid, the computer uses local analysis.
+
+**Why did the count change?** Scans only count top-level conversations, not their child sessions. Global scans leave out conversations that are already filed, dismissed or temporarily ineligible. A proposed new project drops out if only two conversations remain. Local analysis uses a fixed order, regardless of which conversations you opened most recently. It may group conversations differently from the model; the list tells you when it was used instead. With unchanged materials, projects, consent and default model, Council can reuse the previous complete, valid model suggestions without another model call.
+
+**Don’t want a suggestion?** Select the trash icon on the right of the row and confirm **Remove suggestion**. This removes the entire suggestion, not the original conversations. To remove a group you already added, open project details, choose **Remove project** (**Delete project** on mobile) and confirm. This removes the grouping and project memory, not the original conversations or files. Linked work, chat or other protected records can block removal. Background filing and global rescans skip dismissed conversations; you can still add them manually.
 
 **How new work runs:** Execution sessions created by Council use safe access with automatic approval: the system sandbox stays on and routine file operations are judged automatically instead of asking you every time. It never turns on full access or changes existing sessions or global approval settings. If the sandbox is unavailable, Council won’t fall back to unrestricted execution; it tells you the work can’t start. Read-only discussion still uses no tools.
 
-**Start here next time:** Tap **Startup** beside Council in the phone conversation list. From **All desktops**, choose **Open Council for all desktops on startup**. With one computer selected you can set up single-computer startup. An existing single-computer choice never expands automatically. The setting is off by default and affects only this phone. On normal launch the original computer must be selected and connected with the same pairing and account. Notifications and work in progress take priority. Opening the dialog doesn’t mark briefs seen.
+**Start here next time:** Tap **Startup** beside Council in the phone conversation list. From **All desktops**, choose **Open Council for all desktops on startup**. With one computer selected you can set up single-computer startup. An existing single-computer choice never expands automatically. The setting is off by default and affects only this phone. On normal launch the original computer must be selected and connected with the same pairing and account. Notifications and work in progress take priority. Opening the dialog doesn’t mark to-dos seen.
 
 The first tour is optional. Replay it with **⋯ → Council guide** in a single computer’s Council on mobile or **?** on desktop. Cards marked **Example** are for practice and send nothing.
 
+## One input for questions and tasks
+
+**Chat** opens by default. Ask “What are the trade-offs?” and then start a different topic without waiting. Each reply links to the message it answers. Follow that link to the original and return to where you were.
+
+- **Quote:** Quote your own messages or Council replies. On desktop, select a passage before choosing Quote. On mobile, swipe or hold a message and tap its quote near the composer to select a passage. Quote up to eight messages from the same project scope and computer. Find older messages by text, date or project.
+- **Open a card:** Review a to-do, inspect a specific result or open a project. Opening a card never submits an answer or accepts a delivery. If the record has changed, check the current question or project instead.
+- **Just send your message.** Ask “How is this report structured?” for an answer. A clear request like “Turn this report into a PDF” can start work immediately and may use credits. Say “Just discuss, don’t edit” for discussion only. If Council proposes a task, it waits for confirmation. Older work computers still require confirmation.
+- **Choosing a project is optional.** Use **+** to specify one, quote a message in it, or name it explicitly. Council can ask which project you mean. Independent tasks start in a fresh workspace. The worker receives your original request and chosen quotes, not the entire conversation. Quote a previous plan to carry it forward.
+- **Start, continue or add instructions:** On a computer supporting routing, an independent request can start a new session. Name a registered workspace explicitly to use it. Quote the original message or identify the project and task to follow up. Council can resume an eligible finished Council worker or queue one update for a running one without interrupting it. Quotes cannot be queued; wait until that turn ends. If asked which task you mean, answer next. For status only, say “Check progress, don’t act.”
+- **After sending:** Check the status under your original message. Open a to-do to decide; approve tools only in the source conversation. A result after your decision links back to the original request rather than repeating it. A filename records a write during that run, not current contents or acceptance. Delivery and verification require separate records. Local attachments still require confirmation and do not go to the main model.
+- **Main model:** Choose **Settings → Council → Main model**. The computer default applies unless you choose another; worker selection is independent. Routing needs a model supporting tool calls. The main model can consult recent work, status, to-do options, confirmed choices and recorded filenames, and request scoped excerpts of text or report previews. It also receives recent conversation context and your explicit quotes. One turn may use multiple billable calls. Partial records cannot establish that all work is done.
+
 ## Review several computers on your phone
 
-In the conversation list, choose **All desktops → Council**. With multiple pairings, see briefs, projects and results together. Tap **All computers** to filter or check connections. Projects with the same name stay separate. Open a card for details on its own computer.
+In the conversation list, choose **All desktops → Council**. With multiple pairings, see chat, to-dos, projects and results together. Tap **All computers** to filter or check connections. Projects with the same name stay separate. Open a card for details on its own computer.
 
 - **2+ waiting** means at least two questions. Not every computer has returned a count. Offline or inaccessible does not mean empty, and other computers remain usable. The briefing counts loaded records only.
-- Tap **Review →** to work through briefs from different computers. Check the question and computer before submitting, snoozing or skipping. Use **Open conversation → Back to brief** to keep your place and selection. If a question has changed, return to the overview and refresh. Unconfirmed replies are not resent automatically.
+- Tap **Review →** to answer questions from different computers. Check the question and computer before submitting, snoozing or skipping. Use **Open conversation → Back to question** to keep your place and selection. If a question has changed, return to the overview and refresh. Unconfirmed replies are not resent automatically.
 - Tap **+** at the top right to start work. Choose a destination unless you’ve filtered to one computer. **More → Computer settings** changes only the chosen computer. Use **More → Open one computer** to organize history, browse older records or replay the guide.
 - The phone combines views only. It does not merge projects or share messages, files, permissions or project memory between computers.
 
@@ -30,47 +48,50 @@ In the conversation list, choose **All desktops → Council**. With multiple pai
 
 Try “Compare these two quotes including shipping, but don’t order yet.” The assistant can do the math within existing permissions without asking which quote to read first. A new permission or a material trade-off between price and timing is your call.
 
-- **Briefs** shows completed work, recent results and choices that need you. Creative invitations are optional. You don’t need to inspect each conversation. Work still running is not here; it lives in **Running**.
-- **Running** only says how many things are in progress. It draws a slowly orbiting set of planets, one per live task; you don’t need to read status or progress. Open **Details and receipts** only when you want them, or click a planet to open its conversation. Animation runs only in the foreground and can be paused; with reduced motion it becomes a static list.
+- **To-dos** lists questions, decisions and permission requests. Invitations are optional. Find completed work in **Results** and active work in **Running**.
+- **Running** shows the number of active conversations in the center. Select a planet to inspect its conversation. For activity and controls, click the center on desktop or tap **Details and receipts** on mobile. On desktop, hovering over a planet or moving keyboard focus into the orbit pauses the animation. The planets stay still when reduced motion is on.
 - **Projects** brings work, materials and decisions for one goal together.
-- **Results** keeps deliveries, versions, evidence and previews available even after you read them. Reply excerpts and previews without a delivery are separate. They need no mandatory sign-off and are not proof that a check passed. The combined phone view covers loaded records from connected computers. Open the original computer to page back further.
+- **Results** keeps deliveries, versions, evidence and previews available even after you read them. Reply excerpts and previews without a delivery are separate. They need no mandatory sign-off and are not proof that a check passed. Scroll down to load older results automatically. The combined phone view covers loaded records from connected computers. Open the original computer to scroll further back.
 
-## Read Today and answer a brief
+## Check your to-dos and answer questions
+
+**Today’s to-dos** counts loaded questions awaiting your reply (including invitations) and permission requests. It excludes snoozed questions, queued auto-replies and deliveries. To find older conversations or pinned notes, open **All to-dos** for one computer and select **History**.
 
 **Start with Decision cards.** Read the status and project on each card. Invitations ask you to join in. Verified items need no reply. On the phone’s combined board, all cards share one background. A soft green badge marks decisions, and warm text flags permission requests or issues. An ended run alone is not a verified result. Review permissions separately in the original conversation.
 
-- **Desktop and remote desktop:** Today puts decisions, the two latest deliveries and invitations in one grid. **View result** opens that version without asking for a reply. Switch to **Compact list** to scan more items, or choose **Card grid** to switch back. Open a card for the full text. **Review one by one** takes you through human choices, not queued auto-replies. Open an auto-reply card separately to inspect it.
-- **Phone:** Start in one column. In a single computer’s **All items**, choose **Grid** when screen width and text size allow. The combined briefing reminds you to check the computer’s name. After hiding the tip, tap the question mark there to see it again.
+- **Desktop and remote desktop:** Questions with deadlines come first. Permission requests appear separately. Switch to **Compact list** to scan more items, or choose **Card grid** to switch back. Open a card for the full text. **Review one by one** takes you through human choices, not queued auto-replies. Open an auto-reply card separately to inspect it.
+- **Phone:** Start in one column. In a single computer’s **All to-dos**, choose **Grid** when screen width and text size allow. The combined briefing reminds you to check the computer’s name. After hiding the tip, tap the question mark there to see it again.
 
-The phone’s **waiting** number counts pending questions in the latest hint, not unread items. A **green dot** means this device hasn’t shown at least one of them. Scroll to see individual cards. Opening the list doesn’t clear offscreen cards on current hosts. **Mark all briefs seen** includes filtered briefs in the current snapshot. Neither action sends an answer.
+The phone’s **waiting** number counts pending questions in the latest hint, not unread items. A **green dot** means this device hasn’t shown at least one of them. Scroll to see individual cards. Opening the list doesn’t clear offscreen cards on current hosts. **Mark all to-dos seen** includes filtered to-dos in the current snapshot. Neither action sends an answer.
 
-1. Open a brief (**Review and reply** on desktop). Check the project, original request, deadline if shown and options. On the phone, expand **Background and project details** if needed. For more context, open the conversation and use **Back to brief**. If the question changed, review it again rather than reusing an old answer.
+1. Open a to-do (**Review and reply** on desktop). Check the project, original request, deadline if shown and options. On the phone, expand **Background and project details** if needed. For more context, open the conversation and use **Back to question**. If the question changed, review it again rather than reusing an old answer.
 2. Try any estimate. Changing a print run can change which printer costs less. Check the source and assumptions; changing the quantity doesn’t choose a printer or place an order. Add the quantity to your note if it matters.
 3. Choose, add a note if needed, check the recipient and submit. Or snooze the question. Handle tool approvals separately in the source conversation.
 
-To see what the assistant decided for you, open Running and choose Details and receipts. **Sent means handed off, not finished.** The inbox checks active work first and revisits older conversations in batches. Updates can lag. For missing items, refresh, page through **All** or the project, or open the source. Search and filters cover loaded records only. Older hosts may mark a whole list seen or lack paging.
+To see what the assistant decided for you, check the activity records under **Running**. **Sent means handed off, not finished.** The inbox checks active work first and revisits older conversations in batches. Updates can lag. For missing items, refresh, page through **All to-dos** or the project, or open the source. Search and filters cover loaded records only. Older hosts may mark a whole list seen or lack paging.
 
 ## Start work and find it again
 
 Try “Make a weekend camping checklist, grouped by purpose.” You don’t have to create a project or choose a model first.
 
-- **Phone:** In the combined view, tap **+** at the top right. In a single computer’s Council, type at the bottom of Briefs or Projects and tap the arrow. Results and Running hide the input but keep your draft when you return. Write what you need and tap **Send** directly; you don’t have to choose a project or a mode first.
-- **Desktop:** Type at the bottom, check the destination under the input and click **Send task**. Open **+ Project & options** to change the project, conversation or other options; technical parameters live under **Advanced options**.
-- **The system picks the mode:** By default it reads what you wrote. Saying “just save a note”, “just discuss” or “don’t change anything yet” saves a note or discusses without edits; other requests are handed to the assistant. If this computer separately approved Decider, pressing Send may ask it whether this is discussion, a note, delegated work or a monitoring draft. If that differs from what you see or changes the project, Council stops and asks you first; nothing is sent automatically. Without Decider consent no cloud request is made, and you can still choose under **More options**.
+- **Phone:** In the combined view, tap **+** at the top right. In a single computer’s Council, type at the bottom of To-dos or Projects and tap the arrow. Results and Running hide the input but keep your draft when you return. Write what you need and tap **Send** directly; you don’t have to choose a project or a mode first.
+- **Desktop:** Describe the task and click **Send task**. No project or mode selection is required. Requests from a project page stay in that project. Use **More options** for a workspace, acceptance criteria or references.
+- **Images and files:** For a task or discussion on this computer, click **+**, drop files or paste them. Review the attachments and describe what to do with them. Only the execution conversation receives attachments, not the routing model. Paired computers and notes do not accept local attachments.
+- **Automatic routing:** A configured local model can look up project details, conversation excerpts and shareable memory. Otherwise, an authorized Decider can use the cleaned request, project names and conversation titles for account credits. With neither available, Council uses explicit wording and matches project names. Say “just save a note”, “just discuss” or “don’t change anything yet” to limit the action. If a decision is unclear, edit the saved draft and send again.
 - **Specific requirements?** Include them in your request or add completion criteria in the options. Check the recipients and titles before sharing references across projects.
 
-- **Projects → New project** only needs a name. Add a goal and use **Find related conversations** to look for earlier unassigned work. Starting a new search replaces unconfirmed suggestions.
-- The project overview shows frequently used workstreams, assignment and delivery counts, and recent work or ideas. Open a loaded source to check it. Workstreams are filters: one conversation can appear in several. Manual selections, including none, take priority until you restore automatic assignment.
+- **Projects → New project** only needs a name. On desktop, select **Edit project agreement** at the top right of the project page to add a goal or description. With automatic filing on, the work computer checks for matches in the background. Desktop shows **Find related conversations** only when automatic filing is off. A manual search replaces unconfirmed suggestions.
+- The project overview shows assignment and delivery counts, recent work and ideas. Open a loaded source to check it. The project lists its conversations directly.
 
 ### What gets filed automatically?
 
-On a new account, after the first scan finishes, the work computer checks a batch about every 15 minutes while signed in and running. The recommended setup allows authorized models to help. Existing settings are preserved. It can add clear matches or create a project. It leaves pending scan suggestions for you and skips busy, waiting or manually removed conversations. It can update workstreams but won’t move a conversation between projects.
+On a new account, after the first scan finishes, the work computer checks a batch about every 15 minutes while signed in and running. The recommended setup allows authorized models to help. Existing settings are preserved. It can add clear matches or create a project. It leaves pending scan suggestions for you and skips busy, waiting or manually removed conversations. It won’t move a conversation between projects.
 
 For projects with memory, check each suggested addition before confirming. Joining sends nothing, but future assignments may use shareable project memory. Local-only notes stay off paired devices. Forgetting a note does not erase earlier messages. Correct mistakes by changing the conversation’s project.
 
 The automatic filing switch includes model assistance. Turning it off preserves existing memberships. To change an older local-only preference, turn filing off, turn it back on and confirm the disclosure. A [configured local model](../design/council.md#let-a-local-model-decide-project-membership) can read excerpts of your messages. Use only a trusted service. The first scan and manual searches are separate from background filing.
 
-**Decider** is a separate, optional Future platform service. It uses credits and can receive workspace labels, titles, request excerpts, project details and workstream names. Routing suggestions and automatic model selection can also send a draft excerpt, phase and candidate model names. Turning it on does not override local-only background filing. Turning it off cannot recall data already sent.
+**Decider** is a separate, optional Future platform service. It uses credits and can receive workspace labels, titles, request excerpts and project details. Routing suggestions and automatic model selection can also send a draft excerpt, phase and candidate model names. Turning it on does not override local-only background filing. Turning it off cannot recall data already sent.
 
 ## Check progress or take over one assignment
 
@@ -90,9 +111,9 @@ From the records in **Running**, open progress to see the request, acceptance cr
 
 Only one note can wait at a time. Cancel it before forwarding. Follow-ups may incur model charges; tool-free work stays tool-free. If a question needs answering, the environment changes, a day passes or delivery is uncertain, check the original conversation rather than submitting again. **Recorded, delivered, ended and verified mean different things.**
 
-## Optional: have AI review new briefs
+## Optional: configure AI replies
 
-Council automatically selects a suitable Future reviewer and shows the scope and daily review limit without requiring configuration. Without an eligible reviewer, automatic replies stay off. Existing limits and single-project grants do not expand on upgrade. Only eligible new Council assignments qualify, not old briefs. All-project review skips paused projects and work you lead or explore together.
+Council automatically selects a suitable Future reviewer and shows the scope and daily review limit without requiring configuration. Without an eligible reviewer, automatic replies stay off. Existing limits and single-project grants do not expand on upgrade. Only eligible new Council assignments qualify, not old questions. All-project review skips paused projects and work you lead or explore together.
 
 - **Suggest only:** You decide whether to edit and send. Copying a suggestion doesn’t send it.
 - **Formatting only:** Council may answer exact report length or layout choices. The follow-up has no tools.
@@ -108,11 +129,11 @@ Open recent decisions in **Activity** for the choice, reason and follow-up. **As
 
 You can separately opt into paid advice for other single choices. Only checked questions, context and options are sent. **This never expands automatic execution.** Comparisons identify repeat choices in the same project, phase and topic. With learning enabled, a failed or returned delivery linked to a recent automatic choice can hold the same choice for your review for up to 30 days.
 
-## Check results and run errors
+## Check results
 
 In **Activity**, check the receipt. If delivery is uncertain, **refresh instead of sending another copy**. Drafts stay on this device. Open the result, compare available text or static PNG/JPEG previews and check the version. If a preview is missing or stale, return to the source. An unanswered question isn’t a delivery. Feedback doesn’t start edits or publish anything.
 
-To monitor runs, open a project, draft an ongoing duty and choose **Watch for run errors**. Select a conversation, report lifetime and end date. **Save, then activate.** Only later Council work in that conversation is covered. A failure, cancellation or interruption can open an incident. Check the source before deciding whether to retry. Recovery takes two later completion reports and a waiting period. No current report means unknown. This does not test quality, repair or deploy. A custom version check needs actual evidence; typing a requirement doesn’t schedule tests.
+Older versions let you add ongoing checks from a project. They no longer have a separate view; to keep an old record from blocking a project move or removal, open the project settings and unlink it under **Legacy conversation links**.
 
 ## Choose models and try changes
 

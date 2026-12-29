@@ -39,6 +39,21 @@ test("Council pins the machine, pages reads and never retries an uncertain answe
   } finally { act(() => h.tree.unmount()); }
 });
 
+test.each(["start", "restart"] as const)("a paid discovery %s is sent once even on timeout; polls still use paged reads", async action => {
+  const h = mount();
+  try {
+    const scan = { op: "discoverProjects", scopeId: "scope", action, generation: "", discoveryRevision: 7 } as const;
+    h.request.mockRejectedValueOnce(new Error("timeout"));
+    await expect(h.api.councilRequest("default", scan)).rejects.toThrow("timeout");
+    expect(h.request).toHaveBeenCalledWith({ type: "council_request", councilRequest: scan }, "settings", 60_000);
+    expect(h.request).toHaveBeenCalledTimes(1);
+    expect(h.requestRetry).not.toHaveBeenCalled();
+    const poll = { op: "discoverProjects", scopeId: "scope", action: "poll", generation: "g" } as const;
+    await h.api.councilRequest("default", poll);
+    expect(h.requestRetry).toHaveBeenCalledWith({ type: "council_request", councilRequest: poll }, "settings");
+  } finally { act(() => h.tree.unmount()); }
+});
+
 test("settings and skill changes are commands to the desktop, not phone preferences", async () => {
   const h = mount();
   try {

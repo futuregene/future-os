@@ -1,0 +1,10 @@
+.cc-compose:has([data-cc-drop]) { outline: 2px dashed var(--cc-jade); outline-offset: 3px; }
+.cc-attachments { display: flex; flex-wrap: wrap; gap: .4rem; width: min(870px, 100%); margin: 0 auto .5rem; padding: .25rem; max-height: 15vh; overflow: auto; scrollbar-width: thin; }
+.cc-attachments .cc-warn { flex-basis: 100%; }
+.cc-file-chip { display: inline-flex; align-items: center; gap: .4rem; max-width: min(17rem, 100%); min-width: 0; padding: .25rem .35rem .25rem .55rem; border: 1px solid var(--cc-line); background: var(--cc-paper); color: var(--cc-mid); border-radius: .75rem; font-size: .8125rem; }
+.cc-file-chip > span, .cc-file-preview span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cc-file-chip button { min-height: 1.5rem; border-radius: .4rem; }
+.cc-file-chip button:last-child { flex: none; width: 1.5rem; }
+.cc-file-chip button:last-child:not(:disabled):hover { background: var(--cc-wash); color: var(--cc-vermilion); }
+.cc-file-preview { min-width: 0; }
+.cc-file-preview img { flex: none; width: 2rem; height: 2rem; object-fit: cover; border-radius: .4rem; }

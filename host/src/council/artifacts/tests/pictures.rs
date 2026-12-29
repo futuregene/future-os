@@ -47,7 +47,8 @@ fn final_reply_exposes_only_the_two_versioned_files_and_caption_on_demand() {
     let mut images = Vec::new();
     for (index, mime, bytes) in [(2, "image/png", png), (3, "image/jpeg", jpeg)] {
         let item = &work["artifacts"][index];
-        assert_eq!(item.as_object().unwrap().len(), 2);
+        assert_eq!(item.as_object().unwrap().len(), 3);
+        assert_eq!(item["mime"], mime);
         assert!(item["title"].as_str().unwrap().contains("128×128"));
         let proof = preview(&db, &request(&work, index)).unwrap();
         assert_eq!(

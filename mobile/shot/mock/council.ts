@@ -1,4 +1,5 @@
 import sha256 from "sha256-universal";
+import { demoChat } from "./councilChat";
 import type { CouncilRequest, CouncilSnapshot } from "@future-os/remote-protocol";
 
 /** Opt-in screenshot data only. The production bundle never imports shot/. */
@@ -7,10 +8,6 @@ export function councilScene(zh: boolean): CouncilSnapshot {
   return {
     signedIn: true, enabled: true, scopeId: "shot", agentAvailable: true,
     projects: [{ id: "atlas", name: zh ? "山行编辑部" : "Trail journal", revision: 1, sessionIds: ["cover", "press"], participation: "explore", paused: false,
-      workstreamRevision: 4, workstreams: [
-        { id: "design", name: zh ? "封面" : "Cover", sessionIds: ["cover"] },
-        { id: "print", name: zh ? "印刷" : "Print", sessionIds: ["cover", "press"] },
-      ], manualWorkstreams: ["press"],
       goal: zh ? "定下春刊的封面和印刷规范" : "Choose the spring cover and print specification", description: "", brief: zh ? "先看样刊，不直接付印。" : "Review a proof before printing." }],
     sessions: [
       { id: "cover", title: zh ? "春刊封面" : "Cover design", status: "waiting", cwd: "Editorial", updatedAtMs: now,
@@ -54,7 +51,6 @@ export function councilFleetHost(zh: boolean, desktopId: string, edition: "sprin
     project.participation = "decisions";
     project.goal = zh ? "完成夏刊摄影特辑的选片和配色" : "Select photos and colors for the summer issue";
     project.brief = zh ? "保留原片，先做低分辨率预览。" : "Keep the originals and preview at low resolution.";
-    project.workstreams![1]!.name = zh ? "调色" : "Color";
     cover.title = zh ? "夏刊选片" : "Summer photo selection";
     cover.question = {
       id: "cover-1", mode: "single", phase: "plan", title: zh ? "夏刊头图用哪张照片？" : "Which photo should lead the summer issue?",
@@ -78,11 +74,14 @@ export function councilFleetHost(zh: boolean, desktopId: string, edition: "sprin
   cover.briefKey = "cover-brief";
   scene.briefKeys = [cover.briefKey];
   scene.receipts = [{ requestId: "proof-request", status: "accepted", sessionId: press.id, entryId: proof.id, runId: proof.runId }];
+  const chat = new URLSearchParams(globalThis.window?.location?.search).get("chatDemo") === "1" ? demoChat(scene, zh, edition === "summer") : undefined;
   const request = async (target: string, input: CouncilRequest): Promise<CouncilSnapshot> => {
     if (target !== desktopId) throw new Error("COUNCIL_SCOPE");
-    if (input.op === "status") return { ...scene, projects: [], sessions: [], entries: [], duties: [], receipts: [] };
+    if (input.op === "status") return { ...scene, chat: undefined, projects: [], sessions: [], entries: [], duties: [], receipts: [] };
     if (input.scopeId !== scene.scopeId) throw new Error("COUNCIL_SCOPE");
     if (input.op === "snapshot") return scene;
+    const result = chat?.(scene, input);
+    if (result) return result;
     if (input.op !== "answer") throw new Error("COUNCIL_READ_ONLY");
     const session = scene.sessions.find(item => item.id === input.sessionId);
     if (!session?.question || session.question.id !== input.questionId) throw new Error("COUNCIL_STALE");
@@ -119,7 +118,6 @@ function nextExample(scene: CouncilSnapshot) {
   for (const project of scene.projects) {
     const work = scene.entries.filter(entry => entry.projectId === project.id && entry.kind === "work");
     project.portrait = {
-      focus: (project.workstreams ?? []).slice().sort((a, b) => b.sessionIds.length - a.sessionIds.length).map(stream => stream.name),
       recent: work.slice(0, 3).map(({ id, title }) => ({ id, title })),
       workCount: work.length,
       delivered: work.filter(entry => entry.status === "verified" || entry.status === "delivered").length,
@@ -133,7 +131,8 @@ export function councilShotRequest(zh: boolean, search = globalThis.window?.loca
   const scene = councilScene(zh);
   const params = new URLSearchParams(search);
   const discoveryScene = params.get("councilDiscovery");
-  const ready = discoveryScene === "1";
+  const flash = params.get("flashScan");
+  const ready = discoveryScene === "1" || flash === "ready";
   const automation = params.get("automation");
   if (params.get("review") === "1") {
     const model = "future/gpt-6.3-astra";
@@ -171,13 +170,28 @@ export function councilShotRequest(zh: boolean, search = globalThis.window?.loca
       ];
     }
   }
-  if (params.get("decider") === "1") {
-    scene.decider = { enabled: params.get("enabled") === "1", revision: 1 };
+  if (flash === "1" || flash === "ready" || flash === "running") {
+    scene.defaultDiscovery = true;
+    scene.addSuggestedProjects = true;
+    scene.canDismissSuggestions = true;
+  }
+  if (flash === "ready") {
+    scene.projects.push({ id: "maps", name: zh ? "徒步地图" : "Trail maps", detachable: true, sessionIds: ["route", "signs"],
+      revision: 2, participation: "explore", paused: false, goal: "", description: "", brief: "" });
+    scene.sessions.push(...["route", "signs"].map((id, i) => ({ id, status: "idle" as const, cwd: "Maps", updatedAtMs: scene.sessions[0]!.updatedAtMs - 3600000,
+      title: i ? (zh ? "核对路标" : "Check signs") : (zh ? "标注徒步路线" : "Map the trail") })));
+  }
+  if (params.get("decider") === "1" || scene.defaultDiscovery) {
+    scene.decider = { enabled: scene.defaultDiscovery || params.get("enabled") === "1", revision: 1 };
     scene.autoOrganize = false;
   }
   if (ready || scene.decider) {
-    scene.discovery = { state: ready ? "ready" : "skipped", generation: "sample", total: 1, processed: 1, messages: 2,
-      failed: 0, partial: 0, excluded: 0, count: ready ? 1 : 0, page: 0, pages: 1, stale: 0, groups: [] };
+    const first = flash === "1";
+    scene.discovery = { state: first ? "new" : flash === "running" ? "running" : ready ? "ready" : "skipped", generation: first ? "" : "sample",
+      total: first ? 0 : 1, processed: first ? 0 : 1, messages: first ? 0 : 2, ...(flash === "ready" && { method: "defaultModel" }),
+      failed: 0, partial: 0, excluded: 0, count: ready ? 1 : 0, page: 0, pages: first ? 0 : 1, stale: 0, groups: [],
+      ...(flash === "running" && { total: 458, processed: 120, pages: 0 }),
+      ...(flash === "ready" && { count: 7, pages: 2, total: 117, processed: 117, minNewSessions: 3 }) };
   }
   if (params.get("controls") === "1") {
     const now = scene.sessions[1]!.updatedAtMs;
@@ -227,11 +241,14 @@ export function councilShotRequest(zh: boolean, search = globalThis.window?.loca
   });
   proof.artifacts = versions.map(({ id, title }) => ({ id, title }));
   proof.artifactId = versions[0]!.id; proof.artifactDigest = versions[0]!.digest;
+  const chat = params.get("chatDemo") === "1" ? demoChat(scene, zh) : undefined;
   return async (_desktopId: string, request: CouncilRequest): Promise<CouncilSnapshot> => {
-    if (request.op === "status") return { ...scene, projects: [], sessions: [], entries: [], duties: [], reviewPolicy: undefined, briefReviews: undefined,
+    if (request.op === "status") return { ...scene, chat: undefined, projects: [], sessions: [], entries: [], duties: [], reviewPolicy: undefined, briefReviews: undefined,
       ...(automation === "first" && { enabled: false, automationDefaults: true }),
       ...(next && { modelStats: undefined, historyPage: undefined, moreHistory: undefined, models: [], improvements: [] }) };
     if (request.scopeId !== scene.scopeId) throw new Error("COUNCIL_SCOPE");
+    const result = chat?.(scene, request);
+    if (result) return result;
     if (request.op === "snapshot" && next && request.historyPage) {
       return { ...scene, historyPage: request.historyPage, moreHistory: false, entries: [{
         id: "stock", projectId: "atlas", revision: 1, kind: "idea", status: "saved", updatedAtMs: proof.updatedAtMs - 86400000,
@@ -239,12 +256,31 @@ export function councilShotRequest(zh: boolean, search = globalThis.window?.loca
       }] };
     }
     if (request.op === "snapshot") return scene;
-    if (request.op === "discoverProjects" && scene.discovery && (request.action === "poll" || (scene.decider && request.action === "restart"))) {
-      if (request.action === "poll" && !scene.discovery.count) return scene;
+    if (request.op === "discoverProjects" && scene.discovery && (request.action === "poll" || (scene.decider && request.action === "restart") || scene.defaultDiscovery)) {
+      if (request.action === "skip") return { ...scene, discovery: { ...scene.discovery, state: "skipped", count: 0, method: undefined } };
+      if (request.action === "poll" && (flash === "running" || (!scene.discovery.count && !scene.defaultDiscovery))) return scene;
       const project = scene.projects[0]!;
-      const discovery = request.action === "restart" ? { ...scene.discovery, generation: "rescan", targetId: request.projectId, state: "ready" as const, count: 1 } : scene.discovery;
+      const paid = scene.defaultDiscovery && !request.projectId && request.discoveryRevision === scene.decider?.revision;
+      const discovery = request.action === "poll" ? scene.discovery : { ...scene.discovery, generation: "rescan", targetId: request.projectId,
+        state: "ready" as const, count: 1, pages: 1, total: 1, processed: 1, messages: 2, method: paid ? "defaultModel" as const : undefined };
+      if (scene.defaultDiscovery && !request.projectId) {
+        const generation = request.action === "poll" ? request.generation : discovery.generation;
+        const batch = (name: string, length: number, offset = 0) => ({ name, generation,
+          sessions: Array.from({ length }, (_, i) => {
+            const id = `${name}-${offset + i + 1}`;
+            const examples = zh ? ["优化手机端会话列表", "修复断线重连", "调整输入框高度", "配对后同步会话"]
+              : ["Improve the mobile chat list", "Reconnect after a dropout", "Resize the composer", "Sync chats after pairing"];
+            const title = name === "FutureOS" && examples[offset + i] || `${name} · ${zh ? "工作记录" : "Work notes"} ${offset + i + 1}`;
+            return { id, cwd: name, status: "idle" as const, title,
+              submitStamp: `sample-${id}`, updatedAtMs: scene.sessions[0]!.updatedAtMs };
+          }) });
+        const page = request.page ?? 0;
+        const groups = page === 0 ? [batch("FutureOS", 32), batch(zh ? "城市漫步" : "City walks", 9), batch("FutureOS", 32, 32), batch(zh ? "读书笔记" : "Reading notes", 7)]
+          : [batch("FutureOS", 29, 64), batch(zh ? "春季影展" : "Spring exhibition", 5), batch(zh ? "周末食谱" : "Weekend recipes", 3)];
+        return { ...scene, discovery: { ...discovery, generation, state: "ready", total: 117, processed: 117, count: 7, pages: 2, page, minNewSessions: 3, groups } };
+      }
       return { ...scene, discovery: { ...discovery, groups: [{ name: project.name, projectId: project.id,
-        projectRevision: project.revision, generation: discovery.generation, workstreams: [zh ? "印刷" : "Print"],
+        projectRevision: project.revision, generation: discovery.generation,
         sessions: [{ id: "paper", cwd: "Editorial", status: "idle", title: zh ? "春刊纸张选择" : "Spring paper stock",
           submitStamp: "sample-paper", updatedAtMs: scene.sessions[0]!.updatedAtMs }] }] } };
     }
