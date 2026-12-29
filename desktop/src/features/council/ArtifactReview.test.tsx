@@ -255,7 +255,16 @@ describe("result annotations", () => {
     await pointer(stage, "pointermove", 200, 150);
     await pointer(stage, "pointerup", 200, 150);
     await vi.waitFor(() => expect(container.querySelector("textarea[aria-label=\"Note 1 comment\"]")).not.toBeNull());
+    expect(find(".cc-arev-main [role=dialog] textarea")).toBe(document.activeElement);
+    expect(container.querySelectorAll(".cc-arev-note")).toHaveLength(0);
+    expect(find(".cc-pick-save").disabled).toBe(true);
+    await setValue(find(".cc-pick textarea"), "Check scope.");
+    await tap(".cc-pick-save");
+    expect(container.querySelector(".cc-pick")).toBeNull();
     expect(find(".cc-mark-area")).toBeDefined();
+    expect(find(".cc-arev-note").textContent).toContain("Check scope.");
+    expect(find(".cc-arev-notes").compareDocumentPosition(find(".cc-review-general")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(sent()).toEqual([]);
 
     await tap(`button[aria-label="${labels.nextPage}"]`);
     expect(find(".cc-doc-count").textContent).toBe("Page 2 of 2");
@@ -265,21 +274,24 @@ describe("result annotations", () => {
       stage2.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
     });
     await vi.waitFor(() => expect(container.querySelector("textarea[aria-label=\"Note 2 comment\"]")).not.toBeNull());
+    await setValue(find(".cc-pick textarea"), "Old page 2 note");
+    await tap(".cc-pick-save");
     expect(container.querySelector(".cc-arev-panel")?.textContent).toContain("Page 1");
     expect(container.querySelector(".cc-arev-panel")?.textContent).toContain("Page 2");
 
-    const notes = [...container.querySelectorAll<HTMLTextAreaElement>(".cc-arev-note textarea")];
-    expect(notes).toHaveLength(2);
-    await setValue(notes[0]!, "Clarify the scope on page 1.");
-    await setValue(notes[1]!, "Add page 2 total.");
+    await tap(".cc-arev-note .cc-review-edit");
+    expect(find(".cc-doc-count").textContent).toBe("Page 1 of 2");
+    await setValue(find(".cc-pick textarea"), "Clarify the scope on page 1.");
+    await tap(".cc-pick-save");
+    expect(container.querySelectorAll(".cc-arev-note")).toHaveLength(2);
 
     // Removing a draft keeps the others and renumbers them.
     await click(labels.remove.replace("{{n}}", "2"));
     expect(container.querySelectorAll(".cc-arev-note")).toHaveLength(1);
+    await tap(`button[aria-label="${labels.nextPage}"]`);
+    await setValue(find(".cc-review-general"), "Add page 2 total.");
     await click(labels.addNote);
-    const notes2 = [...container.querySelectorAll<HTMLTextAreaElement>(".cc-arev-note textarea")];
-    expect(notes2).toHaveLength(2);
-    await setValue(notes2[1]!, "Add page 2 total.");
+    await setValue(find(".cc-review-general"), "Use consistent units throughout.");
 
     // Explicit Request revision mode.
     const revise = [...container.querySelectorAll("label")].find(label => label.textContent?.includes(labels.revise))!.querySelector("input")!;
@@ -287,9 +299,9 @@ describe("result annotations", () => {
     expect(revise.checked).toBe(true);
     const expectedNotes = [
       { page: 1, x: 0.25, y: 0.2, width: 0.25, height: 0.3, quote: "", comment: "Clarify the scope on page 1." },
-      { page: 2, x: 0.5, y: 0.5, width: 0, height: 0, quote: "", comment: "Add page 2 total." },
+      { page: 2, x: 0, y: 0, width: 1, height: 1, quote: "", comment: "Add page 2 total." },
     ];
-    const expectedText = councilReviewText(expectedNotes, "revise", false);
+    const expectedText = `${councilReviewText(expectedNotes, "revise", false)}\n\nOverall: Use consistent units throughout.`;
     await act(async () => button(labels.sendRevise.replace("{{n}}", "2")).click());
     await vi.waitFor(() => expect(chats).toHaveLength(1));
     expect(chats[0]).toMatchObject({
@@ -311,7 +323,7 @@ describe("result annotations", () => {
     });
     expect(expectedText).toContain("Revise this result using these notes. Keep the original version.");
     expect(expectedText).toContain("1. Page 1 (25%, 20%) · Clarify the scope on page 1.");
-    expect(expectedText).toContain("2. Page 2 (50%, 50%) · Add page 2 total.");
+    expect(expectedText).toContain("2. Page 2 · Add page 2 total.");
     // Sending returns to chat and clears the delivered draft.
     await vi.waitFor(() => expect(container.querySelector("[data-testid=\"council-chat\"]")).not.toBeNull());
   });
@@ -337,15 +349,15 @@ describe("result annotations", () => {
     await openEntry("Quarterly briefing");
     await vi.waitFor(() => expect(container.querySelector(".cc-doc")).not.toBeNull());
     await click(labels.annotate);
+    await setValue(find(".cc-review-general"), "Please check this total.");
     await click(labels.addNote);
-    await setValue(find("textarea[aria-label=\"Note 1 comment\"]"), "Please check this total.");
     const sendButton = button(labels.sendAsk.replace("{{n}}", "1"));
     await act(async () => sendButton.click());
     expect(sendButton.textContent).toContain(labels.sending);
     expect(sendButton.disabled).toBe(true);
     await act(async () => resolveFirst?.());
     await vi.waitFor(() => expect(container.querySelector("[role=\"alert\"].cc-arev-error")?.textContent).toBe(labels.rejected));
-    expect((find("textarea[aria-label=\"Note 1 comment\"]") as HTMLTextAreaElement).value).toBe("Please check this total.");
+    expect(find(".cc-arev-note").textContent).toContain("Please check this total.");
     expect(attempts).toBe(1);
     await click(labels.sendAsk.replace("{{n}}", "1"));
     await vi.waitFor(() => expect(attempts).toBe(2));
@@ -361,8 +373,10 @@ describe("result annotations", () => {
     await openEntry("Quarterly briefing");
     await vi.waitFor(() => expect(container.querySelector(".cc-doc")).not.toBeNull());
     await click(labels.annotate);
-    for (let i = 0; i < 12; i++)
+    for (let i = 0; i < 12; i++) {
+      await setValue(find(".cc-review-general"), `Review page ${i}`);
       await click(labels.addNote);
+    }
     expect(container.querySelectorAll(".cc-arev-note")).toHaveLength(12);
     expect(button(labels.addNote).disabled).toBe(true);
     expect(container.querySelector(".cc-arev-panel")?.textContent).toContain(labels.limit);
@@ -397,8 +411,7 @@ describe("result annotations", () => {
     const revise = [...container.querySelectorAll("label")].find(label => label.textContent?.includes(labels.revise))!.querySelector("input")!;
     expect(revise.disabled).toBe(true);
     expect(container.querySelector(".cc-arev-panel")?.textContent).toContain(labels.reviseOld);
-    await click(labels.addNote);
-    await setValue(find("textarea[aria-label=\"Note 1 comment\"]"), "Was this figure updated?");
+    await setValue(find(".cc-review-general"), "Was this figure updated?");
     const chats: Array<Extract<CouncilRequest, { requestId: string }>> = [];
     send = async (view, input) => {
       chats.push(input);
@@ -406,7 +419,7 @@ describe("result annotations", () => {
     };
     await click(labels.sendAsk.replace("{{n}}", "1"));
     await vi.waitFor(() => expect(chats).toHaveLength(1));
-    const expectedNotes = [{ page: 1, x: 0.5, y: 0.5, width: 0, height: 0, quote: "", comment: "Was this figure updated?" }];
+    const expectedNotes = [{ page: 1, x: 0, y: 0, width: 1, height: 1, quote: "", comment: "Was this figure updated?" }];
     expect(chats[0]).toMatchObject({
       op: "chat",
       projectId: "store",
@@ -486,23 +499,34 @@ describe("result annotations", () => {
       window.dispatchEvent(new MessageEvent("message", { data: { type: "council-pick", anchor }, source }));
     });
     await vi.waitFor(() => expect(container.querySelector("textarea[aria-label=\"Note 1 comment\"]")).not.toBeNull());
-    expect(container.querySelector(".cc-arev-panel")?.textContent).toContain("Return visits");
+    expect(find(".cc-pick").textContent).toContain("Return visits");
+    expect(find(".cc-pick textarea")).toBe(document.activeElement);
+    await setValue(find(".cc-pick textarea"), "Please check this number.");
+    await tap(".cc-pick-save");
+    expect(find(".cc-arev-panel").textContent).toContain("Return visits");
     expect(find<HTMLIFrameElement>(".cc-report-annotate").getAttribute("srcdoc")).toContain("[0.1,0.2]");
-    await setValue(find("textarea[aria-label=\"Note 1 comment\"]"), "Please check this number.");
+    await tap(".cc-review-edit");
+    const editor = find<HTMLTextAreaElement>(".cc-pick textarea");
+    await setValue(editor, "Discard this edit");
+    await act(async () => {
+      editor.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(container.querySelector(".cc-pick")).toBeNull();
+    expect(sent()).toEqual([]);
     // Ordinary browsing returns to the plain frame; switching back restores the draft.
     await click(labels.done);
     frame = find<HTMLIFrameElement>(".cc-report");
     expect(frame.getAttribute("srcdoc")).not.toContain("council-pick");
     await click(labels.annotate);
-    expect((find("textarea[aria-label=\"Note 1 comment\"]") as HTMLTextAreaElement).value).toBe("Please check this number.");
+    expect(find(".cc-arev-note").textContent).toContain("Please check this number.");
     // Leaving for chat and reopening restores the unsent draft.
     await click(labels.backToChat);
     await vi.waitFor(() => expect(container.querySelector("[data-testid=\"council-chat\"]")).not.toBeNull());
     await openEntry("Web briefing");
     await vi.waitFor(() => expect(container.querySelector(".cc-annotate, .cc-report, .cc-report-annotate")).not.toBeNull());
     await click(labels.annotate);
-    await vi.waitFor(() => expect(container.querySelector("textarea[aria-label=\"Note 1 comment\"]")).not.toBeNull());
-    expect((find("textarea[aria-label=\"Note 1 comment\"]") as HTMLTextAreaElement).value).toBe("Please check this number.");
+    await vi.waitFor(() => expect(container.querySelector(".cc-arev-note")).not.toBeNull());
+    expect(find(".cc-arev-note").textContent).toContain("Please check this number.");
     const chats: Array<Extract<CouncilRequest, { requestId: string }>> = [];
     send = async (view, input) => {
       chats.push(input);

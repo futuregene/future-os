@@ -99,7 +99,8 @@ function validDraft(key: string, value: unknown) {
     case "duty": return strings("title", "sourceId", "target", "check");
     case "review": {
       const notes = draft.notes;
-      return (draft.mode === "ask" || draft.mode === "revise") && Array.isArray(notes) && notes.length <= 12 && notes.every((note) => {
+      return (draft.general === undefined || (typeof draft.general === "string" && draft.general.length <= 600))
+        && (draft.mode === "ask" || draft.mode === "revise") && Array.isArray(notes) && notes.length <= 12 && notes.every((note) => {
         if (!note || typeof note !== "object")
           return false;
         const n = note as Record<string, unknown>;
@@ -124,8 +125,10 @@ function durable([key, { value }]: [string, Draft]) {
     const draft = value as { text: string; quotes: unknown[]; files?: unknown[] };
     return !!(draft.text || draft.quotes.length || draft.files?.length);
   }
-  if (key.startsWith("[\"review\","))
-    return ((value as { notes?: unknown[] }).notes?.length ?? 0) > 0;
+  if (key.startsWith("[\"review\",")) {
+    const draft = value as { notes?: unknown[]; general?: string };
+    return !!(draft.notes?.length || draft.general?.trim());
+  }
   if (!key.startsWith("[\"composer\","))
     return true;
   const draft = value as { text: string; accept: string; model: string; refs: unknown[]; files?: unknown[] };

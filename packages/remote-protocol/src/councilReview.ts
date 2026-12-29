@@ -94,7 +94,7 @@ export function councilReviewText(notes: CouncilNote[], mode: 'ask' | 'revise', 
 // isolated reader. It reports a selection, never an action or a destination.
 export function councilReviewHtml(html: string, notes: CouncilAnchor[] = []) {
   const data = JSON.stringify({ html, notes: notes.map(n => councilEntirePage(n) ? null : [n.x, n.y]) }).replace(/</g, '\\u003c');
-  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'; script-src 'sha256-7oIlsBHMYRRWzgpp6Nmx7HdYxbQdxj71e4oTcnPIEfI='; base-uri 'none'; form-action 'none'"><meta name="viewport" content="width=device-width, initial-scale=1"></head><body><script type="application/json" id="review-data">${data}</script><script>${bridge}</script></body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'; script-src 'sha256-R8PLpNAhpAVlnB6/n8mJYVh/C22aMcFgnYyEJY3cUes='; base-uri 'none'; form-action 'none'"><meta name="viewport" content="width=device-width, initial-scale=1"></head><body><script type="application/json" id="review-data">${data}</script><script>${bridge}</script></body></html>`;
 }
 
 const bridge = String.raw`(()=>{
@@ -107,17 +107,19 @@ for(const el of doc.querySelectorAll('*'))for(const attr of Array.from(el.attrib
 }
 for(const style of doc.head.querySelectorAll('style'))document.head.append(style);
 document.body.replaceWith(doc.body);const body=document.body;
-const style=document.createElement('style');style.textContent='html{cursor:crosshair}body *{cursor:crosshair!important}body *:hover:not(:has(*:hover)){outline:2px dashed #077d75!important;outline-offset:2px}';document.head.append(style);
+const style=document.createElement('style');style.textContent='html{cursor:crosshair}body *{cursor:crosshair!important}body:not([data-picking]) *:hover:not(:has(*:hover)){outline:2px dashed #077d75!important;outline-offset:2px}';document.head.append(style);
 const size=()=>[Math.max(1,document.documentElement.scrollWidth,body.scrollWidth),Math.max(1,document.documentElement.scrollHeight,body.scrollHeight)];
 const pins=notes.map((point,i)=>{if(!point)return null;const pin=document.createElement('span');pin.textContent=String(i+1);pin.style.cssText='position:absolute;z-index:2147483646;pointer-events:none;background:#04665e;color:white;border:2px solid white;border-radius:100%;font:600 12px/20px system-ui;width:20px;text-align:center;box-shadow:0 2px 6px #0004';document.documentElement.append(pin);return pin});
 const fit=()=>{const [w,h]=size();pins.forEach((p,i)=>{if(!p)return;p.style.left=Math.max(1,Math.min(w-25,notes[i][0]*w-24))+'px';p.style.top=Math.max(1,Math.min(h-25,notes[i][1]*h-9))+'px'});send({type:'futureos-report-height',height:h})};
 addEventListener('load',fit);addEventListener('resize',fit);if(window.ResizeObserver)new ResizeObserver(fit).observe(body);fit();
 addEventListener('submit',e=>e.preventDefault(),true);
+addEventListener('pointermove',()=>body.removeAttribute('data-picking'),true);
 addEventListener('click',e=>{e.preventDefault();e.stopPropagation();const el=e.target;if(!(el instanceof Element)||!body.contains(el))return;
  const path=[];for(let t=el;t&&t!==body;t=t.parentElement){let i=1;for(let s=t.previousElementSibling;s;s=s.previousElementSibling)i++;path.unshift(t.localName+':nth-child('+i+')')}
  const selector=['body',...path].join('>');if(selector.length>512)return;
  const rect=el.getBoundingClientRect(),[w,h]=size(),clamp=n=>Math.max(0,Math.min(1,n)),x=clamp((rect.left+scrollX)/w),y=clamp((rect.top+scrollY)/h);
  const quote=Array.from((el.innerText||el.textContent||el.getAttribute('alt')||'').trim().replace(/\s+/g,' ')).slice(0,300).join('');
+ body.setAttribute('data-picking','');
  send({type:'council-pick',anchor:{page:1,selector,quote,x,y,width:Math.min(1-x,clamp(rect.width/w)),height:Math.min(1-y,clamp(rect.height/h))}})
 },true);
 })()`;

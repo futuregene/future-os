@@ -1,17 +1,20 @@
 import type { CouncilAnchor, CouncilDocument, CouncilEntry, CouncilMutation, CouncilNote, CouncilPreview, CouncilVersion } from "@future-os/remote-protocol";
 import type { KeyboardEvent, PointerEvent, ReactNode } from "react";
 import type { Desk } from "./navigation";
-import { councilAnchor, councilDocument, councilReviewHtml, councilReviewText } from "@future-os/remote-protocol";
+import type { Pick } from "./ReviewPopover";
+import { councilAnchor, councilDocument, councilEntirePage, councilGeneralNote, councilReviewBatch, councilReviewHtml } from "@future-os/remote-protocol";
 import { ChevronLeft, ChevronRight, LoaderCircle, MessageCircle, PenLine, Plus, Send, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { PAGES_MIME } from "./proof";
+import { ReviewPopover } from "./ReviewPopover";
 import { useCouncilDraft } from "./useCouncil";
 import "./artifact-review.css";
 
 export interface ReviewDraft {
   mode: "ask" | "revise";
   notes: CouncilNote[];
+  general?: string;
 }
 
 const emptyDraft: ReviewDraft = { mode: "ask", notes: [] };
@@ -70,9 +73,7 @@ function AnnotateFrame({ title, html, pins, onPick }: {
   const pickRef = useRef(onPick);
   pickRef.current = onPick;
   const src = useMemo(() => {
-    const points = JSON.parse(pins) as [number, number, number][];
-    const anchors: CouncilAnchor[] = points.map(([page, x, y]) => ({ page, x, y, width: 0, height: 0, quote: "" }));
-    return councilReviewHtml(html, anchors);
+    return councilReviewHtml(html, JSON.parse(pins) as CouncilAnchor[]);
   }, [html, pins]);
   useEffect(() => {
     function message(event: MessageEvent) {
@@ -104,18 +105,19 @@ function AnnotateFrame({ title, html, pins, onPick }: {
   );
 }
 
-function PagedArtifact({ doc, pageIndex, onPage, annotating, notes, onPick }: {
+function PagedArtifact({ doc, pageIndex, onPage, annotating, notes, onPick, picking }: {
   doc: CouncilDocument;
   pageIndex: number;
   onPage: (index: number) => void;
   annotating: boolean;
+  picking: boolean;
   notes: CouncilNote[];
   onPick: (anchor: CouncilAnchor) => void;
 }) {
   const { t } = useTranslation("council");
   const [drag, setDrag] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
   const page = doc.pages[pageIndex]!;
-  const marks = notes.map((note, index) => ({ note, index })).filter(({ note }) => note.page === pageIndex + 1);
+  const marks = notes.map((note, index) => ({ note, index })).filter(({ note }) => note.page === pageIndex + 1 && !councilEntirePage(note));
 
   function pointerAt(event: PointerEvent<HTMLDivElement>) {
     const rect = event.currentTarget.getBoundingClientRect();
@@ -190,11 +192,11 @@ function PagedArtifact({ doc, pageIndex, onPage, annotating, notes, onPick }: {
         <span className="cc-doc-format">{doc.format.toUpperCase()}</span>
         <span className="cc-doc-name" title={doc.name}>{doc.name}</span>
         <div className="cc-doc-nav">
-          <button type="button" aria-label={t("margins.prevPage")} title={t("margins.prevPage")} disabled={pageIndex <= 0} onClick={() => onPage(pageIndex - 1)}>
+          <button type="button" aria-label={t("margins.prevPage")} title={t("margins.prevPage")} disabled={picking || pageIndex <= 0} onClick={() => onPage(pageIndex - 1)}>
             <ChevronLeft size={16} />
           </button>
           <span className="cc-doc-count" aria-live="polite">{t("margins.pageOf", { n: pageIndex + 1, total: doc.pages.length })}</span>
-          <button type="button" aria-label={t("margins.nextPage")} title={t("margins.nextPage")} disabled={pageIndex >= doc.pages.length - 1} onClick={() => onPage(pageIndex + 1)}>
+          <button type="button" aria-label={t("margins.nextPage")} title={t("margins.nextPage")} disabled={picking || pageIndex >= doc.pages.length - 1} onClick={() => onPage(pageIndex + 1)}>
             <ChevronRight size={16} />
           </button>
         </div>
@@ -267,73 +269,57 @@ export function ArtifactReader({ desk, entry, preview, canRevise = true, compact
   const [pageIndex, setPageIndex] = useState(0);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
-  const [focusNote, setFocusNote] = useState<number>();
-  const noteInputsRef = useRef<Array<HTMLTextAreaElement | null>>([]);
+  const [pick, setPick] = useState<Pick>();
+  const listRef = useRef<HTMLOListElement>(null);
+  const generalRef = useRef<HTMLTextAreaElement>(null);
+  const safePage = doc ? Math.min(pageIndex, doc.pages.length - 1) : 0;
+  const general = draft.general ?? "";
+  const limit = notes.length >= MAX_NOTES;
+  const busy = sending || !!pick;
 
   useEffect(() => {
     setAnnotating(false);
     setPageIndex(0);
     setSending(false);
     setError("");
-    setFocusNote(undefined);
+    setPick(undefined);
   }, [draftKey]);
 
   useEffect(() => {
-    if (doc && pageIndex >= doc.pages.length)
-      setPageIndex(0);
-  }, [doc, pageIndex]);
+    const list = listRef.current;
+    if (list)
+      list.scrollTop = list.scrollHeight;
+  }, [notes.length]);
 
-  useEffect(() => {
-    if (focusNote !== undefined) {
-      noteInputsRef.current[focusNote]?.focus();
-      setFocusNote(undefined);
-    }
-  }, [focusNote, notes.length]);
-
-  const pinKey = JSON.stringify(notes.map(note => [note.page, note.x, note.y]));
+  // Only coordinates go into the untrusted report frame, never comments.
+  const pinKey = JSON.stringify(notes.map(n => councilEntirePage(n) ? councilGeneralNote(n.page, "") : { page: n.page, x: n.x, y: n.y }));
 
   function addNote(anchor: CouncilAnchor) {
-    if (notes.length >= MAX_NOTES)
+    if (!busy && !limit)
+      setPick({ anchor, comment: "" });
+  }
+
+  function saveNote(comment: string) {
+    if (!pick || sending)
       return;
-    const note: CouncilNote = {
-      page: anchor.page,
-      x: clamp01(anchor.x),
-      y: clamp01(anchor.y),
-      width: clamp01(anchor.width),
-      height: clamp01(anchor.height),
-      quote: [...anchor.quote].slice(0, 300).join(""),
-      ...(anchor.selector !== undefined && { selector: anchor.selector }),
-      comment: "",
-    };
-    update({ ...draft, notes: [...notes, note] });
-    setFocusNote(notes.length);
+    const note = { ...pick.anchor, comment };
+    update({ ...draft, notes: pick.index === undefined ? [...notes, note] : notes.map((n, i) => i === pick.index ? note : n) });
+    setPick(undefined);
   }
 
-  function editNote(index: number, comment: string) {
-    update({ ...draft, notes: notes.map((note, i) => i === index ? { ...note, comment: comment.slice(0, 600) } : note) });
-  }
-
-  function removeNote(index: number) {
-    update({ ...draft, notes: notes.filter((_, i) => i !== index) });
-  }
-
-  function jumpNote(index: number) {
-    const note = notes[index];
-    if (!note)
+  function editNote(note: CouncilNote, index: number) {
+    if (busy)
       return;
-    if (pages && doc)
-      setPageIndex(Math.min(doc.pages.length - 1, Math.max(0, note.page - 1)));
-    setFocusNote(index);
+    setPageIndex(note.page - 1);
+    setPick({ index, anchor: note, comment: note.comment });
   }
 
-  function addGeneral() {
-    addNote({ page: pages ? Math.min(pageIndex, (doc?.pages.length ?? 1) - 1) + 1 : 1, x: 0.5, y: 0.5, width: 0, height: 0, quote: "" });
-  }
-
-  const trimmed = notes.map(note => ({ ...note, comment: note.comment.trim() }));
-  const complete = trimmed.length > 0 && trimmed.every(note => note.comment.length > 0 && chars(note.comment) <= 600);
+  // Match Apps: an unsaved overall comment also goes with the batch. Never
+  // include an open element editor until the user explicitly adds it.
   const zh = i18n.language.toLowerCase().startsWith("zh");
-  const text = complete ? councilReviewText(trimmed, mode, zh) : "";
+  const trimmed = notes.map(note => ({ ...note, comment: note.comment.trim() }));
+  const { notes: batch, text } = councilReviewBatch(trimmed, general, safePage + 1, mode, zh);
+  const complete = batch.length > 0 && batch.length <= MAX_NOTES && batch.every(note => note.comment.length > 0 && chars(note.comment) <= 600);
   const change: CouncilMutation | undefined = supported && chat && complete && entry.runId
     ? {
         op: "chat",
@@ -349,12 +335,12 @@ export function ArtifactReader({ desk, entry, preview, canRevise = true, compact
           runId: entry.runId,
           artifactId: preview.id,
           digest: preview.digest,
-          notes: trimmed,
+          notes: batch,
         },
       }
     : undefined;
   const locked = !!change && board.locked(change);
-  const canSend = !!change && complete && !sending && !board.busy && board.writable && board.canSend && !board.problem && !!entry.runId && !locked;
+  const canSend = !!change && complete && !busy && !board.busy && board.writable && board.canSend && !board.problem && !!entry.runId && !locked;
 
   async function send() {
     if (!change || !canSend)
@@ -384,8 +370,6 @@ export function ArtifactReader({ desk, entry, preview, canRevise = true, compact
   if (pages && !doc)
     return <p role="alert">{t("invalidPreview")}</p>;
 
-  const safePage = doc ? Math.min(pageIndex, doc.pages.length - 1) : 0;
-
   const bar = supported
     ? (
         <div className="cc-arev-bar">
@@ -393,7 +377,7 @@ export function ArtifactReader({ desk, entry, preview, canRevise = true, compact
             type="button"
             className="cc-sub cc-arev-toggle"
             aria-pressed={annotating}
-            disabled={sending}
+            disabled={busy}
             onClick={() => {
               setError("");
               setAnnotating(value => !value);
@@ -403,6 +387,7 @@ export function ArtifactReader({ desk, entry, preview, canRevise = true, compact
             {annotating ? t("margins.done") : t("margins.annotate")}
           </button>
           {!!notes.length && <small className="cc-arev-count">{t("margins.noteCount", { n: notes.length, max: MAX_NOTES })}</small>}
+          {annotating && <small className="cc-arev-hint">{t(pages ? "margins.pickPage" : "margins.pickHtml")}</small>}
           {!canRevise && <small className="cc-arev-version">{t("margins.oldOnly")}</small>}
         </div>
       )
@@ -410,104 +395,80 @@ export function ArtifactReader({ desk, entry, preview, canRevise = true, compact
 
   const panel = annotating && supported && (
     <aside className="cc-arev-panel" aria-label={t("margins.panel")}>
-      <div className="cc-arev-panel-head">
-        <strong>{t("margins.drafts")}</strong>
-        <small aria-live="polite">
-          {notes.length}
-          /
-          {MAX_NOTES}
-        </small>
-      </div>
-      <fieldset className="cc-arev-modes">
-        <legend>{t("margins.purpose")}</legend>
-        <label>
-          <input type="radio" name={`cc-review-mode:${draftKey}`} checked={mode === "ask"} disabled={sending} onChange={() => update({ ...draft, mode: "ask" })} />
-          <span>
-            <b>{t("margins.ask")}</b>
-            <small>{t("margins.askHint")}</small>
-          </span>
-        </label>
-        <label>
-          <input type="radio" name={`cc-review-mode:${draftKey}`} checked={mode === "revise"} disabled={!canRevise || sending} onChange={() => update({ ...draft, mode: "revise" })} />
-          <span>
-            <b>{t("margins.revise")}</b>
-            <small>{t(!canRevise ? "margins.reviseOld" : "margins.reviseHint")}</small>
-          </span>
-        </label>
-      </fieldset>
-      {!notes.length && <p className="cc-arev-hint">{t(pages ? "margins.pickPage" : "margins.pickHtml")}</p>}
       {!!notes.length && (
-        <ol className="cc-arev-notes">
+        <ol className="cc-arev-notes" ref={listRef} aria-label={t("margins.drafts")}>
           {notes.map((note, index) => (
             <li key={JSON.stringify([note.page, note.x, note.y, note.selector, notes.slice(0, index).filter(n => n.page === note.page && n.x === note.x && n.y === note.y && n.selector === note.selector).length])} className="cc-arev-note">
-              <div className="cc-arev-note-head">
+              <button
+                type="button"
+                className="cc-review-edit"
+                aria-label={t("margins.edit", { n: index + 1 })}
+                title={note.comment}
+                disabled={busy}
+                onClick={() => editNote(note, index)}
+              >
                 <span className="cc-arev-num">{index + 1}</span>
-                <button
-                  type="button"
-                  className="cc-arev-loc"
-                  title={t("margins.jump")}
-                  disabled={sending}
-                  onClick={() => jumpNote(index)}
-                >
-                  {pages ? t("margins.pageLoc", { page: note.page }) : t("margins.htmlLoc")}
-                  {" · "}
-                  {`${Math.round(note.x * 100)}%, ${Math.round(note.y * 100)}%`}
-                </button>
-                <button
-                  type="button"
-                  className="cc-arev-remove"
-                  aria-label={t("margins.remove", { n: index + 1 })}
-                  title={t("margins.remove", { n: index + 1 })}
-                  disabled={sending}
-                  onClick={() => removeNote(index)}
-                >
-                  <X size={14} />
-                </button>
-              </div>
-              {!!note.quote && (
-                <small className="cc-arev-quote" title={note.quote}>
-                  “
-                  {note.quote}
-                  ”
-                </small>
-              )}
-              <textarea
-                ref={(node) => {
-                  noteInputsRef.current[index] = node;
-                }}
-                aria-label={t("margins.comment", { n: index + 1 })}
-                placeholder={t("margins.commentHint")}
-                rows={2}
-                maxLength={600}
-                value={note.comment}
-                disabled={sending}
-                onChange={event => editNote(index, event.target.value)}
-              />
+                <span className="cc-review-label" dir="auto">{pages ? t("margins.pageLoc", { page: note.page }) : note.quote || t(councilEntirePage(note) ? "margins.general" : "margins.htmlLoc")}</span>
+                <span className="cc-review-text" dir="auto">{note.comment || t("margins.fill")}</span>
+              </button>
+              <button type="button" disabled={busy} aria-label={t("margins.remove", { n: index + 1 })} className="cc-arev-remove" onClick={() => update({ ...draft, notes: notes.filter((_, i) => i !== index) })}>
+                <X size={14} />
+              </button>
             </li>
           ))}
         </ol>
       )}
-      {notes.length >= MAX_NOTES && <small className="cc-arev-limit" role="status">{t("margins.limit")}</small>}
-      <div className="cc-arev-add-row">
-        <button type="button" className="cc-link cc-arev-add" disabled={notes.length >= MAX_NOTES || sending} onClick={addGeneral}>
-          <Plus size={14} />
-          {t("margins.addNote")}
+      <div className="cc-review-input">
+        <textarea
+          className="cc-review-general"
+          ref={generalRef}
+          aria-label={t("margins.general")}
+          rows={2}
+          maxLength={600}
+          placeholder={t("margins.generalHint")}
+          value={general}
+          disabled={busy}
+          onChange={e => update({ ...draft, general: e.target.value })}
+        />
+        <button
+          type="button"
+          className="cc-sub cc-arev-add"
+          title={t("margins.addNote")}
+          aria-label={t("margins.addNote")}
+          disabled={busy || limit || !general.trim()}
+          onClick={() => {
+            update({ ...draft, notes: [...notes, councilGeneralNote(safePage + 1, general)], general: "" });
+            generalRef.current?.focus();
+          }}
+        >
+          <Plus size={15} />
+          {t("margins.add")}
         </button>
       </div>
-      {!!notes.length && !complete && <small className="cc-arev-hint">{t("margins.fill")}</small>}
-      {!!error && <small role="alert" className="cc-warn cc-arev-error">{error}</small>}
       <div className="cc-arev-send-row">
-        <button type="button" className="cc-primary cc-arev-send" disabled={!canSend} onClick={() => void send()}>
-          {sending ? <LoaderCircle size={15} className="animate-spin" aria-hidden="true" /> : mode === "revise" ? <PenLine size={15} /> : <Send size={15} />}
-          {sending ? t("margins.sending") : mode === "revise" ? t("margins.sendRevise", { n: notes.length }) : t("margins.sendAsk", { n: notes.length })}
-        </button>
+        <fieldset className="cc-arev-modes" aria-label={t("margins.purpose")}>
+          <label title={t("margins.askHint")}>
+            <input type="radio" name={`cc-review-mode:${draftKey}`} checked={mode === "ask"} disabled={busy} onChange={() => update({ ...draft, mode: "ask" })} />
+            {t("margins.ask")}
+          </label>
+          <label title={t(!canRevise ? "margins.reviseOld" : "margins.reviseHint")}>
+            <input type="radio" name={`cc-review-mode:${draftKey}`} checked={mode === "revise"} disabled={!canRevise || busy} onChange={() => update({ ...draft, mode: "revise" })} />
+            {t("margins.revise")}
+          </label>
+        </fieldset>
         {desk.chat && (
-          <button type="button" className="cc-sub cc-arev-chat" disabled={sending} onClick={() => desk.chat?.()}>
-            <MessageCircle size={15} />
-            {t("margins.backToChat")}
+          <button type="button" className="cc-sub cc-arev-chat" title={t("margins.backToChat")} aria-label={t("margins.backToChat")} disabled={busy} onClick={() => desk.chat?.()}>
+            <MessageCircle size={16} />
           </button>
         )}
+        <button type="button" className="cc-primary cc-arev-send" disabled={!canSend} onClick={() => void send()}>
+          {sending ? <LoaderCircle size={15} className="animate-spin" /> : <Send size={15} />}
+          {sending ? t("margins.sending") : mode === "revise" ? t("margins.sendRevise", { n: batch.length }) : t("margins.sendAsk", { n: batch.length })}
+        </button>
       </div>
+      {!canRevise && <small>{t("margins.reviseOld")}</small>}
+      {limit && <small role="status">{t("margins.limit")}</small>}
+      {error && <small role="alert" className="cc-arev-error cc-warn">{error}</small>}
       {!board.canSend && <small className="cc-arev-hint">{t("margins.offline")}</small>}
     </aside>
   );
@@ -527,6 +488,7 @@ export function ArtifactReader({ desk, entry, preview, canRevise = true, compact
         annotating={supported && annotating}
         notes={notes}
         onPick={addNote}
+        picking={busy}
       />
     );
   }
@@ -541,7 +503,10 @@ export function ArtifactReader({ desk, entry, preview, canRevise = true, compact
     <div className={`cc-arev${annotating ? " is-annotating" : ""}${compact ? " cc-arev-compact" : ""}`}>
       {bar}
       <div className="cc-arev-body">
-        <div className="cc-arev-main">{content}</div>
+        <div className="cc-arev-main">
+          {content}
+          {pick && annotating && supported && <ReviewPopover pick={pick} number={(pick.index ?? notes.length) + 1} onSave={saveNote} onCancel={() => setPick(undefined)} />}
+        </div>
         {panel}
       </div>
     </div>

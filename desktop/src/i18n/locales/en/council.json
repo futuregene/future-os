@@ -804,7 +804,7 @@
     "noteCount": "{{n}}/{{max}} notes",
     "oldOnly": "Older version · questions only",
     "panel": "Annotation drafts",
-    "drafts": "Drafts",
+    "drafts": "Added notes",
     "purpose": "Send to Council chat as",
     "ask": "Ask a question",
     "askHint": "Answers only. Nothing is changed.",
@@ -813,7 +813,6 @@
     "reviseOld": "Switch to the latest version to request changes.",
     "pickPage": "Drag an area or click a point on the page to add a note.",
     "pickHtml": "Click an element in the report to add a note.",
-    "jump": "Go to this note",
     "pageLoc": "Page {{page}}",
     "htmlLoc": "Element",
     "remove": "Remove note {{n}}",
@@ -842,6 +841,12 @@
     "versionShort": "v{{n}}",
     "versionLabel": "Version {{n}}, {{date}}",
     "versionLabelLatest": "Version {{n}}, {{date}}, latest",
-    "versionTitle": "Version {{n}} of {{latest}}"
+    "versionTitle": "Version {{n}} of {{latest}}",
+    "general": "General note",
+    "generalHint": "Add an overall comment, or select another item above…",
+    "add": "Add",
+    "edit": "Edit note {{n}}",
+    "save": "Save",
+    "cancel": "Cancel"
   }
 }
