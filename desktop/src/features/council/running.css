@@ -72,33 +72,56 @@
   font-weight: 550;
 }
 .cc-planet:is(:hover, :focus-visible) .cc-planet-orb { outline: 2px solid var(--planet); outline-offset: .28rem; }
-.cc-orbit-more { justify-content: center; margin-block: 1rem; }
-.cc .cc-orbit-more button { max-width: 100%; min-height: 2.75rem; padding-inline: .75rem; color: var(--cc-action); }
+.cc-orbit-track {
+  display: grid;
+  width: 100%;
+  grid-template-columns: repeat(auto-fit, minmax(min(9rem, 100%), 1fr));
+  gap: 1rem;
+  justify-items: center;
+}
 
-/* Small panes and older webviews retain the same controls in a static stack. */
-@supports (offset-path: ellipse(33% 34% at center)) {
-  @container (min-width: 23rem) {
-    .cc-orbit-sky::before, .cc-orbit-sky::after {
-      content: "";
-      position: absolute;
-      z-index: -1;
-      border-radius: 50%;
-      inset: 16% 17%;
+/* Each track owns its motion path. Narrow panes keep the static grid above. */
+@supports (offset-path: ellipse(50% 50% at center)) {
+  @container (min-width: 32rem) {
+    .cc-orbit-sky { gap: 7rem; padding-block: 4rem; }
+    .cc-orbit-core { grid-area: 1 / 1; }
+    .cc-orbit-track {
+      position: relative;
+      grid-column: 1;
+      width: min(72%, 54rem);
+      height: clamp(22rem, 40vh, 28rem);
       border: 1px solid color-mix(in srgb, var(--color-accent) 27%, transparent);
+      border-radius: 50%;
+      pointer-events: none;
     }
-    .cc-orbit-sky::after { inset: 8% 10%; border-style: dashed; opacity: .5; }
+    .cc-orbit-core + .cc-orbit-track { grid-row: 1; }
     .cc .cc-planet {
       position: absolute;
+      pointer-events: auto;
       overflow: visible;
       inset: 0 auto auto 0;
-      width: min(28%, 9rem);
-      offset-path: ellipse(33% 34% at center);
+      width: min(21cqw, 9rem);
+      offset-path: ellipse(50% 50% at center);
       offset-rotate: 0deg;
       animation: cc-revolve 72s linear infinite paused;
     }
     @media (prefers-reduced-motion: no-preference) {
       .cc-orbit[data-moving="true"] .cc-orbit-sky:not(:focus-within, :has(.cc-planet:hover)) .cc-planet { animation-play-state: running; }
     }
+  }
+  /* Leave room for both labels and orbs between concentric paths. */
+  @container (min-width: 54rem) {
+    .cc-orbit-track:nth-child(2):not(:last-child) {
+      width: calc(min(100% - 10rem, 64rem) - 20rem);
+      height: 18rem;
+    }
+    .cc-orbit-track:nth-child(3) {
+      grid-row: 1;
+      width: min(100% - 10rem, 64rem);
+      height: 35rem;
+      border-style: dashed;
+    }
+    .cc-orbit-track:nth-child(2):not(:last-child) .cc-planet { width: 7rem; }
   }
 }
 @keyframes cc-revolve { to { offset-distance: 100%; } }

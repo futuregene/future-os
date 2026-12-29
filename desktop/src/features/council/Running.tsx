@@ -18,21 +18,25 @@ const focused = () => document.hasFocus();
 export function Running({ desk, sessions, visible }: { desk: Desk; sessions?: CouncilSession[]; visible: boolean }) {
   const { t } = useTranslation("council");
   const foreground = useSyncExternalStore(watchFocus, focused);
-  // Share one period so the labels never overtake one another. Keep the
-  // remaining sessions as stationary, equally accessible shortcuts.
-  const planets = sessions?.slice(0, 4) ?? [];
-  function shortcut(session: CouncilSession, index: number, moving: boolean) {
+  // Balance the rings so a ninth session doesn't orbit alone.
+  const planets = sessions ?? [];
+  const count = Math.ceil(planets.length / 8);
+  const tracks = Array.from({ length: count }, (_, i) => planets.slice(
+    Math.floor(i * planets.length / count),
+    Math.floor((i + 1) * planets.length / count),
+  ));
+  function planet(session: CouncilSession, phase: number) {
     const title = session.title.trim() || session.id;
     return (
       <button
         type="button"
         key={session.id}
-        className={moving ? "cc-planet" : "cc-link"}
-        style={moving ? { animationDelay: `${-72 * (index / planets.length + 0.08)}s` } : undefined}
+        className="cc-planet"
+        style={{ animationDelay: `${-72 * phase}s` }}
         title={title}
         onClick={() => desk.go({ kind: "session", id: session.id })}
       >
-        {moving && <span aria-hidden="true" className="cc-planet-orb" />}
+        <span aria-hidden="true" className="cc-planet-orb" />
         <span dir="auto">{title}</span>
       </button>
     );
@@ -53,11 +57,12 @@ export function Running({ desk, sessions, visible }: { desk: Desk; sessions?: Co
           </button>
           {sessions?.length === 0 && <p>{t("orbit.empty")}</p>}
         </div>
-        {planets.map((session, i) => shortcut(session, i, true))}
+        {tracks.map((track, ring) => (
+          <div className="cc-orbit-track" key={track[0]!.id}>
+            {track.map((session, i) => planet(session, (i + (ring % 2) * 0.5) / track.length + 0.08))}
+          </div>
+        ))}
       </div>
-      {sessions && sessions.length > planets.length && (
-        <div className="cc-row cc-orbit-more">{sessions.slice(planets.length).map((session, i) => shortcut(session, i, false))}</div>
-      )}
     </section>
   );
 }
