@@ -172,7 +172,6 @@ export function Today({ desk, navigate, reading }: ListProps) {
           {!!decisions.length && <button type="button" onClick={() => go({ kind: "review", questions: decisions })}>{t("decisionCount", { n: decisions.length })}</button>}
           {!!invites.length && <button type="button" onClick={() => go({ kind: "review", questions: invites })}>{t("inviteCount", { n: invites.length })}</button>}
           {!!approvals.length && <button type="button" onClick={() => go({ kind: "activity" })}>{t("approvalCount", { n: approvals.length })}</button>}
-          {exception && <button type="button" className="cc-warn" onClick={() => go({ kind: "activity" })}>{t("exceptions")}</button>}
           {!!deferred && <button type="button" onClick={() => navigate("all")}>{t("deferred", { n: deferred })}</button>}
           {quiet && <span>{t("quietHint")}</span>}
           {offline && <span>{t("draftOnly")}</span>}

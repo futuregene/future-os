@@ -386,7 +386,6 @@
     "empty": "暂时没有正在运行的工作。"
   },
   "activityUnknown": "数量未知",
-  "exceptions": "有工作失败或状态待核对",
   "activity": "运行中",
   "settings": "军机处设置",
   "exit": "退出军机处",
