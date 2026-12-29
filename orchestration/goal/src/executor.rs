@@ -65,12 +65,87 @@ pub fn is_rate_limit_error(error: Option<&str>) -> bool {
         None => false,
         Some(e) => {
             let lower = e.to_lowercase();
-            lower.contains("429")
+            has_http_status(&lower, &["429"])
+                || lower.contains("too many requests")
                 || lower.contains("rate limit")
                 || lower.contains("rate-limited")
                 || lower.contains("overloaded")
         }
     }
+}
+
+/// HTTP failures are provider signals, not arbitrary numbers in tool output.
+pub(crate) fn is_gateway_error(error: Option<&str>) -> bool {
+    let Some(error) = error else { return false };
+    let lower = error.to_ascii_lowercase();
+    if ["bad gateway", "gateway timeout", "service unavailable"]
+        .iter()
+        .any(|s| lower.contains(s))
+    {
+        return true;
+    }
+    has_http_status(&lower, &["500", "502", "503", "504", "529"])
+}
+
+fn has_http_status(lower: &str, statuses: &[&str]) -> bool {
+    lower
+        .match_indices(|c: char| c.is_ascii_digit())
+        .any(|(i, _)| {
+            let code = &lower[i..];
+            let prefix = lower[..i].trim_end_matches([' ', ':', '=', '(', '[', '"']);
+            statuses.iter().any(|n| code.starts_with(n))
+                && !code.as_bytes().get(3).is_some_and(u8::is_ascii_digit)
+                && (prefix.is_empty()
+                    || [
+                        "http",
+                        "http/1.1",
+                        "http/2",
+                        "status",
+                        "status code",
+                        "upstream",
+                        "status_code",
+                        "http error",
+                    ]
+                    .iter()
+                    .any(|p| prefix.ends_with(p)))
+        })
+}
+
+pub(crate) fn is_compaction_error(error: Option<&str>) -> bool {
+    let Some(error) = error else { return false };
+    let lower = error.to_ascii_lowercase();
+    // A session rotation must never bypass a budget or a cancellation.
+    if [
+        "budget exceeded",
+        "cancelled",
+        "canceled",
+        "compaction durability",
+    ]
+    .iter()
+    .any(|m| lower.contains(m))
+    {
+        return false;
+    }
+    [
+        "compaction_previous_failed",
+        "compaction_failed",
+        "compaction failed",
+        "failed to compact",
+        "compaction summary failed",
+        "context compaction found no valid journal boundary",
+        "context compaction produced an empty summary",
+        "context compaction made no token progress",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker))
+}
+
+/// An accepted run must not be re-prompted merely because its result is unavailable.
+pub(crate) const UNRESOLVED_RUN: &str = "[run_requires_review]";
+
+pub(crate) fn requires_review(error: Option<&str>) -> bool {
+    // Legacy attach errors predate the explicit marker.
+    error.is_some_and(|e| e.contains(UNRESOLVED_RUN) || e.contains("Failed to attach to run "))
 }
 
 /// Whether a turn's error is an upstream transport failure — the provider or
@@ -102,6 +177,8 @@ pub fn is_transport_error(error: Option<&str>) -> bool {
         "broken pipe",
         "reset by peer",
         "event stream gap",
+        UNRESOLVED_RUN,
+        "failed to attach to run",
         // The agent host itself went away (restart / crash): the run is gone
         // with it. Same policy — the turn is infra, not a bad plan.
         "agent restarted",
@@ -111,7 +188,7 @@ pub fn is_transport_error(error: Option<&str>) -> bool {
         None => false,
         Some(e) => {
             let lower = e.to_lowercase();
-            MARKERS.iter().any(|marker| lower.contains(marker))
+            is_gateway_error(error) || MARKERS.iter().any(|marker| lower.contains(marker))
         }
     }
 }
@@ -121,7 +198,7 @@ pub fn is_transport_error(error: Option<&str>) -> bool {
 /// science failure — the loop backs off / lets the orchestrator relaunch,
 /// and must never burn the repair budget or replan for them.
 pub fn is_infra_recoverable_error(error: Option<&str>) -> bool {
-    is_rate_limit_error(error) || is_transport_error(error)
+    is_rate_limit_error(error) || is_transport_error(error) || is_compaction_error(error)
 }
 
 /// Classify a turn's failure into the writeback ledger (A). Backward-compat:
@@ -414,7 +491,7 @@ pub async fn execute_turn(
             let _ = writeln!(f, "{header}");
         }
     }
-    let summary: RunSummary = match client
+    let mut summary: RunSummary = match client
         .run_turn(session_id, &run_id, live_path.as_deref(), progress)
         .await
     {
@@ -445,6 +522,9 @@ pub async fn execute_turn(
     // or restarting agent). Losing the delta is acceptable; losing the turn is
     // not, so fall back to "nothing spent" instead of propagating.
     let after = client.session_totals(session_id).await.unwrap_or(before);
+    if requires_review(summary.error.as_deref()) {
+        summary.terminal_state = "error".into();
+    }
     let terminal_state = summary.terminal_state.clone();
 
     // The completion text as the agent produced it (bounded upstream by the
