@@ -74,6 +74,8 @@ tauri-build = { version = "2.7.6", features = [], optional = true }
 
 [dependencies]
 tracing.workspace = true
+log = "0.4"
+tracing-log = "0.2"
 future-logging = { path = "../../packages/logging" }
 future-host = { path = "../../host" }
 # Shared agent wire contract (proto codegen + typed/JSON decode; typed-RPC

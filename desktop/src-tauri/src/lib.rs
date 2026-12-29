@@ -76,6 +76,7 @@ mod tasks;
 mod terminal;
 #[cfg(all(feature = "gui", target_os = "windows"))]
 mod tray;
+mod webview2_log;
 #[cfg(all(feature = "gui", target_os = "windows"))]
 mod window_caption;
 #[cfg(all(feature = "gui", target_os = "windows"))]
@@ -1166,6 +1167,9 @@ mod gui {
 
     /// Start the window. Mobile enters through [`run`] as well.
     pub fn run_with() -> Result<(), AppError> {
+        // Wrap the global `log` logger before tracing is prepared, so wry's
+        // per-eval WebView2 failures are collapsed instead of flooding the log.
+        crate::webview2_log::install();
         // Arm the stall watchdog before the first thing that can block. A launch
         // wedged in the kernel cannot be interrupted, but it can be *named*: the
         // report lands in the host log (and stderr) once the budget expires,
