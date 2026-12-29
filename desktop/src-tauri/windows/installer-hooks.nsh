@@ -13,8 +13,6 @@ Var FutureOSRestoreFailed
 !endif
 ; Tauri includes hooks BEFORE MUI_LANGUAGE defines LANG_*; use Windows LCIDs.
 
-LangString FutureOSInstallRunning 1033 "FutureOS is still running in:$\r$\n$INSTDIR$\r$\n$\r$\nThe background service (future.exe, or legacy future-agent.exe) can keep running after the window closes. Setup must close this installation's desktop and any verified Agent using the same FutureOS data before continuing.$\r$\n$\r$\nSave your work and wait for tasks to finish. Closing an Agent, including one from another installation directory, will interrupt its tasks and sessions.$\r$\n$\r$\nYes: close the old programs and continue.$\r$\nNo: check again after you close them yourself.$\r$\nCancel: stop setup without replacing files."
-LangString FutureOSInstallRunning 2052 "以下目录中的 FutureOS 仍在运行：$\r$\n$INSTDIR$\r$\n$\r$\n关闭窗口后，后台服务（future.exe，旧版为 future-agent.exe）可能仍在运行。安装前需要关闭此目录中的桌面程序，以及使用同一 FutureOS 数据目录且身份已核实的 Agent。$\r$\n$\r$\n请先保存工作，等待任务完成。关闭 Agent（包括其他安装目录中的 Agent）会中断它正在执行的任务和会话。$\r$\n$\r$\n是：关闭旧程序并继续安装。$\r$\n否：我自行关闭后，再检查一次。$\r$\n取消：停止安装，不替换程序文件。"
 LangString FutureOSInstallLocked 1033 "FutureOS files are still in use:$\r$\n$INSTDIR$\r$\n$\r$\nExit FutureOS from the system tray and close its terminals. If necessary, open Task Manager > Details and end future.exe / futureos.exe (legacy: future-agent.exe / future-desktop.exe) belonging to this directory (this interrupts their tasks). Then click Retry.$\r$\n$\r$\nIf the problem persists, cancel setup, restart Windows, and run setup before opening FutureOS. Cancel stops setup without replacing files."
 LangString FutureOSInstallLocked 2052 "以下目录中的程序文件仍被占用：$\r$\n$INSTDIR$\r$\n$\r$\n请退出托盘中的 FutureOS 并关闭相关终端。必要时，在任务管理器 → 详细信息中结束属于此目录的 future.exe / futureos.exe（旧版为 future-agent.exe / future-desktop.exe）（会中断其任务），然后点击“重试”。$\r$\n$\r$\n如果仍然失败，请取消安装，重启 Windows 后不要打开 FutureOS，直接运行安装包。取消不会替换程序文件。"
 LangString FutureOSInstallNotWritable 1033 "Setup could not verify write access to:$\r$\n$INSTDIR$\r$\n$\r$\nNo program files have been replaced. Check that the folder and its files are writable, that enough disk space is available, and that security software is not blocking setup or Windows PowerShell.$\r$\n$\r$\nClick Retry after fixing the problem, or Cancel and choose a folder under your own user account (the default location is recommended). See setup details for diagnostics."
@@ -110,10 +108,9 @@ futureos_preflight_running:
   DetailPrint "$(FutureOSInstallLocked)"
   IfSilent futureos_preflight_abort_busy
   StrCmp $PassiveMode 1 futureos_preflight_abort_busy
-  MessageBox MB_YESNOCANCEL|MB_ICONEXCLAMATION|MB_DEFBUTTON3 "$(FutureOSInstallRunning)" IDYES futureos_preflight_close IDNO futureos_preflight_check
-  Goto futureos_preflight_abort_busy
-
-futureos_preflight_close:
+  ; An interactive manual upgrade owns this installation: close it now rather
+  ; than reaching Tauri's later Restart Manager check, which can report a
+  ; misleading permission error for a tray-resident desktop.
   StrCpy $R0 Close
   Call ${PREFIX}FutureOSRunPreflight
   StrCmp $R1 0 futureos_preflight_done
