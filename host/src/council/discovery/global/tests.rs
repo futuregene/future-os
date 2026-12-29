@@ -352,6 +352,89 @@ fn stable_review_never_redirects_a_destination_or_exposes_unseen_text() {
     );
 }
 
+fn two_workspaces(first: &str, second: &str) -> Vec<planner::Input> {
+    let mut docs = project_rows(
+        None,
+        &[
+            "确认离线缓存",
+            "更新图标颜色",
+            "改进分页布局",
+            "检查首屏速度",
+            "调整图标颜色",
+            "检查离线缓存",
+        ],
+    );
+    for (i, doc) in docs.iter_mut().enumerate() {
+        let name = if i % 2 == 0 { first } else { second };
+        doc.workspace = Some(name.into());
+        if i < 2 {
+            doc.title = name.into();
+        }
+    }
+    docs
+}
+
+#[test]
+fn stable_review_recovers_only_complete_independently_backed_products() {
+    let docs = two_workspaces("NorthShelf", "BlueFin");
+    for name in ["NorthShelf", "客户端改版"] {
+        let mut groups = proposed(&docs, name, &review());
+        groups.sort_by(|a, b| a.name.cmp(&b.name));
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].name, "BlueFin");
+        assert_eq!(groups[0].ids, ["s01", "s03", "s05"]);
+        assert_eq!(groups[1].name, "NorthShelf");
+        assert_eq!(groups[1].ids, ["s00", "s02", "s04"]);
+    }
+    let mut protected = review();
+    protected.reserved.insert("bluefin".into());
+    assert_eq!(proposed(&docs, "客户端改版", &protected).len(), 1);
+    assert_eq!(proposed(&docs[..5], "客户端改版", &review()).len(), 1);
+}
+
+#[test]
+fn stable_review_does_not_use_directories_as_hard_boundaries() {
+    let mut docs = two_workspaces("NorthShelf", "BlueFin");
+    for d in &mut docs {
+        d.title.clear();
+    }
+    assert_eq!(proposed(&docs, "旅行手册", &review()).len(), 1);
+    let related = two_workspaces("Atlas-Reader", "Atlas-Exporter");
+    assert_eq!(proposed(&related, "Atlas", &review()).len(), 1);
+    assert_eq!(proposed(&related, "Atlas 客户端", &review()).len(), 1);
+    let mut shared = two_workspaces("NorthShelf", "BlueFin");
+    for d in &mut shared {
+        d.turns[0].push_str(" for Sunset");
+    }
+    assert_eq!(proposed(&shared, "Sunset", &review()).len(), 1);
+    let mut docs = two_workspaces("NorthShelf", "BlueFin");
+    for d in &mut docs {
+        d.turns[0].push_str(" for Project Sunset");
+    }
+    assert_eq!(proposed(&docs, "Sunset", &review()).len(), 1);
+}
+
+#[test]
+fn stable_review_never_joins_colliding_groups_or_attaches_a_deferred_member() {
+    let mut docs = two_workspaces("NorthShelf", "BlueFin");
+    let mut extra = docs[1].clone();
+    extra.id = "extra".into();
+    docs.push(extra);
+    let inputs = docs.iter().collect::<Vec<_>>();
+    let plan = proposal(
+        &json!({"projects":[["North Shelf 工作", ""],["NorthShelf", ""]],
+        "by_id":{"1":1,"2":2,"3":1,"4":2,"5":1,"6":2,"7":0}})
+        .to_string(),
+        &inputs,
+        &review(),
+    )
+    .unwrap();
+    assert_eq!(plan.groups.len(), 2);
+    assert_eq!(plan.groups[0].name, "North Shelf 工作");
+    assert_eq!(plan.groups[1].name, "NorthShelf");
+    assert_eq!(plan.groups[1].ids, ["s01", "s03", "s05"]);
+}
+
 #[test]
 fn request_and_response_are_limited_to_project_assignments() {
     let docs = (1..=5).map(doc).collect::<Vec<_>>();

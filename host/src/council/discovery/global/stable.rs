@@ -2,7 +2,7 @@
 //! Never look up an earlier suggestion or promote an abstention.
 use super::*;
 use cluster::{product_key, Document, Group};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 type Evidence<'a> = BTreeMap<&'a str, Document>;
 
@@ -52,8 +52,48 @@ fn shared_label(group: &Group, label: &str, docs: &Evidence<'_>) -> bool {
     before && after
 }
 
+// A directory alone isn't a boundary. Require every member to support its
+// workspace and corroborate each product with a title or independent spelling.
+fn independent_product(g: &Group, docs: &Evidence<'_>) -> bool {
+    let key = product_key(&g.name);
+    let mut backed = false;
+    let first = &docs[g.ids[0].as_str()].cwd;
+    for id in &g.ids {
+        let doc = &docs[id.as_str()];
+        if product_key(&doc.cwd) != key
+            || cluster::review_workspace(&doc.cwd, &doc.user, &doc.title).is_none()
+        {
+            return false;
+        }
+        backed |= product_key(&doc.title) == key || doc.cwd != *first;
+    }
+    backed
+}
+
+// A common product name in the workspaces or in the requests is positive
+// evidence for the model's cross-folder grouping, not a reason to split it.
+fn separate(parts: &[&Group], proposed: &str, docs: &Evidence<'_>) -> bool {
+    let root = product_key(proposed.split_whitespace().next().unwrap_or_default());
+    let name = proposed.to_ascii_lowercase();
+    if parts
+        .iter()
+        .all(|g| product_key(&g.name).starts_with(&root))
+    {
+        return false;
+    }
+    parts.iter().all(|part| {
+        independent_product(part, docs)
+            && (product_key(&part.name) == product_key(proposed)
+                || part.ids.iter().all(|id| {
+                    let d = &docs[id.as_str()];
+                    !cluster::mentions(&d.user.to_ascii_lowercase(), &name)
+                        && !cluster::mentions(&d.title.to_ascii_lowercase(), &name)
+                }))
+    })
+}
+
 pub(super) fn apply(
-    groups: &mut [Group],
+    groups: &mut Vec<Group>,
     voted: usize,
     selected: &[&planner::Input],
     review: &Review,
@@ -80,15 +120,14 @@ pub(super) fn apply(
         .collect();
     let local = local_plan(docs.values().cloned().collect(), &review.reserved);
     let mut owner = HashMap::new();
-    let mut occupied = review.reserved.clone();
-    occupied.extend(review.existing.iter().map(|p| product_key(&p.name)));
-    let reserved = occupied.clone();
-    occupied.extend(groups.iter().map(|g| product_key(&g.name)));
+    let mut reserved = review.reserved.clone();
+    reserved.extend(review.existing.iter().map(|p| product_key(&p.name)));
+    let occupied: HashSet<_> = groups.iter().map(|g| product_key(&g.name)).collect();
     let mut seen = HashSet::new();
     for (i, g) in local.groups.iter().enumerate() {
         let key = product_key(&g.name);
         if !seen.insert(key.clone()) {
-            occupied.insert(key);
+            reserved.insert(key);
         }
         for id in &g.ids {
             owner.insert(id.as_str(), i);
@@ -96,29 +135,47 @@ pub(super) fn apply(
     }
     // Supplemented workspace suggestions reserve their names too, but
     // are already local decisions. Only revise actual model groups.
-    for group in &mut groups[..voted] {
+    for (index, mut group) in std::mem::take(groups).into_iter().enumerate() {
         let original = product_key(&group.name);
-        if group.ids.len() < INITIAL_MINIMUM || reserved.contains(&original) {
+        if index >= voted || group.ids.len() < INITIAL_MINIMUM || reserved.contains(&original) {
+            groups.push(group);
             continue;
         }
-        // Exact agreement on the full member set, not just the first page.
-        let Some(&i) = owner.get(group.ids[0].as_str()) else {
+        // The local sets are disjoint. Require complete coverage in both
+        // directions: no additions, removals, transfers or partial splits.
+        let matched: Option<BTreeSet<_>> = group
+            .ids
+            .iter()
+            .map(|id| owner.get(id.as_str()).copied())
+            .collect();
+        let Some(matched) = matched else {
+            groups.push(group);
             continue;
         };
-        let candidate = &local.groups[i];
-        let label = &candidate.name;
-        let key = product_key(label);
-        if group.ids.len() == candidate.ids.len()
-            && group
-                .ids
-                .iter()
-                .all(|id| owner.get(id.as_str()) == Some(&i))
-            && (key == original || !occupied.contains(&key))
-            && !private(label)
-            && history::clean_label(label) == *label
-            && shared_label(group, label, &docs)
+        let parts: Vec<_> = matched.into_iter().map(|i| &local.groups[i]).collect();
+        let available = |g: &&Group| {
+            let key = product_key(&g.name);
+            g.ids.len() >= INITIAL_MINIMUM
+                && !reserved.contains(&key)
+                && (key == original || !occupied.contains(&key))
+                && !private(&g.name)
+                && history::clean_label(&g.name) == g.name
+        };
+        if parts.iter().map(|g| g.ids.len()).sum::<usize>() == group.ids.len()
+            && parts.iter().all(available)
         {
-            group.name.clone_from(label);
+            if let [part] = parts.as_slice() {
+                if shared_label(&group, &part.name, &docs) {
+                    group.name.clone_from(&part.name);
+                }
+            } else if separate(&parts, &group.name, &docs) {
+                groups.extend(parts.into_iter().map(|g| Group {
+                    name: g.name.clone(),
+                    ids: g.ids.clone(),
+                }));
+                continue;
+            }
         }
+        groups.push(group);
     }
 }
