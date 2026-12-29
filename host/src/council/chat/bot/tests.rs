@@ -106,6 +106,29 @@ fn start_requires_an_explicit_capability_and_exact_current_instruction() {
 }
 
 #[test]
+fn prose_and_wrapped_replies_cannot_smuggle_actions_or_internal_output() {
+    let mut input = turn();
+    input["automatic"] = true.into();
+    for raw in [
+        "",
+        "<think>private</think>answer",
+        "<analysis>private",
+        "bad\0reply",
+        "```json\n{\"text\":\"ok\",\"delegate\":\"Do it\"}\n```",
+        "```json\n{\"text\":\"ok\"}\n```\nmore",
+        "```json\n{\"text\":\"<think>private\"}\n```",
+        r#"Here is the answer: {"text":"ok","reasoning":"internal"}"#,
+        r#"{"text":"partial"#,
+        r#"{"text":"reply","start":null}"#,
+        r#"[{"instruction":"改成双栏","project":0}]"#,
+        r#"{"start":{"instruction":"not in the question","project":0,"mode":"quick"}}"#,
+        &"a".repeat(MAX_REPLY + 1),
+    ] {
+        assert_eq!(interpret(raw, &input).unwrap_err(), RESPONSE, "{raw}");
+    }
+}
+
+#[test]
 fn project_relationships_use_only_the_current_cards_numbering() {
     let input = turn();
     let cards = [

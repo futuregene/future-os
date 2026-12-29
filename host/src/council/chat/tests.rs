@@ -138,6 +138,42 @@ async fn independent_model_quotes_history_replay_and_bound_cards() {
 }
 
 #[tokio::test]
+async fn conversational_replies_survive_formatting_without_granting_actions() {
+    let _home = TestHome::new("chat-format");
+    let (server, mock, who) = start().await;
+    let input = |id: &str| json!({"op":"chat","text":"Who is Alex?","revision":1,"requestId":id,"automatic":true});
+    for (key, content) in [
+        ("prose", "Which Alex do you mean?"),
+        (
+            "fence",
+            "```json\n{\"text\":\"Which Alex do you mean?\",\"cards\":[],\"delegate\":null}\n```",
+        ),
+    ] {
+        answer(&server, content);
+        let view = call(&who, input(key)).await.unwrap();
+        let id = field(&view["receipt"], "entryId").unwrap();
+        let rows = settled(&who, id).await;
+        let reply = rows.last().unwrap();
+        assert_eq!(reply["text"], "Which Alex do you mean?", "{rows:?}");
+        assert_eq!(reply["replyTo"], id);
+        assert!(reply.get("cards").is_none());
+    }
+    answer(
+        &server,
+        "```json\n{\"start\":{\"instruction\":\"Who is Alex?\",\"project\":0}}\n```",
+    );
+    let view = call(&who, input("action")).await.unwrap();
+    let id = field(&view["receipt"], "entryId").unwrap();
+    let rows = settled(&who, id).await;
+    assert_eq!(rows.last().unwrap()["state"], "failed");
+    assert_eq!(rows.last().unwrap()["failure"], "response");
+    call(&who, input("action")).await.unwrap();
+    assert_eq!(posts(&server).len(), 3);
+    assert!(mock.requests_of("new_session").is_empty());
+    sign_out().await;
+}
+
+#[tokio::test]
 async fn obsolete_settings_and_uncertain_replies_never_retry() {
     let _home = TestHome::new("chat-failure");
     let (server, _mock, who) = start().await;
@@ -151,8 +187,12 @@ async fn obsolete_settings_and_uncertain_replies_never_retry() {
     server.push(PATH, 503, json!({}));
     let view = call(&who, input.clone()).await.unwrap();
     let id = field(&view["receipt"], "entryId").unwrap();
-    assert_eq!(settled(&who, id).await[0]["state"], "failed");
-    call(&who, input).await.unwrap();
+    let rows = settled(&who, id).await;
+    assert_eq!(rows[0]["state"], "failed");
+    assert_eq!(rows[0]["failure"], "model");
+    let replay = call(&who, input).await.unwrap();
+    assert_eq!(replay["receipt"]["status"], "saved");
+    assert_eq!(replay["chat"]["messages"], json!(rows));
     let calls = posts(&server);
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0]["model"], "worker");
@@ -166,6 +206,11 @@ async fn obsolete_settings_and_uncertain_replies_never_retry() {
     .await
     .unwrap();
     assert!(turn.check(&open(&who.path).unwrap()).is_err());
+    let stale = turn.id.clone();
+    launch(who.clone(), turn, None);
+    let rows = settled(&who, &stale).await;
+    assert_eq!(rows.last().unwrap()["failure"], "changed");
+    assert_eq!(posts(&server).len(), 1);
     let mut other = json!({"op":"chatHistory"});
     other["scopeId"] = "not-the-owner".into();
     assert_eq!(request(other, false).await.unwrap_err(), SCOPE);

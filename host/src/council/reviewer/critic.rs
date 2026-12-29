@@ -362,6 +362,10 @@ pub(in crate::council) async fn post_chat<F: Future<Output = Result<()>>>(
     let result: Result<Vec<u8>> = async {
         let mut response = client.execute(request).await.map_err(unavailable)?;
         if response.status() != reqwest::StatusCode::OK {
+            tracing::warn!(
+                event = "council_model_http",
+                status = response.status().as_u16()
+            );
             return Err(ERROR.into());
         }
         let mut bytes = Vec::new();
@@ -457,7 +461,17 @@ fn decode_advice(content: &str, ids: &[&str]) -> Result<Option<Verdict>> {
     }))
 }
 
+// Reviews and filing require a bare JSON object. Conversational chat can
+// also display prose, but only from the same complete, tool-free envelope.
 pub(in crate::council) fn chat_content(bytes: &[u8]) -> Result<String> {
+    let content = completion_text(bytes)?;
+    if !content.trim_start().starts_with('{') {
+        return Err(ERROR.into());
+    }
+    Ok(content)
+}
+
+pub(in crate::council) fn completion_text(bytes: &[u8]) -> Result<String> {
     let reply: Completion = serde_json::from_slice(bytes).map_err(|_| ERROR)?;
     let [choice] = reply.choices;
     let msg = choice.message;
@@ -467,7 +481,6 @@ pub(in crate::council) fn chat_content(bytes: &[u8]) -> Result<String> {
         || msg.refusal.is_some()
         || msg.tool_calls.is_some_and(|calls| !calls.is_empty())
         || msg.function_call.is_some()
-        || !msg.content.trim_start().starts_with('{')
     {
         return Err(ERROR.into());
     }
