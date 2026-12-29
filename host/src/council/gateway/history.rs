@@ -49,14 +49,16 @@ pub(in crate::council) async fn catalogue(routine: bool) -> Result<Vec<String>> 
         .collect())
 }
 
+// `inspect` inlines the bounded sampling and Agent RPC chain; keep its state
+// machine heap-allocated at every public entry so Windows test stacks fit.
 pub(in crate::council) async fn read(id: &str) -> Result<Option<Read>> {
-    inspect(id, Inspection::Scan).await
+    Box::pin(inspect(id, Inspection::Scan)).await
 }
 
 pub(in crate::council) async fn verify(
     id: &str,
 ) -> Result<Option<(String, Option<String>, Option<String>, String)>> {
-    Ok(inspect(id, Inspection::Verify)
+    Ok(Box::pin(inspect(id, Inspection::Verify))
         .await?
         .map(|row| (row.title, row.stamp, row.assign, row.version)))
 }
@@ -99,15 +101,15 @@ enum Scope {
 }
 
 pub(in crate::council) async fn routine(id: &str, seen: Option<&str>) -> Result<Option<Read>> {
-    inspect(id, Inspection::Routine(seen, Scope::Bounded)).await
+    Box::pin(inspect(id, Inspection::Routine(seen, Scope::Bounded))).await
 }
 
 pub(in crate::council) async fn for_planner(id: &str, seen: Option<&str>) -> Result<Option<Read>> {
-    inspect(id, Inspection::Routine(seen, Scope::Planner)).await
+    Box::pin(inspect(id, Inspection::Routine(seen, Scope::Planner))).await
 }
 
 pub(in crate::council) async fn recheck(id: &str) -> Result<Option<Read>> {
-    inspect(id, Inspection::Recheck).await
+    Box::pin(inspect(id, Inspection::Recheck)).await
 }
 
 async fn inspect(id: &str, mode: Inspection<'_>) -> Result<Option<Read>> {

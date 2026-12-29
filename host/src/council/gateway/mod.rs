@@ -88,7 +88,7 @@ fn identity(domain: &str, fields: &[&str]) -> String {
 async fn catalog(agent: &mut AgentClient) -> Result<Vec<Summary>> {
     let reply = execute(agent, cmd::list_sessions_command()).await?;
     let mut rows = decode::decode_list_sessions(&reply).ok_or(UNAVAILABLE)?;
-    let tasks = scheduled::sessions().await?;
+    let tasks = Box::pin(scheduled::sessions()).await?;
     rows.retain(|s| {
         let first = s.first_message.as_deref().unwrap_or_default();
         key_ok(&s.id)
