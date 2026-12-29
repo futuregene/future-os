@@ -184,6 +184,23 @@ it("does not let the caller's post-ack reset overwrite edits made while sending"
   expect(council.book?.pending.size).toBe(0);
 });
 
+it("shares project removal locks across capability and revision changes until a saved receipt", () => {
+  const legacy = { op: "removeProject", projectId: "a", id: "a", revision: 1 } as const;
+  const filed = { op: "removeFiledProject", projectId: "a", revision: 2 } as const;
+  const pending = [{ key: JSON.stringify(legacy), op: legacy.op, requestId: "old", expected: "saved" }];
+  localStorage.setItem("removals", JSON.stringify({ drafts: [], pending }));
+  const book = new Book(host.scopeId, "removals", vi.fn());
+  expect(book.reserve(filed, "next")).toBeUndefined();
+  expect(book.hasPending({ ...filed, projectId: "b" })).toBe(false);
+  book.reconcile([{ requestId: "old", status: "rejected" }]);
+  expect(book.reserve(filed, "next")?.expected).toBe("saved");
+  const restored = new Book(host.scopeId, "removals", vi.fn());
+  expect(restored.hasPending(legacy)).toBe(true);
+  expect(restored.hasPending({ ...filed, revision: 3 })).toBe(true);
+  restored.reconcile([{ requestId: "next", status: "saved" }]);
+  expect(restored.hasPending(filed)).toBe(false);
+});
+
 it("keeps each legacy duty request locked by ID across restarts and revision changes", async () => {
   const storage = await storageKey("alpha", "", host.scopeId);
   const resume = { op: "controlDuty", id: "first", revision: 1, action: "resume" } as const;
@@ -203,13 +220,13 @@ it("keeps each legacy duty request locked by ID across restarts and revision cha
   host.receipts = [{ requestId: "old-0", status: "rejected", detail: "COUNCIL_EXPIRED" }];
   await restart();
   expect(council.locked(end)).toBe(false);
-  expect(council.notice).toBe("dutyExpired");
+  expect(council.notice).toBe("expiredRequest");
   ipc.mockRejectedValueOnce(new Error("COUNCIL_EXPIRED"));
   await act(async () => {
     await council.mutate(resume);
   });
   expect(council.locked(end)).toBe(false);
-  expect(council.notice).toBe("dutyExpired");
+  expect(council.notice).toBe("expiredRequest");
   ipc.mockRejectedValueOnce(new Error("COUNCIL_EXPIRED_UNKNOWN"));
   await act(async () => {
     await council.mutate(resume);
@@ -246,6 +263,25 @@ it("rotates beyond 32 unresolved IDs and releases only the matching terminal", a
   expect(writes()).toHaveLength(0);
 });
 
+it("restores file-only drafts and releases promoted clipboard files only after their last accepted use", () => {
+  const book = new Book(host.scopeId, "files", vi.fn());
+  const other = JSON.stringify(["composer", "other"]);
+  const files = [{ name: "pasted.png", kind: "image", path: "/temp/pasted.png", temporary: true }, { name: "keep.pdf", kind: "file", path: "/work/keep.pdf" }];
+  book.drafts.set(key, { ...initial, files });
+  const restored = new Book(host.scopeId, "files", vi.fn());
+  expect(restored.drafts.get(key)).toMatchObject({ files });
+  restored.drafts.set(other, { ...initial, files });
+  restored.reserve(change, "first", key);
+  restored.reconcile([{ requestId: "first", status: "unknown" }]);
+  restored.reconcile([{ requestId: "first", status: "accepted" }]);
+  restored.reserve(change, "second", other);
+  restored.reconcile([{ requestId: "second", status: "rejected" }]);
+  expect(ipc).not.toHaveBeenCalled();
+  restored.reserve(change, "third", other);
+  restored.reconcile([{ requestId: "third", status: "accepted" }]);
+  expect(ipc).toHaveBeenCalledExactlyOnceWith("delete_temp_attachment", { path: "/temp/pasted.png" });
+});
+
 it("restores an unsent answer only to its pairing and question, without persisting context", async () => {
   await render();
   const item = questionFor(council as Board, host.sessions[0]!)!;
@@ -270,19 +306,16 @@ it("restores an unsent answer only to its pairing and question, without persisti
   expect(reopen(keyA).pending.size).toBe(0);
 });
 
-it("a saved duty can clear only its own draft, not another with the same edited title", async () => {
+it("drops retired duty editor drafts and turns a legacy composer duty draft into a note", async () => {
   const storage = await storageKey("alpha", "", host.scopeId);
   const book = new Book(host.scopeId, storage, vi.fn());
-  const a = JSON.stringify(["duty", "project", null, null, "A"]);
-  const b = JSON.stringify(["duty", "project", null, null, "B"]);
-  const fields = { title: "Watch", sourceId: "s", target: "prod", check: "probe", freshnessMs: 60_000, expiresAtMs: 500_000 };
-  book.drafts.set(a, { ...fields, target: "test" });
-  book.drafts.set(b, fields);
-  book.reserve({ op: "saveDuty", duty: { projectId: "project", ...fields } }, "duty-id");
-  book.reconcile([{ requestId: "duty-id", status: "saved" }]);
+  const duty = JSON.stringify(["duty", "project", null, null, "Watch"]);
+  const composer = JSON.stringify(["composer", "project"]);
+  book.drafts.set(duty, { title: "Watch", sourceId: "s", target: "prod", check: "probe", freshnessMs: 60_000, expiresAtMs: 500_000 });
+  book.drafts.set(composer, { intent: "duty", text: "Keep an eye on print", involvement: "delegate", phase: "implement", accept: "", model: "", refs: [] });
   const reopened = new Book(host.scopeId, storage, vi.fn());
-  expect(reopened.drafts.get(a)).toMatchObject({ target: "test" });
-  expect(reopened.drafts.get(b)).toBeUndefined();
+  expect(reopened.drafts.has(duty)).toBe(false);
+  expect(reopened.drafts.get(composer)).toMatchObject({ intent: "idea", text: "Keep an eye on print" });
 });
 
 it("refuses dispatch without a durable reservation and does not replace corrupt data", async () => {
@@ -468,7 +501,7 @@ it("does not start a second poll while the first host read is pending", async ()
   }
 });
 
-it("protects both identical duty drafts across logout when a reservation cannot identify one editor", async () => {
+it("drops legacy duty editor drafts across restart without touching ordinary unsent work", async () => {
   const storage = await storageKey("alpha", "", host.scopeId);
   const book = new Book(host.scopeId, storage, vi.fn());
   const keys = ["Watch A", "Watch B"].map(title => JSON.stringify(["duty", "issue", null, null, title]));
@@ -476,15 +509,9 @@ it("protects both identical duty drafts across logout when a reservation cannot 
   for (const editor of keys)
     book.drafts.set(editor, fields);
   book.drafts.set(key, { ...initial, text: "ordinary unsent work" });
-  expect(book.reserve({ op: "saveDuty", duty: { projectId: "issue", ...fields } }, "ambiguous")).toMatchObject({ draftKey: undefined });
   book.clearUnsent();
   const reopened = new Book(host.scopeId, storage, vi.fn());
-  expect(reopened.receiptPage()).toEqual({ receiptIds: ["ambiguous"] });
   expect(reopened.drafts.has(key)).toBe(false);
-  for (const editor of keys)
-    expect(reopened.drafts.get(editor)).toEqual(fields);
-  reopened.reconcile([{ requestId: "ambiguous", status: "rejected" }]);
-  reopened.clearUnsent();
   for (const editor of keys)
     expect(reopened.drafts.has(editor)).toBe(false);
 });

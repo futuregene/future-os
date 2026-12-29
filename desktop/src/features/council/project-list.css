@@ -1,5 +1,6 @@
 .cc .cc-project-sort { color: var(--cc-mid); margin-inline-start: .45rem; }
 .cc .cc-project-sort select { cursor: pointer; padding-block: .35rem; }
+.cc-ideas-toggle { color: var(--cc-mid); font-size: .8125rem; }
 .cc .cc-project-list { display: block; padding-inline: 1rem; }
 .cc .cc-project-list > .cc-project-card {
   display: flex;
@@ -15,6 +16,12 @@
 .cc .cc-project-list > .cc-project-card + .cc-project-card { border-top: 1px solid var(--cc-line); }
 .cc .cc-project-list h2 { font-size: .95rem; flex: 1; }
 .cc .cc-project-list .cc-project-counts { border: none; padding: 0; margin: 0; text-align: end; font-variant-numeric: tabular-nums; }
-.cc .cc-project-list :is(p, .cc-focus-tags, .cc-recent-title) { display: none; }
+.cc .cc-project-list :is(p, .cc-recent-title) { display: none; }
 .cc .cc-unassigned { margin-top: .85rem; }
 .cc .cc-unassigned summary { font-weight: 550; }
+.cc .cc-project-form { padding-block: 1rem; border-block: 1px solid var(--cc-line); }
+.cc .cc-project-form > label { display: grid; grid-template-columns: minmax(5rem, 15%) 1fr; align-items: baseline; }
+@media (max-width: 600px) {
+  .cc .cc-project-heading h1 { flex-basis: 100%; }
+  .cc .cc-project-form > label { grid-template-columns: 1fr; }
+}

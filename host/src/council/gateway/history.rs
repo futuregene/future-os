@@ -4,6 +4,7 @@ use super::{
     catalog, client, cmd, execute, identity, key_ok, normal, reply_text, revision, state, visible,
     AgentClient, Entry, Result, Source, State, INVALID, NOT_FOUND, STALE, UNAVAILABLE,
 };
+use future_agent::rpc::council::assignment_revision;
 use future_rpc::{decode, history, payloads::SessionEntriesPage, proto::RpcCommand};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
@@ -18,12 +19,20 @@ pub(in crate::council) struct Read {
     pub turns: Vec<String>,
     pub messages: usize,
     pub partial: bool,
+    /// Bounded continuation revision: new work sent to this conversation.
     pub stamp: Option<String>,
+    /// Assignment-only revision: records project membership without sending.
+    pub assign: Option<String>,
     pub version: String,
 }
 
 pub(in crate::council) async fn ids() -> Result<Vec<String>> {
-    catalogue(false).await
+    // Discovery uses fixed representatives and numbered model windows. A recency
+    // change must not pick a new anchor or move a chat to a different window.
+    // The periodic worker still needs the recent-first catalogue below.
+    let mut roots = catalogue(false).await?;
+    roots.sort_unstable();
+    Ok(roots)
 }
 
 pub(in crate::council) async fn catalogue(routine: bool) -> Result<Vec<String>> {
@@ -33,7 +42,7 @@ pub(in crate::council) async fn catalogue(routine: bool) -> Result<Vec<String>> 
     Ok(catalog(&mut client().await?)
         .await?
         .into_iter()
-        .filter(|row| !routine || (!row.is_streaming && row.parent_session_id.is_none()))
+        .filter(|row| row.parent_session_id.is_none() && (!routine || !row.is_streaming))
         .map(|row| row.id)
         .filter(|id| seen.insert(id.clone()))
         .collect())
@@ -45,10 +54,10 @@ pub(in crate::council) async fn read(id: &str) -> Result<Option<Read>> {
 
 pub(in crate::council) async fn verify(
     id: &str,
-) -> Result<Option<(String, Option<String>, String)>> {
+) -> Result<Option<(String, Option<String>, Option<String>, String)>> {
     Ok(inspect(id, Inspection::Verify)
         .await?
-        .map(|row| (row.title, row.stamp, row.version)))
+        .map(|row| (row.title, row.stamp, row.assign, row.version)))
 }
 
 async fn source(agent: &mut AgentClient, id: &str) -> Result<Option<Source>> {
@@ -64,7 +73,8 @@ async fn source(agent: &mut AgentClient, id: &str) -> Result<Option<Source>> {
 
 async fn normal_state(agent: &mut AgentClient, id: &str) -> Result<Option<State>> {
     match state(agent, id, "").await {
-        Ok(s) => Ok(normal(&s).then_some(s)),
+        // A catalogue row (or an older stored suggestion) may lack lineage.
+        Ok(s) => Ok((s.parent_session_id.is_none() && normal(&s)).then_some(s)),
         Err(e) if e == NOT_FOUND => Ok(None),
         Err(e) => Err(e),
     }
@@ -75,14 +85,13 @@ enum Inspection<'a> {
     Scan,
     Verify,
     Routine(Option<&'a str>, Scope),
-    Recheck(Scope),
+    Recheck,
 }
 
 #[derive(Clone, Copy)]
 enum Scope {
     Bounded,
     Planner,
-    Member,
 }
 
 pub(in crate::council) async fn routine(id: &str, seen: Option<&str>) -> Result<Option<Read>> {
@@ -93,18 +102,8 @@ pub(in crate::council) async fn for_planner(id: &str, seen: Option<&str>) -> Res
     inspect(id, Inspection::Routine(seen, Scope::Planner)).await
 }
 
-// Membership is checked by the caller against the Council ledger. Only that
-// path may refresh directions for sessions originally opened by Council.
-pub(in crate::council) async fn for_member(id: &str, seen: Option<&str>) -> Result<Option<Read>> {
-    inspect(id, Inspection::Routine(seen, Scope::Member)).await
-}
-
 pub(in crate::council) async fn recheck(id: &str) -> Result<Option<Read>> {
-    inspect(id, Inspection::Recheck(Scope::Planner)).await
-}
-
-pub(in crate::council) async fn member_recheck(id: &str) -> Result<Option<Read>> {
-    inspect(id, Inspection::Recheck(Scope::Member)).await
+    inspect(id, Inspection::Recheck).await
 }
 
 async fn inspect(id: &str, mode: Inspection<'_>) -> Result<Option<Read>> {
@@ -126,14 +125,9 @@ async fn inspect(id: &str, mode: Inspection<'_>) -> Result<Option<Read>> {
     let Some(mut current) = normal_state(&mut agent, id).await? else {
         return Ok(None);
     };
-    let routine = matches!(mode, Inspection::Routine(..) | Inspection::Recheck(_));
-    let member = matches!(
-        mode,
-        Inspection::Routine(_, Scope::Member) | Inspection::Recheck(Scope::Member)
-    );
+    let routine = matches!(mode, Inspection::Routine(..) | Inspection::Recheck);
     let admissible = |s: &State| {
-        (member || s.created_by != "council")
-            && s.parent_session_id.is_none()
+        s.created_by != "council"
             && revision(&before.database, &before.generation, rev, s, None).is_some()
     };
     if routine && !admissible(&current) {
@@ -143,7 +137,7 @@ async fn inspect(id: &str, mode: Inspection<'_>) -> Result<Option<Read>> {
     let eligible = match mode {
         Inspection::Routine(_, Scope::Bounded) => sample.bounded(&mut agent, id).await?,
         Inspection::Scan | Inspection::Routine(..) => sample.scan(&mut agent, id).await?,
-        Inspection::Recheck(_) => eligible_tail(&mut agent, id).await?,
+        Inspection::Recheck => eligible_tail(&mut agent, id).await?,
         Inspection::Verify => true,
     };
     if !matches!(mode, Inspection::Verify) {
@@ -151,9 +145,7 @@ async fn inspect(id: &str, mode: Inspection<'_>) -> Result<Option<Read>> {
         let Some(fresh) = normal_state(&mut agent, id).await? else {
             return Ok(None);
         };
-        if fresh.agent_instance_id != current.agent_instance_id
-            || (member && fresh.created_by != current.created_by)
-            || (routine && !admissible(&fresh))
+        if fresh.agent_instance_id != current.agent_instance_id || (routine && !admissible(&fresh))
         {
             return Err(STALE.into());
         }
@@ -166,12 +158,14 @@ async fn inspect(id: &str, mode: Inspection<'_>) -> Result<Option<Read>> {
     if !routine && stamp.is_none() {
         stamp = filing_version(&version, &current);
     }
+    let mut assign = assignment_revision(&before.database, &before.generation, rev, &current);
     if !eligible
         || (matches!(mode, Inspection::Verify)
-            && stamp.is_some()
+            && (stamp.is_some() || assign.is_some())
             && !eligible_tail(&mut agent, id).await?)
     {
         stamp = None;
+        assign = None;
     }
     let Some(after) = source(&mut agent, id).await? else {
         return Ok(None);
@@ -195,6 +189,7 @@ async fn inspect(id: &str, mode: Inspection<'_>) -> Result<Option<Read>> {
         partial: sample.turns.partial,
         turns: sample.turns.into_rows(),
         stamp,
+        assign,
         version,
     }))
 }

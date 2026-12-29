@@ -44,7 +44,7 @@ test("three practice briefs handle choices and estimates locally, without adding
   expect(messages()).toContain(examples[0]!.title);
   expect(api.mock.calls).toHaveLength(calls);
   expect(await readJournal(storageKey("mac", "shot"))).toEqual({ drafts: {}, pending: [] });
-  await press("All items");
+  await press("All to-dos");
   expect(messages()).not.toContain(examples[0]!.title);
   expect(messages()).toContain("No matching records");
 });

@@ -349,6 +349,7 @@ mod tests {
                 busy_policy: String::new(),
                 choice: None,
                 computer_use_enabled: None,
+                multi_agent_enabled: None,
             },
             Some(channel),
         )
@@ -520,6 +521,7 @@ mod tests {
                 busy_policy: String::new(),
                 choice: None,
                 computer_use_enabled: None,
+                multi_agent_enabled: None,
             },
             None,
         )
@@ -607,6 +609,7 @@ mod tests {
                     busy_policy: String::new(),
                     choice: None,
                     computer_use_enabled: None,
+                    multi_agent_enabled: None,
                 },
                 Some(channel),
             ),
@@ -655,6 +658,7 @@ mod tests {
                 busy_policy: String::new(),
                 choice: None,
                 computer_use_enabled: None,
+                multi_agent_enabled: None,
             },
             None,
         )
@@ -684,6 +688,14 @@ pub async fn council_request(
 #[tauri::command]
 pub async fn get_fusion_settings() -> Result<serde_json::Value, crate::AppError> {
     future_host::fusion::settings().await
+}
+
+#[tauri::command]
+pub async fn session_multi_agent(
+    session_id: String,
+    enabled: Option<bool>,
+) -> Result<serde_json::Value, crate::AppError> {
+    future_host::multi_agent::session_mode(&session_id, enabled).await
 }
 
 #[tauri::command]

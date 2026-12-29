@@ -1,51 +1,10 @@
 import {
   a, action, api, dialogs, field, input, messages, more, mount, mutations, openCard, pick, press,
-  rasterProof, response, screen, setResponse, settings, setupProof, tree,
+  rasterProof, response, screen, setResponse, settings, setupProof, tab, tree,
 } from "./harness";
 import { Image } from "react-native";
 import { AppAlert } from "../../../components/appAlerts";
 import { checkedPreview } from "../Preview";
-
-const runCheck = { check: "council:run-health:v1", target: "run-health" };
-const watch = "Watch for run errors";
-const custom = "Custom version check";
-async function openDuty() {
-  await mount(screen()); await more("duties"); await openCard("Preflight check");
-}
-
-test("fresh fault evidence shows the reported state, but a downgrade cannot offer activation or even open its confirmation", async () => {
-  const confirm = dialogs();
-  response.runHealth = true;
-  const duty = { ...response.duties[0]!, ...runCheck, coverage: "fresh" as const, health: "deviated" as const, evidence: "Run error recorded" };
-  response.duties = [duty];
-  await openDuty();
-  expect(messages()).toContain("Recent evidence · Deviated");
-  expect(messages()).toContain("Run error recorded");
-  expect(messages()).not.toContain("No run error reported");
-  setResponse({ ...response, runHealth: false, duties: [{ ...duty, state: "paused", revision: 2 }] });
-  await more("refresh");
-  expect(action("Resume").props.disabled).toBe(true);
-  await press("Resume");
-  expect(AppAlert.alert).not.toHaveBeenCalled();
-  expect(mutations()).toEqual([]);
-  await press("End duty"); await confirm("Print proof");
-  expect(mutations()).toEqual([expect.objectContaining({ op: "controlDuty", id: duty.id, revision: 2, action: "end" })]);
-});
-
-test("reselecting a check mode does not overwrite prior custom criteria or silently activate a revised duty", async () => {
-  response.runHealth = true;
-  await openDuty(); await press("Revise as draft");
-  await input("Check criteria", "Review the new layout");
-  await input("Version to watch (exact build ID)", "v7");
-  await press(custom); await press(watch); await press(watch);
-  expect(action(watch).props.selected).toBe(true);
-  expect(field("Check criteria")).toBeUndefined();
-  await press(custom); await press(custom);
-  expect(field("Check criteria").props.value).toBe("Review the new layout");
-  expect(field("Version to watch (exact build ID)").props.value).toBe("v7");
-  expect(action("Save draft").props.disabled).toBe(true);
-  expect(mutations()).toEqual([]);
-});
 
 test("editing an active reviewer keeps the authorized model visible until a separate confirmation", async () => {
   const confirm = dialogs();
@@ -91,7 +50,7 @@ test("noncanonical Base64 is rejected before native decoding even when it repres
   const content = original.content.replace(/I=$/, "J=");
   expect(content).not.toEqual(original.content);
   expect(Buffer.from(content, "base64")).toEqual(png);
-  await mount(screen()); await press("All items"); await openCard("Spring page proofs");
+  await mount(screen()); await tab(2); await openCard("Spring page proofs");
   api.mockResolvedValueOnce({ ...response, preview: { ...original, content } });
   await press("Preview 1 · First");
   expect(messages()).toContain("Preview missing, mismatched or stale");

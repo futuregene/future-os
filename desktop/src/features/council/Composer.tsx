@@ -1,9 +1,11 @@
 import type { CouncilEntry, CouncilInvolvement, CouncilMutation, CouncilPhase } from "@future-os/remote-protocol";
+import type { MessageAttachment } from "@future-os/thread-projection";
 import type { Desk, Reference } from "./navigation";
-import type { Mode } from "./useComposerIntent";
-import { ChevronDown, Minus, Plus } from "lucide-react";
+import type { Decision, Mode } from "./useComposerIntent";
+import { SlidersHorizontal } from "lucide-react";
 import { useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useCouncilAttachments } from "./CouncilAttachments";
 import { owner, reference, sameReference } from "./navigation";
 import { Routing } from "./Routing";
 import { useComposerIntent } from "./useComposerIntent";
@@ -11,16 +13,15 @@ import { useCouncilDraft } from "./useCouncil";
 import { Agreement } from "./WorkControl";
 
 interface Target { projectId: string; sessionId: string; cwd: string }
-type Panel = "closed" | "quick" | "advanced";
+const noFiles: MessageAttachment[] = [];
 
 function composerKey(target: Target, entry?: CouncilEntry) {
   return JSON.stringify(["composer", target.projectId, target.sessionId, target.cwd, entry?.id, entry?.revision, entry?.buildId]);
 }
 
 export function Composer({ desk, projectId = "", sessionId = "", entry }: { desk: Desk; projectId?: string; sessionId?: string; entry?: CouncilEntry }) {
-  const [panel, setPanel] = useState<Panel>("closed");
+  const [advanced, setAdvanced] = useState(false);
   const [target, select] = useCouncilDraft(desk.board, JSON.stringify(["target", projectId, sessionId, entry?.id, entry?.revision]), { projectId, sessionId, cwd: "" });
-  const [mode, setMode] = useState<Mode>("auto");
   const key = composerKey(target, entry);
   return (
     <footer className="cc-footer">
@@ -31,50 +32,56 @@ export function Composer({ desk, projectId = "", sessionId = "", entry }: { desk
         projectLocked={!!(projectId || sessionId || entry)}
         sessionLocked={!!sessionId}
         select={select}
-        initialMode={mode}
-        setMode={setMode}
         desk={desk}
         target={target}
-        panel={panel}
-        open={setPanel}
+        expanded={advanced}
+        open={setAdvanced}
       />
     </footer>
   );
 }
 
-function Input({ desk, target, draftKey, panel, open, initialMode, setMode, select, entry, projectLocked, sessionLocked }: {
+function Input({ desk, target, draftKey, expanded, open, select, entry, projectLocked, sessionLocked }: {
   select: (target: Target) => void;
   entry?: CouncilEntry;
-  initialMode: Mode;
-  setMode: (mode: Mode) => void;
   desk: Desk;
   target: Target;
   projectLocked: boolean;
   sessionLocked: boolean;
   draftKey: string;
-  panel: Panel;
-  open: (panel: Panel) => void;
+  expanded: boolean;
+  open: (expanded: boolean) => void;
 }) {
   const { t } = useTranslation("council");
   const { board } = desk;
   const { projects, sessions, models, policy, decider } = board.snapshot;
   const footnoteId = useId();
   const editorRef = useRef<HTMLTextAreaElement>(null);
-  const expanded = panel !== "closed";
   const session = sessions.find(item => item.id === target.sessionId);
   const available = useMemo(() => sessions.filter(item => (owner(board, item.id)?.id ?? "") === target.projectId), [board, sessions, target.projectId]);
   // A session cwd may be private scratch, not a permitted destination for a new run.
   const folders = Array.from(new Set(desk.workspacePaths.filter(Boolean)));
   const pinned = !!(target.sessionId || target.cwd || entry);
-  const empty = { involvement: "delegate" as CouncilInvolvement, text: "", accept: "", model: "", phase: "implement" as CouncilPhase, intent: pinned && initialMode === "auto" ? "delegate" as const : initialMode, refs: (entry ? [reference(entry)] : []) as Reference[] };
+  const empty = { involvement: "delegate" as CouncilInvolvement, text: "", accept: "", model: "", phase: "implement" as CouncilPhase, intent: "auto" as Mode, files: noFiles, refs: (entry ? [reference(entry)] : []) as Reference[] };
   const [draft, update] = useCouncilDraft(board, draftKey, empty);
-  const { text, accept, model, phase, refs, involvement = "delegate" } = draft;
+  const { text, accept, model, phase, refs, involvement = "delegate", files = noFiles } = draft;
   const automatic = !pinned && !refs.length && !model && !accept && phase === "implement" && involvement === "delegate";
-  const { local, cloud, checking, proposal, uncertain, send } = useComposerIntent(board, draftKey, draft, automatic, target.projectId || undefined);
-  // Preview the proposed action using the ordinary permissions, locks and cost
-  // notices. Do not change targets, touch the destination draft or reuse a session.
-  const intent = proposal?.intent ?? local;
-  const projectId = proposal?.projectId ?? target.projectId;
+  const { local: intent, cloud, check, checking, uncertain, send } = useComposerIntent(board, draftKey, draft, automatic, target.projectId || undefined);
+  // Picker results, removals and text input can land before the next render.
+  // Merge each change into the current slot, not a captured draft.
+  function patch(change: Partial<typeof draft>) {
+    const latest = board.book.drafts.get(draftKey) as typeof draft | undefined;
+    update({ ...(latest ?? draft), ...change });
+  }
+  const supportsFiles = !board.target && board.snapshot.submitAttachments === true;
+  const attachments = useCouncilAttachments({
+    files,
+    enabled: supportsFiles,
+    disabled: board.busy || checking,
+    retained: path => board.book.retainsFile(path),
+    onChange: next => patch({ files: next }),
+  });
+  const projectId = target.projectId;
   const project = projects.find(item => item.id === projectId);
   const invalid = (!!projectId && !project) || (!!target.sessionId && !available.includes(session!)) || (!!target.cwd && !folders.includes(target.cwd));
   const preference = board.snapshot.phasePreferences?.find(p => p.projectId === project?.id && p.phase === phase)?.participation ?? project?.participation;
@@ -92,90 +99,66 @@ function Input({ desk, target, draftKey, panel, open, initialMode, setMode, sele
     return [source, ref.title].filter(Boolean).join(" · ");
   });
   const work = intent === "delegate" || intent === "explore";
-  const advanced = work && panel === "advanced" && !proposal;
+  const advanced = work && expanded;
   const mayChooseModel = decider?.enabled && policy.mode === "auto" && work && !session && !model
     && policy.profiles.filter(p => !p.localOnly && p.phases.includes(phase) && models.includes(p.model)).length > 1;
-  const mutation: CouncilMutation | null = work
-    ? { op: "submit", ...(board.snapshot.workControl && { involvement }), projectId: project?.id, sessionId: session?.id, sessionStamp: session?.submitStamp, cwd: target.cwd || undefined, intent, text, accept, phase, model: model || undefined, references, crossProject: (crossing && crossProject) || undefined }
-    : intent === "idea" ? { op: "saveEntry", kind: "idea", text, projectId: project?.id } : null;
-  const blocked = missingControl || project?.paused || session?.status === "approval" || !!session?.question || (!!model && !models.includes(model));
-  const disabled = !text.trim() || invalid || board.busy || !board.writable || checking || uncertain || (work && (blocked || !board.canSend || stale || (crossing && (!project || !crossProject)))) || (mutation && board.locked(mutation));
-  const destination = work ? [project?.name ?? (session ? t("noProject") : t("newProject")), session?.title ?? t("newSession"), target.cwd, t(readOnly ? "steer.noTools" : "steer.limits")] : [project?.name, t(`intent.${intent}`)];
-  const checkOnSend = cloud && !proposal && !uncertain;
-  const action = t(intent === "duty" && !project && !checkOnSend ? "chooseProject" : `submit.${intent}`);
-
-  function chooseMode(mode: Mode) {
-    setConsent(undefined);
-    setMode(mode);
-    update({ ...draft, intent: mode });
+  function mutationFor(decision: Decision): CouncilMutation {
+    const { projectId, intent } = decision;
+    if (intent === "idea")
+      return { op: "saveEntry", kind: "idea", text, projectId };
+    return {
+      op: "submit",
+      ...(board.snapshot.workControl && { involvement }),
+      projectId,
+      sessionId: session?.id,
+      sessionStamp: session?.submitStamp,
+      cwd: target.cwd || undefined,
+      intent,
+      text,
+      accept,
+      phase,
+      model: model || undefined,
+      references,
+      crossProject: (crossing && crossProject) || undefined,
+      ...(files.length && { attachments: files.map(({ name, path, kind, temporary }) => ({ name, path, kind: kind ?? "file", temporary })) }),
+    };
   }
+  const mutation = mutationFor({ intent, projectId: project?.id });
+  const blocked = missingControl || project?.paused || session?.status === "approval" || !!session?.question || (!!model && !models.includes(model));
+  const fileConflict = !!files.length && (!supportsFiles || !work);
+  const disabled = !text.trim() || invalid || board.busy || !board.writable || checking || uncertain || attachments.busy || fileConflict || (work && (blocked || !board.canSend || stale || (crossing && (!project || !crossProject)))) || (mutation && board.locked(mutation));
+  const destination = work ? [project?.name ?? (session ? t("noProject") : !check && t("newProject")), session?.title ?? t("newSession"), target.cwd, t(readOnly ? "steer.noTools" : "steer.limits")] : [project?.name, t(`intent.${intent}`)];
+  const action = t(`submit.${intent}`);
 
   function customize(change: Partial<typeof draft>) {
     setConsent(undefined);
-    update({ ...draft, intent: local, ...change });
+    patch(change);
   }
 
-  function changeProject(projectId: string) {
-    const next = { projectId, sessionId: "", cwd: "" };
-    // A duty needs a project even if the user started from the global input.
-    if (local === "duty" && !target.projectId && !pinned && !board.book.drafts.has(composerKey(next)))
-      board.book.drafts.set(composerKey(next), { ...empty, intent: local, text });
-    select(next);
-  }
-
-  async function dispatch() {
+  async function dispatch(decision: Decision) {
     if (editorRef.current?.closest("[hidden], [inert]") || board.book.drafts.get(draftKey) !== draft)
-      return;
-    if (!mutation) {
-      if (project) {
-        desk.go({ kind: "draft", projectId: project.id, title: text });
-      }
-      else {
-        chooseMode("duty");
-        open("quick");
-      }
-      return;
-    }
-    const receipt = await board.mutate(mutation, draftKey);
-    if (receipt?.status === (work ? "accepted" : "saved")) {
+      return false;
+    const change = mutationFor(decision);
+    if (files.length && change.op !== "submit")
+      return false;
+    if (board.locked(change) || (change.op === "submit" && (!board.canSend || blocked)))
+      return false;
+    const receipt = await board.mutate(change, draftKey);
+    if (receipt?.status === (change.op === "submit" ? "accepted" : "saved")) {
       setConsent(undefined);
-      setMode("auto");
-      update({ ...empty, intent: pinned ? "delegate" : "auto" });
-      open("closed");
+      update(empty);
+      open(false);
     }
+    return true;
   }
 
   function submit() {
-    if (!disabled && !proposal)
+    if (!disabled)
       void send(dispatch);
   }
 
   return (
     <>
-      {expanded && (
-        <div className="cc-compose-options cc-row">
-          <label>
-            {t("project")}
-            <select aria-label={t("project")} disabled={projectLocked} value={target.projectId} onChange={e => changeProject(e.target.value)}>
-              <option value="">{t("noProject")}</option>
-              {projects.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}
-            </select>
-          </label>
-          <label>
-            {t("intentLabel")}
-            <select aria-label={t("intentLabel")} value={draft.intent} onChange={e => chooseMode(e.target.value as Mode)}>
-              {automatic && <option value="auto">{t("automaticIntent")}</option>}
-              {["delegate", "explore", "idea", "duty"].map(value => <option key={value} value={value}>{t(`intent.${value}`)}</option>)}
-            </select>
-          </label>
-          {work && !proposal && (
-            <button type="button" className="cc-link" aria-expanded={advanced} onClick={() => open(advanced ? "quick" : "advanced")}>
-              {t("advancedOptions")}
-              <ChevronDown size={15} />
-            </button>
-          )}
-        </div>
-      )}
       {advanced && (
         <div className="cc-compose-advanced">
           <div className="cc-compose-options cc-row">
@@ -227,14 +210,16 @@ function Input({ desk, target, draftKey, panel, open, initialMode, setMode, sele
             onShare={share => setConsent(share ? { refs, receiver } : undefined)}
             onChange={next => customize({ refs: next })}
             onModel={session ? undefined : value => customize({ model: value })}
-            onChoose={!projectLocked && !session && !target.cwd
+            onChoose={!session && !target.cwd && !entry
               ? (projectId, sessionId) => {
+                  if (projectLocked && projectId !== target.projectId)
+                    return false;
                   const next = { projectId, sessionId, cwd: "" };
                   const key = composerKey(next);
                   const prior = board.book.drafts.get(key) as typeof draft | undefined;
-                  if (prior && (prior.text || prior.accept || prior.model || prior.refs.length))
+                  if (prior && (prior.text || prior.accept || prior.model || prior.refs.length || prior.files?.length))
                     return false;
-                  board.book.drafts.set(key, { ...draft, intent, model: sessionId ? "" : model });
+                  board.book.drafts.set(key, { ...draft, model: sessionId ? "" : model });
                   select(next);
                   return true;
                 }
@@ -243,35 +228,38 @@ function Input({ desk, target, draftKey, panel, open, initialMode, setMode, sele
           {board.snapshot.workControl && <Agreement mode={involvement} change={value => customize({ involvement: value })} />}
         </div>
       )}
-      {(proposal || uncertain) && (
+      {(uncertain || fileConflict) && (
         <div className="cc-compose-options cc-row cc-advice" role="status">
-          <span className="cc-grow">{proposal ? t("intentProposal", { action: [t(`intent.${intent}`), project?.name].filter(Boolean).join(" · ") }) : t("intentUncertain")}</span>
-          {proposal && <button type="button" className="cc-primary" disabled={!!disabled} onClick={() => void dispatch()}>{t("intentConfirm", { action })}</button>}
-          <button
-            type="button"
-            className="cc-link"
-            onClick={() => {
-              chooseMode(local);
-              open("quick");
-            }}
-          >
-            {t("intentAdjust")}
-          </button>
+          <span className="cc-grow">{t(fileConflict ? "fileConflict" : "intentUncertain")}</span>
+          {uncertain && (
+            <button
+              type="button"
+              className="cc-link"
+              onClick={() => {
+                // Dismissing the paid check makes this draft a manual local request,
+                // so an older host's retired suggestion cannot trigger it again.
+                update({ ...draft, intent });
+                editorRef.current?.focus();
+              }}
+            >
+              {t("intentAdjust")}
+            </button>
+          )}
         </div>
       )}
+      {attachments.tray}
       <div className="cc-compose">
-        <button type="button" aria-label={t("options")} title={t("options")} aria-expanded={expanded} className="cc-toggle" onClick={() => open(expanded ? "closed" : "quick")}>
-          {expanded ? <Minus size={18} /> : <Plus size={18} />}
-        </button>
+        {attachments.button}
         <textarea
           ref={editorRef}
           rows={1}
+          onPaste={attachments.onPaste}
           value={text}
           aria-label={t("input")}
           aria-describedby={footnoteId}
-          placeholder={t(board.problem ? "draftOnly" : `prompt.${local}`)}
+          placeholder={t(board.problem ? "draftOnly" : `prompt.${intent}`)}
           disabled={board.busy}
-          onChange={e => update({ ...draft, text: e.target.value })}
+          onChange={e => patch({ text: e.target.value })}
           onKeyDown={(e) => {
             if (!e.nativeEvent.isComposing && e.keyCode !== 229 && e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
               e.preventDefault();
@@ -280,18 +268,23 @@ function Input({ desk, target, draftKey, panel, open, initialMode, setMode, sele
           }}
         />
         {checking && <button type="button" className="cc-link" onClick={() => update({ ...draft })}>{t("cancel")}</button>}
-        {!proposal && (
-          <button type="button" className="cc-primary" disabled={!!disabled} onClick={submit}>
-            {checking ? t("intentChecking") : action}
+        {work && (
+          <button type="button" aria-label={t("advancedOptions")} title={t("advancedOptions")} aria-expanded={advanced} className="cc-toggle" onClick={() => open(!advanced)}>
+            <SlidersHorizontal size={16} />
           </button>
         )}
+        <button type="button" className="cc-primary" disabled={!!disabled} onClick={submit}>
+          {checking ? t("intentChecking") : action}
+        </button>
       </div>
       <div className="cc-footnote" id={footnoteId}>
-        {checkOnSend
+        {check && board.snapshot.intake === "local" && <small>{t("localIntake")}</small>}
+        {cloud
           ? <small>{[t("intentCost"), mayChooseModel && t("intentModelCost")].filter(Boolean).join(" ")}</small>
           : mayChooseModel && <small>{t("decider.dispatch")}</small>}
         {work && crossing && !advanced && <small className="cc-warn">{t(crossProject ? "sharing" : "checkSharing")}</small>}
-        {[board.host, ...(invalid ? [t("conflict")] : destination), work && blocked && t("blocked"), work && stale && t("conflict"), work && referenceTitles.join(" / "), board.problem && t("draftOnly")].filter(Boolean).join(" · ")}
+        {(!!board.target || readOnly || pinned || !!project || invalid || blocked || board.problem || advanced) && [board.host, ...(invalid ? [t("conflict")] : destination), work && blocked && t("blocked"), work && stale && t("conflict"), work && referenceTitles.join(" / "), board.problem && t("draftOnly")].filter(Boolean).join(" · ")}
+        {!projectLocked && projectId && <button type="button" className="cc-link" onClick={() => select({ projectId: "", sessionId: "", cwd: "" })}>{t("autoTarget")}</button>}
       </div>
     </>
   );

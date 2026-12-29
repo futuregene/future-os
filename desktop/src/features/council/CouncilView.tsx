@@ -3,23 +3,26 @@ import type { StoredThread } from "../../integrations/storage/threadStore";
 import type { Desk, Detail, Tab } from "./navigation";
 import type { Council } from "./useCouncil";
 import { councilTourKey } from "@future-os/remote-protocol";
-import { ArrowLeft, CircleHelp, Folder, History, Orbit, Package, RefreshCw, Settings, SquareChartGantt, X } from "lucide-react";
+import { ArrowLeft, CircleHelp, Folder, History, ListTodo, MessageCircle, Orbit, Package, Quote, RefreshCw, Settings, X } from "lucide-react";
 import { Activity as KeepAlive, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { listThreads } from "../../integrations/storage/threadStore";
 import { isMacOS } from "../../lib/platform";
 import { startWindowDrag } from "../../lib/windowDrag";
 import { ActivityList, All, Today } from "./Briefs";
+import { cardPage, withQuote } from "./chat";
+import { Chat } from "./ChatThread";
 import { targetIssue } from "./client";
 import { Composer } from "./Composer";
 import { CouncilIcon } from "./CouncilIcon";
 import { RecentDecisions } from "./DecisionHistory";
 import { Generating } from "./Discovery";
-import { DutyDetail, DutyForm, DutyList } from "./Duties";
 import { EntryDetail, Receipts } from "./Entries";
 import { owner } from "./navigation";
 import { runningSessions } from "./orbitState";
+import { chatKey } from "./outbox";
 import { ProjectDetail, Projects, SessionDetail } from "./Projects";
+import { currentEntry } from "./proof";
 import { Results } from "./Results";
 import { Review } from "./Review";
 import { Running } from "./Running";
@@ -62,7 +65,7 @@ interface Props {
 function DetailPage({ desk, detail }: { desk: Desk; detail: Exclude<Detail, { kind: "review" }> }) {
   const { t } = useTranslation("council");
   const { board } = desk;
-  const { entries, duties, projects, sessions } = board.snapshot;
+  const { entries, projects, sessions } = board.snapshot;
   const unavailable = <p>{t("conflict")}</p>;
   switch (detail.kind) {
     case "session": {
@@ -73,23 +76,22 @@ function DetailPage({ desk, detail }: { desk: Desk; detail: Exclude<Detail, { ki
       const item = projects.find(p => p.id === detail.id);
       return item ? <ProjectDetail desk={desk} project={item} /> : unavailable;
     }
-    case "duty": {
-      const item = duties.find(d => d.id === detail.id);
-      return item ? <DutyDetail desk={desk} duty={item} /> : unavailable;
-    }
-    case "draft": return <DutyForm desk={desk} projectId={detail.projectId} title={detail.title} />;
-    case "duties": return (
-      <>
-        <h1>{t("duties")}</h1>
-        <p>{t(board.snapshot.runHealth ? "dutyAuto.intro" : "dutyHint")}</p>
-        <DutyList desk={desk} duties={duties} />
-        {projects.map(p => <Row key={p.id} title={p.name} note={t("intent.duty")} onClick={() => desk.go({ kind: "draft", projectId: p.id, title: "" })} />)}
-      </>
-    );
     case "activity": return <ActivityList desk={desk} />;
     case "decisions": return <RecentDecisions desk={desk} />;
     case "receipts": return <Receipts desk={desk} />;
-    case "entry": return <EntryDetail desk={desk} entry={detail.entry} />;
+    case "entry": return <EntryDetail desk={desk} entry={detail.entry} artifactId={detail.artifactId} projectOutput={detail.projectOutput} />;
+    case "memory": {
+      const memory = board.snapshot.memories.find(item => item.id === detail.card.id);
+      return memory && cardPage(board, detail.card)
+        ? (
+            <>
+              <h1>{memory.topic || detail.card.title}</h1>
+              <p dir="auto">{memory.text}</p>
+              <small>{memory.source}</small>
+            </>
+          )
+        : unavailable;
+    }
     case "pile": {
       const folded = entries.filter(e => e.folded);
       return (
@@ -110,6 +112,8 @@ function Body({ desk, tab, navigate, detail, hidden, reading = false, orbit }: {
   const sessionId = detail?.kind === "session" ? detail.id : undefined;
   const session = board.snapshot.sessions.find(item => item.id === sessionId);
   const group = sessionId ? owner(board, sessionId)?.id : projectId;
+  if (!detail && tab === "chat" && board.snapshot.chat)
+    return <Chat desk={desk} chat={board.snapshot.chat} hidden={hidden} />;
   const compose = !detail || (!entry?.control && (projectId || (session && !session.question && session.status !== "approval")));
   return (
     <>
@@ -119,6 +123,12 @@ function Body({ desk, tab, navigate, detail, hidden, reading = false, orbit }: {
             <ArrowLeft size={17} />
             {t("back")}
           </button>
+          {desk.quote && entry && currentEntry(entry, board.snapshot) && (
+            <button className="cc-link" type="button" onClick={() => desk.quote?.({ id: `entry:${entry.id}`, revision: entry.revision })}>
+              <Quote size={15} />
+              {t("chat.discuss")}
+            </button>
+          )}
           <small className="cc-end">{board.host}</small>
         </div>
       )}
@@ -133,7 +143,7 @@ function Body({ desk, tab, navigate, detail, hidden, reading = false, orbit }: {
                       {tab === "today" && <Today desk={desk} navigate={navigate} reading={reading} />}
                       {tab === "all" && <All desk={desk} navigate={navigate} reading={reading} />}
                       {tab === "projects" && <Projects desk={desk} />}
-                      {tab === "results" && <Results desk={desk} />}
+                      {tab === "results" && <Results desk={desk} active={reading} />}
                       {orbit}
                     </div>
                   )}
@@ -146,13 +156,14 @@ function Body({ desk, tab, navigate, detail, hidden, reading = false, orbit }: {
 
 function Surface({ council, parked = false, covered, workspacePaths = [], onExit, onRemote, onTakeOver, onOpenLocal, onOpenRemote, onSettings }: Props) {
   const { t } = useTranslation("council");
-  const [tab, setTab] = useState<Tab>(() => council.book?.drafts.get("all") ? "all" : "today");
+  const { peer, opening, problem } = council;
+  const snapshot = council.snapshot ?? opening;
+  const [tab, setTab] = useState<Tab>(() => snapshot?.chat ? "chat" : council.book?.drafts.get("all") ? "all" : "today");
   const [pages, setPages] = useState<Detail[]>([]);
   const [error, setError] = useState("");
   const generationRef = useRef(0);
   const openersRef = useRef<HTMLElement[]>([]);
   const rootRef = useRef<HTMLDivElement>(null);
-  const { peer, snapshot, problem } = council;
   const detail = pages[pages.length - 1];
   const [tour, setTour] = useState<boolean>();
   const [first] = useState(firstVisit);
@@ -166,7 +177,7 @@ function Surface({ council, parked = false, covered, workspacePaths = [], onExit
       refresh(); // The reader may have answered directly in the conversation.
     wasParkedRef.current = parked;
   }, [parked, refresh, generating]);
-  const guiding = (tour ?? (first && (!discovery || tab === "today"))) && !!snapshot && council.enabled && !generating;
+  const guiding = (tour ?? (first && (!discovery || tab === "today" || tab === "chat"))) && !!council.snapshot && council.enabled && !generating;
   const reading = visible && !council.settings && !guiding && !generating && !detail && !council.memoryProject
     && (snapshot?.historyPage ?? 0) === council.page && (tab === "today" || tab === "all");
   // Keep the project's page while a child detail is open. KeepAlive suspends
@@ -261,7 +272,13 @@ function Surface({ council, parked = false, covered, workspacePaths = [], onExit
     }
   }
   const desk: Desk | undefined = snapshot && council.enabled && council.book ? { board: { ...council, snapshot, book: council.book }, workspacePaths, go, back, conversation, discovery } : undefined;
-  const tabs = [["today", SquareChartGantt], ["projects", Folder], ["results", Package], ["running", Orbit]] as const;
+  if (desk && snapshot?.chat) {
+    desk.quote = (message) => {
+      desk.board.book.drafts.set(chatKey, withQuote(desk.board, message));
+      navigate("chat");
+    };
+  }
+  const tabs = [["chat", MessageCircle], ["today", ListTodo], ["projects", Folder], ["results", Package], ["running", Orbit]] as const;
   const running = desk && runningSessions(desk.board);
   const orbit = desk && tab === "running" && <Running desk={desk} sessions={running} visible={visible && !detail && !guiding && !council.settings} />;
   return (
@@ -284,15 +301,16 @@ function Surface({ council, parked = false, covered, workspacePaths = [], onExit
       <div className="cc-layer" inert={guiding}>
         <header className="cc-bar" onMouseDown={startWindowDrag}>
           <div className={isMacOS ? "cc-top cc-mac" : "cc-top"}>
-            <button type="button" className="cc-brand" onClick={() => guiding ? closeTour() : navigate("today")}>
+            <button type="button" className="cc-brand" onClick={() => guiding ? closeTour() : navigate(snapshot?.chat ? "chat" : "today")}>
               <CouncilIcon size={32} className={first ? undefined : "cc-opening"} />
               {t("brand")}
             </button>
             {desk && !generating && (
               <nav>
-                {tabs.map(([name, Icon]) => (
+                {tabs.filter(([name]) => name !== "chat" || snapshot?.chat).map(([name, Icon]) => (
                   <button
                     key={name}
+                    disabled={!!opening}
                     data-tip={name === "running" ? "activity" : name}
                     type="button"
                     title={name === "running" && !running ? t("activityUnknown") : undefined}
@@ -300,7 +318,7 @@ function Surface({ council, parked = false, covered, workspacePaths = [], onExit
                     onClick={() => navigate(name === "today" && council.book?.drafts.get("all") ? "all" : name)}
                   >
                     <Icon size={17} />
-                    {t(name === "today" ? "briefs" : name === "running" ? "orbit.tab" : name)}
+                    {t(name === "chat" ? "chat.tab" : name === "today" ? "briefs" : name === "running" ? "orbit.tab" : name)}
                     {name === "running" && !!running?.length && <span className="cc-orbit-count">{running.length}</span>}
                   </button>
                 ))}
@@ -309,11 +327,12 @@ function Surface({ council, parked = false, covered, workspacePaths = [], onExit
             <div className="cc-end cc-tools">
               <HostPicker council={council} />
               <button type="button" aria-label={t("refresh")} title={t("refresh")} onClick={council.refresh}><RefreshCw size={17} /></button>
-              {desk && !generating && <button type="button" aria-label={t("receipts")} title={t("receipts")} onClick={() => go({ kind: "receipts" })}><History size={18} /></button>}
+              {desk && !generating && <button type="button" disabled={!!opening} aria-label={t("receipts")} title={t("receipts")} onClick={() => go({ kind: "receipts" })}><History size={18} /></button>}
               {desk && !generating && (
                 <button
                   type="button"
                   ref={guideButtonRef}
+                  disabled={!!opening}
                   aria-label={t("tour.open")}
                   title={t("tour.open")}
                   onClick={(e) => {
@@ -350,7 +369,7 @@ function Surface({ council, parked = false, covered, workspacePaths = [], onExit
         {desk && generating && <Generating discovery={discovery} host={council.host} />}
         {desk && !generating && (
           <div className="cc-layer" ref={readerRef}>
-            <div className="cc-layer" hidden={!!detail && !guiding}><Body desk={desk} tab={tab} navigate={navigate} hidden={!!detail && !guiding} reading={reading} orbit={orbit} /></div>
+            <div className="cc-layer" hidden={!!detail && !guiding}><Body desk={desk} tab={tab} navigate={navigate} hidden={!!detail && !guiding} reading={tab === "results" ? visible && !detail && !guiding && !council.settings : reading} orbit={orbit} /></div>
             {/* Park projects and Activity while reading a child page. Keep scroll and edits, but suspend effects. */}
             {pages.map(page => (page === detail || page.kind === "project" || page.kind === "activity") && (
               <KeepAlive key={page.kind === "project" ? `project:${page.id}` : page.kind === "activity" ? "activity" : pages.length} mode={page === detail ? "visible" : "hidden"}>
@@ -367,13 +386,14 @@ function Surface({ council, parked = false, covered, workspacePaths = [], onExit
           </div>
         )}
       </div>
-      {guiding && <Tour close={closeTour} />}
+      {guiding && <Tour close={closeTour} chat={tab === "chat" ? council.snapshot?.chat : undefined} />}
     </div>
   );
 }
 
 export function CouncilView(props: Props) {
-  const { binding, peer, enabled, snapshot } = props.council;
-  const key = JSON.stringify([binding, peer?.bridgeInstanceId, enabled, !!snapshot?.discovery]);
+  const { binding, peer, enabled, snapshot, opening } = props.council;
+  // The scoped chat preview and the full board share one editor and scroll position.
+  const key = JSON.stringify([binding, peer?.bridgeInstanceId, enabled, !!(opening || snapshot?.discovery), !!(opening || snapshot?.chat)]);
   return <Surface key={key} {...props} />;
 }

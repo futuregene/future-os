@@ -1,6 +1,6 @@
 /** The host owns the entire projection. Never combine two hosts' identities. */
 export type CouncilParticipation = 'delegate' | 'decisions' | 'explore' | 'lead';
-export type CouncilIntent = 'delegate' | 'explore' | 'idea' | 'duty';
+export type CouncilIntent = 'delegate' | 'explore' | 'idea';
 export type CouncilPhase = 'plan' | 'implement' | 'review';
 export interface CouncilEstimate {
   kind: 'estimate-v1';
@@ -42,6 +42,8 @@ export interface CouncilSession {
   id: string;
   /** Host-bound expectation for new work in this exact conversation, never an authorization. */
   submitStamp?: string;
+  /** Host-bound expectation for recording project membership, valid when new work is not permitted. */
+  assignStamp?: string;
   title: string;
   cwd: string;
   updatedAtMs: number;
@@ -51,19 +53,11 @@ export interface CouncilSession {
   runId?: string;
   model?: string;
 }
-export interface CouncilWorkstream {
-  id: string;
-  name: string;
-  sessionIds: string[];
-}
 export interface CouncilProject {
+  /** Host verified that a filed group can be removed without losing work. */
+  detachable?: true;
   lastActivityMs?: number;
-  portrait?: { focus: string[]; recent: { id: string; title: string }[]; workCount: number; delivered: number };
-  /** A view over memberships, never a second owner or permission boundary. */
-  workstreams?: CouncilWorkstream[];
-  workstreamRevision?: number;
-  /** Session ids whose exact set of workstreams is protected from automatic changes. */
-  manualWorkstreams?: string[];
+  portrait?: { recent: { id: string; title: string }[]; workCount: number; delivered: number };
   id: string;
   revision: number;
   name: string;
@@ -74,7 +68,7 @@ export interface CouncilProject {
   participation: CouncilParticipation;
   paused: boolean;
 }
-export interface CouncilArtifact { id: string; title: string }
+export interface CouncilArtifact { id: string; title: string; mime?: 'text/plain' | 'text/html' | 'image/png' | 'image/jpeg' }
 export interface CouncilPreview extends CouncilArtifact {
   workId: string;
   revision: number;
@@ -198,8 +192,11 @@ export interface CouncilPhasePreference {
   participation: CouncilParticipation;
   revision: number;
 }
+export type CouncilIntake = 'local' | 'decider' | 'rules';
 export interface CouncilSuggestion {
-  intent?: CouncilIntent;
+  intake?: CouncilIntake;
+  // An older host can still recommend the retired standing-duty mode.
+  intent?: CouncilIntent | 'duty';
   decider?: boolean;
   reason: 'explicit' | 'reference' | 'name' | 'ambiguous' | 'none';
   projectId?: string;
@@ -228,6 +225,8 @@ export interface CouncilImprovement {
   state: 'suggested' | 'active' | 'withdrawn';
 }
 export interface CouncilDiscovery {
+  /** A single explicitly requested global scan. No implicit retry or background grant. */
+  method?: 'flash' | 'defaultModel' | 'reused' | 'localFallback' | 'local';
   /** Unassigned conversations with usable user text and an assignable revision. */
   eligible?: number;
   minNewSessions?: number;
@@ -244,7 +243,7 @@ export interface CouncilDiscovery {
   page: number;
   pages: number;
   stale: number;
-  groups: { name: string; sessions: CouncilSession[]; workstreams?: string[]; projectId?: string; projectRevision?: number; generation?: string }[];
+  groups: { name: string; sessions: CouncilSession[]; projectId?: string; projectRevision?: number; generation?: string }[];
 }
 export interface CouncilReviewPolicy {
   /** Optional paid advice for non-standard questions, never extra execution authority. */
@@ -283,7 +282,72 @@ export interface CouncilBriefReview {
   updatedAtMs: number;
   feedback?: 'good' | 'bad';
 }
+/** A reference binds an exact version. An excerpt must be verbatim, never extra instructions. */
+export interface CouncilChatQuote { id: string; revision: number; excerpt?: string }
+export interface CouncilChatCard {
+  kind: 'brief' | 'result' | 'project' | 'session' | 'work' | 'memory' | 'delegate';
+  id: string;
+  title: string;
+  revision?: number;
+  projectId?: string;
+  sessionId?: string;
+  runId?: string;
+  buildId?: string;
+  artifactId?: string;
+}
+export interface CouncilWorkReturn {
+  workId: string;
+  sessionId?: string;
+  runId?: string;
+  phase: 'queued' | 'running' | 'waiting' | 'approval' | 'ended' | 'delivered' | 'verified' | 'rework' | 'failed' | 'cancelled' | 'unknown' | 'blocked';
+  /** True only for an exact, versioned delivery / acceptance, never a run acknowledgement. */
+  deliveryRegistered: boolean;
+  verified: boolean;
+  /** Answer labels from committed choices, not inferred from assistant prose. */
+  decisions?: { title: string; selected: string[] }[];
+  /** Names of recorded writes only; never file access grants. */
+  files?: { name: string; bytes?: number; digest?: string }[];
+}
+export interface CouncilChatMessage {
+  id: string;
+  revision: number;
+  role: 'user' | 'assistant';
+  text: string;
+  atMs: number;
+  replyTo?: string;
+  quotes?: CouncilChatQuote[];
+  cards?: CouncilChatCard[];
+  projectId?: string;
+  state?: 'pending' | 'failed' | 'unknown' | 'sent';
+  /** Populated on the original user turn. Independent of any reply excerpt. */
+  workReturn?: CouncilWorkReturn;
+  /** A host-defined category for failed chat turns, never raw model output. */
+  failure?: 'model' | 'response' | 'changed' | 'lookup' | 'handoff';
+}
+export interface CouncilChat {
+  /** Last allocated timeline key. Only hosts supporting chat removal advertise it. */
+  through?: number;
+  /** Explicit opt-in for this host’s scoped work lookup and session routing. */
+  routing?: true;
+  /** This host can route clear work requests from a unified message. */
+  automatic?: true;
+  /** Only models that can run without tools. Never changes the worker pool. */
+  models?: string[];
+  model: string;
+  revision: number;
+  messages: CouncilChatMessage[];
+  more: boolean;
+  before?: number;
+}
 export interface CouncilSnapshot {
+  /** Status only: the host opens on chat rather than first-run discovery. */
+  chatHome?: true;
+  chat?: CouncilChat;
+  /** Supports a per-scan request to the work computer’s default model. This does not itself authorize a call. */
+  defaultDiscovery?: true;
+  /** Can atomically confirm several reviewed suggestions or one large project. */
+  addSuggestedProjects?: true;
+  canDismissSuggestions?: true;
   /** Openable roots of live runs, deduplicated by the serving host. Empty is authoritative. */
   runningSessionIds?: string[];
   /** Independent from the inbox: a failed live probe cannot certify an idle machine. */
@@ -292,6 +356,9 @@ export interface CouncilSnapshot {
   automationDefaults?: true;
   /** Supported by this host, not permission to send text. */
   autoIntent?: true;
+  /** Explicit desktop host capabilities; never infer file access on a paired machine. */
+  intake?: CouncilIntake;
+  submitAttachments?: true;
   /** Requested session projection is incomplete, independent of normal history pagination. */
   readIncomplete?: boolean;
   workControl?: true;
@@ -338,6 +405,12 @@ export interface CouncilSnapshot {
   agentAvailable: boolean;
 }
 export type CouncilMutation =
+  | { op: 'dismissSuggestion'; generation: string; name: string }
+  | { op: 'removeFiledProject'; projectId: string; revision: number }
+  | { op: 'chat'; automatic?: true; routing?: true; text: string; quotes?: CouncilChatQuote[]; projectId?: string; revision: number }
+  | { op: 'setChatModel'; model: string; revision: number }
+  | { op: 'clearChat'; through: number }
+  | { op: 'deleteChatMessage'; id: string; revision: number }
   | ({ op: 'setReviewPolicy' } & Omit<CouncilReviewPolicy, 'today' | 'examples' | 'supportsGlobal' | 'shadow' | 'insights'>)
   | { op: 'reviewFeedback'; id: string; feedback: 'good' | 'bad' }
   | { op: 'stopReview'; id: string }
@@ -345,15 +418,9 @@ export type CouncilMutation =
   | { op: 'controlWork'; id: string; revision: number; version: number; sessionId: string; runId: string; projectId?: string;
       action: 'pause' | 'resume' | 'stop' | 'supplement' | 'redirect' | 'cancelPending' | CouncilInvolvement; text?: string }
   | { op: 'setDecider'; enabled: boolean; revision: number }
-  | ({ op: 'workstream'; projectId: string; revision: number } & (
-    | { action: 'create'; name: string }
-    | { action: 'rename'; id: string; name: string }
-    | { action: 'remove'; id: string }
-    | { action: 'set'; sessionId: string; ids: string[] }
-    | { action: 'reset'; sessionId: string }
-  ))
   | { op: 'resumeLocalFiling' }
   | { op: 'setAutoOrganize'; enabled: boolean }
+  | { op: 'addSuggestedProjects'; generation: string; groups: { name: string; projectId?: string; projectRevision?: number; sessions: { id: string; stamp: string }[] }[] }
   | { op: 'createFromSessions'; name: string; projectId?: string; projectRevision?: number; generation?: string; sessions: { id: string; stamp: string }[] }
   | { op: 'improvement'; id: string; revision: number; action: 'adopt' | 'withdraw' }
   | { op: 'enable'; enabled: boolean; automationDefaults?: true }
@@ -369,16 +436,17 @@ export type CouncilMutation =
   | { op: 'answer'; sessionId: string; questionId: string; selectedIds: string[]; text: string }
   | ({ op: 'snooze' } & CouncilAttention)
   | ({ op: 'phaseParticipation' } & CouncilPhasePreference)
-  | { op: 'submit'; involvement?: CouncilInvolvement; projectId?: string; sessionId?: string; sessionStamp?: string; cwd?: string; text: string; intent: 'explore' | 'delegate'; accept: string; phase: CouncilPhase; model?: string; references?: CouncilReference[]; crossProject?: boolean }
+  | { op: 'submit'; chatSource?: string; chatQuotes?: CouncilChatQuote[]; attachments?: { path: string; name: string; kind: 'image' | 'audio' | 'video' | 'file'; temporary?: boolean }[]; involvement?: CouncilInvolvement; projectId?: string; sessionId?: string; sessionStamp?: string; cwd?: string; text: string; intent: 'explore' | 'delegate'; accept: string; phase: CouncilPhase; model?: string; references?: CouncilReference[]; crossProject?: boolean }
   | { op: 'saveMemory'; memory: Omit<CouncilMemory, 'id' | 'revision' | 'state'> & { id?: string; revision?: number } }
   | { op: 'saveDuty'; duty: Pick<CouncilDuty, 'projectId' | 'title' | 'sourceId' | 'target' | 'check' | 'freshnessMs' | 'expiresAtMs'> & { id?: string; revision?: number } }
   | { op: 'controlDuty'; id: string; revision: number; action: 'activate' | 'pause' | 'resume' | 'end' }
   | { op: 'savePolicy'; policy: CouncilPolicy }
   | { op: 'trialControl'; id: string; revision: number; action: 'shadow' | 'start' | 'promote' | 'reject' | 'revoke' };
 export type CouncilRequest = { op: 'status' } | { op: 'snapshot'; scopeId: string; projectId?: string; receiptIds?: string[]; historyPage?: number; ifSnapshot?: string }
-  | { op: 'discoverProjects'; scopeId: string; projectId?: string; projectRevision?: number; action: 'start' | 'poll' | 'restart' | 'skip'; generation: string; page?: number }
+  | { op: 'chatHistory'; scopeId: string; before?: number; query?: string; projectId?: string; day?: string; around?: string }
+  | { op: 'discoverProjects'; scopeId: string; discoveryRevision?: number; projectId?: string; projectRevision?: number; action: 'start' | 'poll' | 'restart' | 'skip'; generation: string; page?: number }
   | { op: 'preview'; scopeId: string; id: string; revision: number; artifactId: string }
-  | { op: 'suggest'; automatic?: true; deciderRevision?: number; scopeId: string; text: string; phase: CouncilPhase; intent: 'explore' | 'delegate'; projectId?: string; references?: CouncilReference[] }
+  | { op: 'suggest'; intake?: CouncilIntake; automatic?: true; deciderRevision?: number; scopeId: string; text: string; phase: CouncilPhase; intent: 'explore' | 'delegate'; projectId?: string; references?: CouncilReference[] }
   | (CouncilMutation & { requestId: string; scopeId: string });
 
 /** A tag is only a bandwidth hint. Never reuse data from another authority or
@@ -388,6 +456,35 @@ export function councilReadPage(scopeId: string, projectId: string | undefined, 
   if (historyPage) input.historyPage = historyPage;
   if (cached?.snapshotTag && cached.scopeId === scopeId && cached.historyPage === historyPage) input.ifSnapshot = cached.snapshotTag;
   return input;
+}
+
+/** A scoped history read can paint the conversation while the host checks
+ * sessions. It is never a cache base, receipt source or permission to send. */
+export async function councilFetchPage(
+  input: Extract<CouncilRequest, { op: 'snapshot' }>,
+  cached: CouncilSnapshot | undefined,
+  read: (request: CouncilRequest) => Promise<CouncilSnapshot>,
+  showChat?: (preview: CouncilSnapshot) => void,
+) {
+  let pending = true;
+  if (showChat && !cached && !input.projectId && !input.historyPage) {
+    const loadChat = async () => {
+      const { signedIn, enabled, scopeId, chat, policy } = await read({ op: 'chatHistory', scopeId: input.scopeId });
+      if (!pending || signedIn !== true || enabled !== true || scopeId !== input.scopeId
+          || !chat || !Array.isArray(chat.messages)) return;
+      // Only the conversation is displayable. Links, receipts, membership
+      // and capabilities must come from the separately verified board.
+      const messages = chat.messages.map(message => ({ ...message, cards: undefined }));
+      showChat({ signedIn, enabled, scopeId, policy, chat: { ...chat, messages }, agentAvailable: false,
+        projects: [], sessions: [], entries: [], receipts: [], duties: [], incidents: [], memories: [], trials: [], models: [] });
+    };
+    void loadChat().catch(() => { /* Optional read: the snapshot owns errors and recovery. */ });
+  }
+  try {
+    return councilResolvePage(input, await read(input), cached);
+  } finally {
+    pending = false;
+  }
 }
 
 export function councilResolvePage(input: Extract<CouncilRequest, { op: 'snapshot' }>, reply: CouncilSnapshot, cached?: CouncilSnapshot) {

@@ -121,7 +121,7 @@ it("never switches paid reviewers when a saved one disappears or prevents an imm
   expect(control(execute)).toMatchObject({ disabled: true, value: false });
   await toggle(execute, true); expect(AppAlert.alert).not.toHaveBeenCalled();
   setResponse({ ...response, reviewPolicy: { ...response.reviewPolicy!, mode: "off", revision: 9, learn: false, projectId: "", model: "" } });
-  await press("Turn off AI review");
+  await press("Turn off AI replies");
   expect(mutations()).toEqual([{ op: "setReviewPolicy", requestId: expect.any(String), scopeId: "shot", mode: "off", projectId: "", model: "", learn: false, revision: 8, dailyLimit: 4 }]);
   await toggle(execute, true); mockRemote.presence.control = "standby";
   await act(async () => tree.update(settings())); await confirm(); expect(mutations()).toHaveLength(1);

@@ -2438,6 +2438,7 @@ dependencies = [
 name = "future-logging"
 version = "0.0.0"
 dependencies = [
+ "chrono",
  "fs2",
  "proc-macro2",
  "serde_json",

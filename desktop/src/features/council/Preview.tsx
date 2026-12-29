@@ -103,11 +103,11 @@ export function Outcome({ entry, board, previews, preselect }: { entry: CouncilE
 }
 
 /** At most two run-bound previews are held, only for this detail and connection. */
-export function WorkEvidence({ desk, entry }: { desk: Desk; entry: CouncilEntry }) {
+export function WorkEvidence({ desk, entry, preview }: { desk: Desk; entry: CouncilEntry; preview?: CouncilPreview }) {
   const { board } = desk;
   const question = workQuestion(board, entry);
   const { t } = useTranslation("council");
-  const [previews, setPreviews] = useState<CouncilPreview[]>([]);
+  const [previews, setPreviews] = useState<CouncilPreview[]>(preview ? [preview] : []);
   const [loaded, setLoaded] = useState<string[]>([]);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState(false);

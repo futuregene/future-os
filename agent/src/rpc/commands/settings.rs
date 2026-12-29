@@ -40,6 +40,37 @@ fn session_computer_use_state(session: &ServerSession) -> serde_json::Value {
     })
 }
 
+pub(crate) fn handle_session_multi_agent(
+    session: &Arc<parking_lot::RwLock<ServerSession>>,
+    cmd: &RpcCommand,
+    id: &str,
+) -> String {
+    let mut guard = session.write();
+    let available = guard.parent_session_id.is_empty();
+    if cmd.cmd_type == "set_session_multi_agent" {
+        if !available && cmd.enabled {
+            return RpcResponse::build_fail(id, &cmd.cmd_type, "A worker cannot delegate further");
+        }
+        if !matches!(
+            guard.session_manager.contains(&guard.session_id()),
+            Ok(false)
+        ) {
+            if let Err(error) = guard
+                .persistence
+                .update_info("multi_agent_enabled", cmd.enabled.into())
+            {
+                return RpcResponse::build_fail(id, &cmd.cmd_type, &error.to_string());
+            }
+        }
+        guard.multi_agent_enabled = cmd.enabled;
+    }
+    RpcResponse::ok(
+        id,
+        &cmd.cmd_type,
+        serde_json::json!({"available":available,"enabled":available && guard.multi_agent_enabled}),
+    )
+}
+
 pub(crate) fn handle_get_session_computer_use(
     session: &Arc<parking_lot::RwLock<ServerSession>>,
     id: &str,

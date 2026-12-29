@@ -1625,9 +1625,9 @@ fn sidebar_rows(
     };
     let lang = workbench.lang;
     let panel = workbench.panel;
-    let folded = workbench.rail.clone();
+    let model = workbench.panel_model(data);
     let frame = workbench.spinner_frame();
-    let body = panels::render_with(
+    let body = panels::render_model(
         panel,
         data,
         palette,
@@ -1636,12 +1636,17 @@ fn sidebar_rows(
         workbench.hit_map(),
         lang,
         frame,
-        &folded,
         "sidebar.row.",
+        &model,
     );
     lines.extend(body);
     if footer == 1 {
-        lines.push(rail_hint(lang, palette, columns));
+        lines.push(rail_hint(
+            lang,
+            palette,
+            columns,
+            model.parent_at(view.selected).is_some(),
+        ));
     }
     lines.truncate(area.h as usize);
     // A rail row carries no background of its own, the same as the chat beside
@@ -1781,10 +1786,17 @@ fn status_row(
 /// wide cannot hold three of them. What survives is the front of the list — the
 /// step keys first, because they are the ones a reader who just pressed `↑`
 /// needs.
-fn rail_hint(lang: Language, palette: &Palette, columns: usize) -> String {
+fn rail_hint(lang: Language, palette: &Palette, columns: usize, parent: bool) -> String {
     let parts = [
         t(lang, Key::RailHintStep),
-        t(lang, Key::RailHintPage),
+        t(
+            lang,
+            if parent {
+                Key::RailHintChildren
+            } else {
+                Key::RailHintPage
+            },
+        ),
         t(lang, Key::RailHintTabs),
     ];
     let mut keep = parts.len();
@@ -4364,15 +4376,23 @@ fn panel_box(
     // `box_row`, so every full-width row ended in an ellipsis (the workspace
     // headings and their counts were the first to go).
     let box_w = box_width(w, PANEL_WIDTH);
-    let area = Rect::new(0, 0, box_w.saturating_sub(2), h.saturating_sub(4).max(3));
+    let height = h.saturating_sub(4).max(3);
+    let geometry = box_geometry(w, h, PANEL_WIDTH, height as usize);
+    claim_box(workbench, &geometry);
+    let area = Rect::new(
+        geometry.left + 1,
+        geometry.top + 1,
+        box_w.saturating_sub(2),
+        height,
+    );
     let index = workbench.panel.index();
     let view = panels::PanelView {
         scroll: workbench.panel_scroll[index],
         selected: workbench.sidebar_index,
     };
-    let folded = workbench.rail.clone();
+    let model = workbench.panel_model(data);
     let frame = workbench.spinner_frame();
-    let body = panels::render_with(
+    let body = panels::render_model(
         panel,
         data,
         palette,
@@ -4381,11 +4401,9 @@ fn panel_box(
         workbench.hit_map(),
         lang,
         frame,
-        &folded,
         "sidebar.row.",
+        &model,
     );
-    let geometry = box_geometry(w, h, PANEL_WIDTH, body.len());
-    claim_box(workbench, &geometry);
     framed(palette, title, body, w, h, &geometry, Chrome::Panel(lang))
 }
 

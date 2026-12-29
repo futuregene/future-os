@@ -238,6 +238,47 @@ async fn discovers_from_body_without_a_prompt_then_checks_every_version_again() 
 }
 
 #[tokio::test]
+async fn an_unrestricted_conversation_still_forms_and_joins_a_project() {
+    let _home = TestHome::new("council-discover-unrestricted");
+    let mock = mock_agent();
+    session(&mock);
+    let mut open = idle();
+    open["permissionLevel"] = json!("all");
+    open["sandboxTier"] = Value::Null;
+    mock.default_data("get_state", open);
+    mock.default_data("get_session_entries", json!({"total":1,"nextOffset":1,"hasMore":false,"entries":[{
+        "id":"turn","kind":"user","role":"user","runId":"r","run":{"status":"completed"},"createdAtMs":1,
+        "blocks":[{"kind":"text","text":"Project Orchard. Plan the spring exhibition."}]
+    }]}));
+    let scope = login().await;
+    enable(&scope).await;
+    send(
+        &scope,
+        json!({"op":"discoverProjects","action":"restart","generation":""}),
+    )
+    .await
+    .unwrap();
+    let result = poll(&scope).await;
+    let discovery = &result["discovery"];
+    assert_eq!(discovery["state"], "ready", "{discovery}");
+    assert_eq!(discovery["count"], 1, "{discovery}");
+    let group = &discovery["groups"][0];
+    let row = &group["sessions"][0];
+    assert_eq!(row["id"], "s");
+    let stamp = row["assignStamp"].as_str().expect("assignment stamp");
+    let created = send(
+        &scope,
+        json!({"op":"createFromSessions","requestId":"reviewed","name":group["name"],"sessions":[{"id":"s","stamp":stamp}]}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(created["projects"][0]["sessionIds"], json!(["s"]));
+    assert!(mock.requests_of("prompt").is_empty());
+    assert!(mock.requests_of("new_session").is_empty());
+    sign_out().await;
+}
+
+#[tokio::test]
 async fn retry_after_an_unreadable_conversation_and_skip_from_other_device() {
     let _home = TestHome::new("council-discover-retry");
     let mock = mock_agent();
@@ -334,23 +375,13 @@ async fn current_project_is_offered_as_an_append_not_a_second_project() {
     let group = &result["discovery"]["groups"][0];
     assert_eq!(group["projectId"], "p");
     assert_eq!(group["projectRevision"], 2);
-    db.execute("UPDATE council_suggested_streams SET names='not JSON'", [])
-        .unwrap();
-    assert_eq!(
-        send(
-            &scope,
-            json!({"op":"discoverProjects","action":"poll","generation":""})
-        )
-        .await
-        .unwrap_err(),
-        STORAGE
-    );
-    // Pre-upgrade suggestions do not have stream metadata and cannot append.
-    db.execute("DELETE FROM council_suggested_streams", [])
+    assert!(group.get("workstreams").is_none());
+    // Pre-upgrade suggestions without a review index cannot append.
+    db.execute("DELETE FROM council_suggestion_members", [])
         .unwrap();
     let legacy = poll(&scope).await;
     let old = &legacy["discovery"]["groups"][0];
     assert!(old.get("generation").is_none() && old.get("projectId").is_none());
-    assert_eq!(old["workstreams"], json!([]));
+    assert!(old.get("workstreams").is_none());
     sign_out().await;
 }

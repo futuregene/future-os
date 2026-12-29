@@ -102,6 +102,27 @@ fn product_outweighs_module_and_repeated_task_but_not_a_different_named_product(
 }
 
 #[test]
+fn code_identifiers_do_not_split_a_workspace_or_join_unrelated_products() {
+    let docs = [
+        document("a", "/work/future-os", "projectId", "修复 projectId"),
+        document("b", "/work/future-os", "接口", "更新 CouncilSnapshot"),
+        document("c", "/work/future-os", "路由", "检查 projectId"),
+        document("d", "/work/Atlas", "接口", "检查 projectId"),
+        document(
+            "e",
+            "/work/future-os",
+            "地图",
+            "Project OrbitDesk: fix projectId",
+        ),
+    ];
+    let groups = overview(docs.into_iter().map(extract).collect(), &HashSet::new());
+    let members = |name: &str| &groups.iter().find(|g| g.name == name).unwrap().ids;
+    assert_eq!(members("future-os"), &["a", "b", "c"]);
+    assert_eq!(members("Atlas"), &["d"]);
+    assert_eq!(members("OrbitDesk"), &["e"]);
+}
+
+#[test]
 fn periodic_uses_clean_user_prose_and_workspace_without_assistant_evidence() {
     let existing = ["FutureOS".into(), "Atlas".into()];
     let doc = document(
@@ -164,41 +185,6 @@ fn periodic_uses_clean_user_prose_and_workspace_without_assistant_evidence() {
         &["Future OS".into(), "FutureOS".into()]
     )
     .is_none());
-}
-
-#[test]
-fn directions_use_distinct_supported_user_subjects_never_paths_or_project_labels() {
-    let streams =
-        |title, user| local_streams(&document("x", "/work/future-os", title, user), "FutureOS");
-    assert_eq!(
-        streams(
-            "移动端和远程桌面",
-            "FutureOS 移动端和远程桌面\n修复远程桌面"
-        ),
-        ["远程桌面", "移动端"]
-    );
-    assert_eq!(
-        streams(
-            "remote desktop",
-            "FutureOS: remote desktop\nReview remote desktop and mobile client"
-        ),
-        ["remote desktop", "mobile client"]
-    );
-    assert_eq!(
-        streams("", "请优化军机处和移动端和导航栏和工具栏"),
-        ["军机处", "移动端", "导航栏"]
-    );
-    assert_eq!(streams("", "检查地图\n优化地图"), ["地图"]);
-    for user in ["Project Atlas: remote desktop", "remote desktop"] {
-        assert_eq!(
-            local_streams(&document("x", "/tmp", "remote desktop", user), ""),
-            ["remote desktop"]
-        );
-    }
-    assert_eq!(streams("", "同步"), Vec::<String>::new());
-    assert!(streams("OtherTool", "FutureOS\n/src/secret").is_empty());
-    assert!(streams("OtherTool", "```\nFencedModule\n```\n/work/HiddenModule").is_empty());
-    assert!(streams("password: unsafe", "Project Atlas").is_empty());
 }
 
 #[test]

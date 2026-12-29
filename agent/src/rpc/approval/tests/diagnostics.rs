@@ -124,7 +124,7 @@ fn extract_blocked_paths_raw_no_match() {
 #[test]
 fn shorten_home_replaces_home() {
     let _home_guard = crate::test_support::home_env_lock();
-    let home = dirs::home_dir().unwrap().to_string_lossy().to_string();
+    let home = crate::utils::home_dir().to_string_lossy().to_string();
     let path = format!("{}/some/file.txt", home);
     assert_eq!(shorten_home(&path), "~/some/file.txt");
 }
@@ -201,7 +201,7 @@ fn escalation_save_suggestion_secret_returns_none() {
     let _home_guard = crate::test_support::home_env_lock();
     let ws = temp_ws("esc-secret");
     let sandbox = enabled(&ws);
-    let home = dirs::home_dir().unwrap().to_string_lossy().to_string();
+    let home = crate::utils::home_dir().to_string_lossy().to_string();
     let secret_path = format!("{home}/.ssh/id_rsa");
     assert!(escalation_save_suggestion(&[secret_path], &sandbox).is_none());
 }

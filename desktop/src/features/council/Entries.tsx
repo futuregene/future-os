@@ -1,10 +1,10 @@
 import type { CouncilEntry, CouncilPreview } from "@future-os/remote-protocol";
 import type { Desk } from "./navigation";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { formatDateTime } from "../../lib/date";
 import { BriefState } from "./BriefState";
-import { entryTone, sourceWork } from "./navigation";
+import { delivered, entryTone, sourceWork } from "./navigation";
 import { Outcome, ReportFrame, WorkEvidence } from "./Preview";
 import { canPreview, checkedPreview, currentEntry } from "./proof";
 import { Confirm, Fact, RecordDetails, Row, SourceLink } from "./Shared";
@@ -14,41 +14,74 @@ import { WorkControl } from "./WorkControl";
 // A delivered result is one page, not a dossier. The report page replaces all
 // bookkeeping once a version is recorded; before that the record control sits
 // collapsed under the same page so the result can still be accepted.
-function reportArtifact(entry: CouncilEntry, stale: boolean, blocked: boolean) {
+function reportArtifacts(entry: CouncilEntry, stale: boolean, blocked: boolean) {
   if (entry.kind !== "work" || stale || blocked || !["accepted", "delivered", "verified"].includes(entry.status))
-    return undefined;
+    return [];
   const available = (entry.artifacts ?? []).filter(item => canPreview(entry, item));
-  if (entry.artifactId !== undefined)
-    return available.find(item => item.id === entry.artifactId);
-  return available.length === 1 ? available[0] : undefined;
+  if (entry.artifactId !== undefined) {
+    const bound = available.find(item => item.id === entry.artifactId);
+    return bound ? [bound] : [];
+  }
+  const pages = available.filter(item => item.mime === "text/html");
+  if (pages.length)
+    return pages;
+  // Hosts that do not publish mime still need the original probing fallback.
+  return available.filter(item => item.mime === undefined);
 }
 
-export function EntryDetail({ desk, entry }: { desk: Desk; entry: CouncilEntry }) {
+export function EntryDetail({ desk, entry, artifactId, projectOutput }: { desk: Desk; entry: CouncilEntry; artifactId?: string; projectOutput?: boolean }) {
   const { board } = desk;
   const stale = !currentEntry(entry, board.snapshot);
-  const artifact = reportArtifact(entry, stale, !!board.problem);
+  const candidates = useMemo(() => {
+    if (!artifactId)
+      return reportArtifacts(entry, stale, !!board.problem);
+    if (stale || board.problem)
+      return [];
+    return entry.artifacts?.filter(item => item.id === artifactId && canPreview(entry, item)) ?? [];
+  }, [entry, artifactId, stale, board.problem]);
+  const artifact = candidates[0];
   const key = artifact
-    ? JSON.stringify([entry.id, entry.revision, artifact.id, artifact.title, entry.artifactId, entry.artifactDigest, board.host, board.peer?.bridgeInstanceId, board.snapshot.scopeId])
+    ? JSON.stringify([entry.id, entry.revision, candidates.map(item => [item.id, item.title]), entry.artifactId, entry.artifactDigest, board.host, board.peer?.bridgeInstanceId, board.snapshot.scopeId])
     : "";
-  const inspect = useRef(board.inspect);
-  inspect.current = board.inspect;
+  const inspectRef = useRef(board.inspect);
+  inspectRef.current = board.inspect;
   const [report, setReport] = useState<CouncilPreview | null>(null);
+  const [invalid, setInvalid] = useState(false);
   useEffect(() => {
     setReport(null);
-    if (!artifact)
+    setInvalid(false);
+    if (!candidates.length)
       return;
     let live = true;
-    inspect.current({ op: "preview", id: entry.id, revision: entry.revision, artifactId: artifact.id }, view => checkedPreview(entry, artifact, view))
-      .then((proof) => {
-        if (live && proof.mime === "text/html")
-          setReport(proof);
-      })
-      .catch(() => {});
+    void (async () => {
+      for (const candidate of candidates) {
+        try {
+          const proof = await inspectRef.current({ op: "preview", id: entry.id, revision: entry.revision, artifactId: candidate.id }, view => checkedPreview(entry, candidate, view));
+          if (!live)
+            return;
+          if (artifactId || proof.mime === "text/html" || (projectOutput && entry.artifactId === candidate.id)) {
+            setReport(proof);
+            return;
+          }
+        }
+        catch {
+          if (!live)
+            return;
+        }
+      }
+      if (live && artifactId)
+        setInvalid(true);
+    })();
     return () => {
       live = false;
     };
-  }, [key]);
-  if (report) {
+  }, [key, artifactId, entry, projectOutput, candidates]);
+  const { t } = useTranslation("council");
+  if (artifactId && (!artifact || invalid))
+    return <p role="alert">{t("invalidPreview")}</p>;
+  if (artifactId && !report)
+    return <p role="status">{t("checking")}</p>;
+  if (artifact && report?.mime === "text/html") {
     return (
       <>
         <ReportFrame title={entry.title} html={report.content} />
@@ -60,10 +93,23 @@ export function EntryDetail({ desk, entry }: { desk: Desk; entry: CouncilEntry }
       </>
     );
   }
-  return <EntryDetailBody desk={desk} entry={entry} />;
+  if (projectOutput) {
+    if (stale || board.problem)
+      return <p role="alert">{t("conflict")}</p>;
+    if (report && report.mime !== "text/plain" && report.mime !== "text/html")
+      return <img src={`data:${report.mime};base64,${report.content}`} alt={entry.title} />;
+    // Deliveries made before HTML reports still have a readable final summary.
+    return (
+      <article className="cc-stack">
+        <h1>{entry.title}</h1>
+        <p style={{ whiteSpace: "pre-wrap" }}>{report?.content ?? entry.text}</p>
+      </article>
+    );
+  }
+  return <EntryDetailBody desk={desk} entry={entry} preview={report ?? undefined} />;
 }
 
-function EntryDetailBody({ desk, entry }: { desk: Desk; entry: CouncilEntry }) {
+function EntryDetailBody({ desk, entry, preview }: { desk: Desk; entry: CouncilEntry; preview?: CouncilPreview }) {
   const { t, i18n } = useTranslation("council");
   const { board } = desk;
   const { id, sessionId, runId, buildId, projectId } = entry;
@@ -73,6 +119,7 @@ function EntryDetailBody({ desk, entry }: { desk: Desk; entry: CouncilEntry }) {
   const key = JSON.stringify(["feedback", projectId, id, entry.revision, buildId]);
   const [feedback, update] = useCouncilDraft(board, key, "");
   const stale = !currentEntry(entry, board.snapshot);
+  const final = delivered(entry);
   const disabled = stale || !board.writable;
   const revision = entry.revision;
   async function sendFeedback(version: string) {
@@ -93,8 +140,8 @@ function EntryDetailBody({ desk, entry }: { desk: Desk; entry: CouncilEntry }) {
       {!stale && original && <Row title={original.title} note={t("originalWork")} onClick={() => desk.go({ kind: "entry", entry: original })} />}
       <Fact label={t("accept")} text={entry.accept} />
       <Fact label={t("evidence")} text={entry.evidence} />
-      {!stale && !board.problem && entry.kind === "work" && <WorkEvidence key={board.peer?.bridgeInstanceId} entry={entry} desk={desk} />}
-      <WorkControl desk={desk} entry={entry} />
+      {!stale && !board.problem && entry.kind === "work" && <WorkEvidence key={board.peer?.bridgeInstanceId} preview={preview} entry={entry} desk={desk} />}
+      {!final && <WorkControl desk={desk} entry={entry} />}
       {entry.kind === "result" && !excerpt && <small>{t("noPreview")}</small>}
       {sessionId && !(board.snapshot.workControl && board.snapshot.entries.find(row => row.id === id)?.control && entry.kind === "work" && runId && !stale) && <SourceLink desk={desk} sessionId={sessionId} disabled={stale} />}
       {buildId?.trim() && ["delivered", "verified", "rework"].includes(entry.status) && (
@@ -169,7 +216,7 @@ export function Receipts({ desk }: { desk: Desk }) {
               <b className="cc-grow">{t(`receipt.${receipt.status}`)}</b>
               <RecordDetails text={[receipt.requestId, receipt.runId, receipt.sessionId].filter(Boolean).join(" · ")} />
             </div>
-            {receipt.status === "rejected" && receipt.detail === "COUNCIL_EXPIRED" && <small>{t("dutyExpired")}</small>}
+            {receipt.status === "rejected" && receipt.detail === "COUNCIL_EXPIRED" && <small>{t("expiredRequest")}</small>}
             {entry && <Row title={entry.title} note={board.snapshot.projects.find(p => p.id === entry.projectId)?.name} onClick={() => desk.go({ kind: "entry", entry })} />}
             {receipt.sessionId && <SourceLink desk={desk} sessionId={receipt.sessionId} />}
           </div>

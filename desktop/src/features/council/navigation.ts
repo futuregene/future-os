@@ -1,18 +1,18 @@
-import type { CouncilAttention, CouncilDuty, CouncilEntry, CouncilProject, CouncilQuestion, CouncilSession } from "@future-os/remote-protocol";
+import type { CouncilAttention, CouncilChatCard, CouncilChatMessage, CouncilEntry, CouncilProject, CouncilQuestion, CouncilSession } from "@future-os/remote-protocol";
 import type { Board } from "./useCouncil";
 import type { Discovery } from "./useDiscovery";
 import { councilBrief, councilIsDelivery, councilWaitingSession } from "@future-os/remote-protocol";
 
-export { councilNeedsAttention as attention, councilIsDelivery as delivered } from "@future-os/remote-protocol";
+export { councilIsDelivery as delivered } from "@future-os/remote-protocol";
 
 export type Question = CouncilSession & { question: CouncilQuestion; context: ReturnType<typeof councilBrief>; project?: CouncilProject; reminder?: CouncilAttention };
-export type Tab = "today" | "all" | "projects" | "results" | "running";
+export type Tab = "chat" | "today" | "all" | "projects" | "results" | "running";
 export type Detail
   = | { kind: "review"; questions: Question[] }
-    | { kind: "session" | "project" | "duty"; id: string }
-    | { kind: "entry"; entry: CouncilEntry }
-    | { kind: "draft"; projectId: string; title: string }
-    | { kind: "duties" | "receipts" | "pile" | "decisions" | "activity" };
+    | { kind: "session" | "project"; id: string }
+    | { kind: "entry"; entry: CouncilEntry; artifactId?: string; projectOutput?: boolean }
+    | { kind: "memory"; card: CouncilChatCard }
+    | { kind: "receipts" | "pile" | "decisions" | "activity" };
 
 export interface Desk {
   board: Board;
@@ -20,17 +20,8 @@ export interface Desk {
   workspacePaths: string[];
   go: (detail: Detail) => void;
   back: () => void;
+  quote?: (message: Pick<CouncilChatMessage, "id" | "revision">) => void;
   conversation: (sessionId: string, opener: HTMLElement) => void;
-}
-
-// Workstreams can overlap, but never extend beyond the current project.
-export function projectStreams(project: CouncilProject) {
-  const all = new Set(project.sessionIds);
-  const streams = project.workstreamRevision === undefined ? [] : project.workstreams ?? [];
-  return {
-    all,
-    streams: streams.map(({ id, name, sessionIds }) => ({ id, name, members: new Set(sessionIds.filter(key => all.has(key))) })),
-  };
 }
 
 export function owner(board: Board, sessionId: string) {
@@ -79,12 +70,6 @@ export function sourceWork(item: CouncilEntry, entries: CouncilEntry[]) {
     return;
   return entries.find(source => source.kind === "work" && item.sourceId === source.id
     && source.projectId === item.projectId && source.sessionId === item.sessionId && (source.runId === item.runId || item.kind === "work"));
-}
-
-export function dutyState(duty: CouncilDuty) {
-  if (duty.state !== "active")
-    return duty.state;
-  return duty.coverage === "fresh" ? duty.health : duty.coverage;
 }
 
 // The draft pins its source version locally. Only the agreed id/title pair is sent.

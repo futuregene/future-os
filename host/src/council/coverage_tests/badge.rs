@@ -247,6 +247,58 @@ async fn superseded_snapshot_after_commit_never_releases_the_original_dispatch_s
 }
 
 #[tokio::test]
+async fn local_committed_snapshot_retries_a_superseded_page_epoch() {
+    let _home = TestHome::new("council-local-reader-race");
+    let mock = mock_agent();
+    session(&mock);
+    let scope = login().await;
+    enable(&scope).await;
+    let who = account::verified().await.unwrap().unwrap();
+    let mut payload = handoff::seen(&scope, handoff::submit("local-race")).await;
+    payload["scopeId"] = json!(scope);
+    let (entered, wait) = tokio::sync::oneshot::channel();
+    let (answer, data) = tokio::sync::oneshot::channel();
+    mock.push("prompt", Reply::Deferred { entered, data });
+    let (read, reading) = tokio::sync::oneshot::channel();
+    let (release, reply) = tokio::sync::oneshot::channel();
+    let (received, ()) = tokio::join!(request(payload.clone(), true), async {
+        tokio::time::timeout(handoff::RPC_WAIT, wait)
+            .await
+            .unwrap()
+            .unwrap();
+        let run = mock.requests_of("prompt").pop().unwrap().requested_run_id;
+        mock.push(
+            "list_sessions",
+            Reply::Deferred {
+                entered: read,
+                data: reply,
+            },
+        );
+        answer
+            .send(json!({"run_id":run,"accepted_state":"running","run_epoch":1}))
+            .unwrap();
+        tokio::time::timeout(handoff::RPC_WAIT, reading)
+            .await
+            .unwrap()
+            .unwrap();
+        let db = open(&who.path).unwrap();
+        db.execute(
+            "UPDATE council_page_epoch SET token=hex(randomblob(16))",
+            [],
+        )
+        .unwrap();
+        release.send(json!({"sessions":[]})).unwrap();
+    });
+    let received = received.unwrap();
+    assert_eq!(received["receipt"]["status"], "accepted");
+    assert_eq!(mock.requests_of("prompt").len(), 1);
+    let recovered = request(payload, true).await.unwrap();
+    assert_eq!(recovered["receipt"], received["receipt"]);
+    assert_eq!(mock.requests_of("prompt").len(), 1);
+    sign_out().await;
+}
+
+#[tokio::test]
 async fn paged_snapshot_preserves_incompleteness_and_only_validates_current_tags() {
     let _home = TestHome::new("council-page-history");
     let mock = mock_agent();

@@ -20,7 +20,7 @@ const advance = async () => {
   await press("Next page"); await flush();
 };
 
-test("the daily strip separates snoozed briefs from both active kinds and counts deliveries rather than accepted work", async () => {
+test("the daily strip separates snoozed briefs from both active kinds and excludes deliveries and accepted work", async () => {
   const cover = response.sessions[0]!;
   response.sessions.push(...["urgent", "later", "invite"].map(id => ({ ...cover, id, question: { ...cover.question!, id, title: `Task ${id}` } })));
   response.projects[0]!.sessionIds.push("invite");
@@ -28,7 +28,9 @@ test("the daily strip separates snoozed briefs from both active kinds and counts
   response.entries.push({ ...response.entries[0]!, id: "sent", status: "accepted" });
   await mount(screen());
   expect(tree.root.findAllByType(ScrollView).find(x => x.props.testID === "council-counts")!.props.horizontal).toBe(true);
-  for (const name of ["1 to decide ›", "1 invitation ›", "Snoozed 2 ›", "1 result ›"]) expect(action(name)).toBeDefined();
+  for (const name of ["1 to decide ›", "1 invitation ›", "Snoozed 2 ›"]) expect(action(name)).toBeDefined();
+  expect(action("1 result ›")).toBeUndefined();
+  expect(messages()).toContain("Today’s to-dos · 2");
   await press("1 to decide ›"); expect(messages()).toContain("Task urgent"); expect(messages()).not.toContain("Task later");
   await press("Invitations"); expect(messages()).toContain("Task invite"); expect(messages()).not.toContain("Which cover");
   await press("Snoozed"); expect(messages()).toContain("Task later"); expect(messages()).toContain("Which cover"); expect(messages()).not.toContain("Task invite");
@@ -52,14 +54,14 @@ test("a sent reply on an otherwise empty day is real activity, and long history 
   response.sessions = Array.from({ length: 32 }, (_, n) => ({ ...response.sessions[1]!, id: `history-${n}`, title: `Archive item ${n}`, status: "idle" as const }));
   response.briefReviews = [{ id: "sent", status: "sent", projectId: "atlas", sessionId: "history-1", questionId: "length", title: "Format", updatedAtMs: Date.now(), model: "reviewer" }];
   await mount(screen()); expect(action("Hide examples")).toBeUndefined(); expect(messages()).toContain("1 recent auto-reply");
-  pages(); await more("refresh"); await press("All items"); expect(messages()).not.toContain("Archive item 31");
+  pages(); await more("refresh"); await press("All to-dos"); await press("History"); expect(messages()).not.toContain("Archive item 31");
   await press("More conversations"); expect(messages()).toContain("Archive item 31");
 });
 
 test("All history navigates in both directions, preserves the filter and returns Today to page one", async () => {
-  pages(); await mount(screen()); await press("All items"); expect(messages()).toContain("Partial history");
+  pages(); await mount(screen()); await press("All to-dos"); await press("History"); expect(messages()).toContain("Partial history");
   await press("Previous page"); expect(api).toHaveBeenCalledTimes(2);
-  const search = "Search goals, decisions, results or projects";
+  const search = "Search items or projects";
   await input(search, "older"); await advance();
   expect(lastRead()).toEqual({ op: "snapshot", scopeId: "shot", historyPage: 1 });
   expect(field(search).props.value).toBe("older"); expect(messages()).toContain("Older conversation");
@@ -102,14 +104,15 @@ test("project history stays focused across child routes, with no phantom member 
 test("portrait sources are actual project work, not inferred from a matching name in another project", async () => {
   pages(); const entry = response.entries[0]!;
   response.entries.push({ ...entry, projectId: "other", id: "wrong", title: "Other project" });
-  response.projects[0]!.portrait = { focus: ["Design", "Paper"], workCount: 7, delivered: 2,
+  response.projects[0]!.portrait = { workCount: 7, delivered: 2,
     recent: [entry, { id: "wrong", title: "Other project" }, { id: "not-here", title: "Unloaded idea" }] };
-  await project(); expect(messages()).toContain("Design  ·  Paper"); expect(messages()).toContain("Work 7 · Delivered 2");
+  Object.assign(response.projects[0]!.portrait, { focus: ["Design", "Paper"] });
+  await project(); expect(messages()).not.toContain("Design  ·  Paper"); expect(messages()).toContain("Work 7 · Delivered 2");
   expect(messages()).toContain("Source not loaded"); expect(messages()).not.toContain("not-here");
   expect(tree.root.findAllByProps({ accessibilityLabel: "Source · Other project" })).toHaveLength(0);
   checkPressFeedback("Source · Spring page proofs");
   await press("Source · Spring page proofs"); expect(action("View project")).toBeDefined(); await press("Back");
-  await press("Cover 1"); expect(messages()).not.toContain("Unloaded idea"); expect(mutations()).toEqual([]);
+  expect(messages()).toContain("Unloaded idea"); expect(mutations()).toEqual([]);
 });
 
 test("protected filing only offers visible idle non-members and requires a live, one-shot, informed confirmation", async () => {

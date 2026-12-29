@@ -258,15 +258,17 @@ fn a_large_confirmed_topic_is_one_project_with_one_atomic_membership_check() {
 #[test]
 fn reviewed_batches_can_extend_only_the_confirmed_project_and_epoch() {
     let mut db = setup();
-    db.execute_batch("UPDATE council_discovery SET generation='scan',state='ready';
+    db.execute_batch(
+        "UPDATE council_discovery SET generation='scan',state='ready';
        INSERT INTO council_suggestions VALUES(0,'Étude','[]'),(1,'Another','[]');
-       INSERT INTO council_suggested_streams VALUES('a',0,'[\"Print\",\"Cover\"]'),('b',0,'[\"Print\"]'),('c',1,'[]');").unwrap();
+       INSERT INTO council_suggestion_members VALUES('a',0),('b',0),('c',1);",
+    )
+    .unwrap();
     let probe = |id: &str| [json!({"id":id,"status":"completed","submitStamp":"raw"})];
     let mut initial = observed(&db, &probe("a"));
     initial["generation"] = json!("scan");
     let first = store_bound(&mut db, &initial, false, None, &probe("a")).unwrap();
     let id = first["entryId"].as_str().unwrap();
-    assert_eq!(workstreams::names(&db, id).unwrap(), ["Print", "Cover"]);
     let revision = ledger::membership(&db).unwrap()["projects"][0]["revision"].clone();
     let mut missing = observed(&db, &probe("b"));
     missing["requestId"] = json!("missing");
@@ -307,7 +309,7 @@ fn initial_review_cannot_create_from_a_tiny_or_mixed_selection() {
     let mut db = setup();
     db.execute_batch(r#"UPDATE council_discovery SET generation='scan',state='ready',counters='{"minNewSessions":3}';
         INSERT INTO council_suggestions VALUES(0,'Atlas','[]'),(1,'Birch','[]');
-        INSERT INTO council_suggested_streams VALUES('a',0,'[]'),('b',0,'[]'),('c',0,'[]'),('d',1,'[]');"#).unwrap();
+        INSERT INTO council_suggestion_members VALUES('a',0),('b',0),('c',0),('d',1);"#).unwrap();
     for (ids, expected) in [
         ("a", INVALID),
         ("ab", INVALID),

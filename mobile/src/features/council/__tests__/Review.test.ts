@@ -11,8 +11,8 @@ import { SelectionSheet } from "../../../components/SelectionSheet";
 
 const astra = "future/gpt-6.3-astra";
 const off: CouncilReviewPolicy = { mode: "off", revision: 4, model: "", projectId: "", learn: false, dailyLimit: 3, today: 0, examples: 0 };
-const openOff = "AI brief review · Off";
-const openAuto = "AI brief review · Limited auto-reply";
+const openOff = "AI replies · Off";
+const openAuto = "AI replies · Limited auto-reply";
 const save = "Save review settings";
 const limit = "Daily paid review limit (1–30)";
 const stop = "Stop auto-reply";
@@ -24,7 +24,7 @@ const demo = async (zh = false) => {
   setResponse(await shot("mac", { scopeId: "shot", op: "snapshot" }));
   return response.briefReviews![0]!;
 };
-const openReader = async () => { await mount(screen()); if (action("All items")) await press("All items"); await openCard(response.sessions[0]!.question!.title); };
+const openReader = async () => { await mount(screen()); if (action("All to-dos")) await press("All to-dos"); await openCard(response.sessions[0]!.question!.title); };
 const execute = "Auto-reply and execute";
 async function executionDemo(zh = false) {
   const shot = councilShotRequest(zh, "?council=1&review=1&execute=1");
@@ -92,7 +92,7 @@ test("execution queue can be stopped before handoff; a stopped decision is no lo
 
 test("Chinese execution history uses each review’s own scope, even after turning execution off", async () => {
   setLanguage("zh"); const confirm = dialogs(); await executionDemo(true); await mount(settings());
-  await press("AI 审阅奏折 · 自动批复并执行"); await press("更改审阅设置");
+  await press("AI 代答 · 自动批复并执行"); await press("更改审阅设置");
   expect(action("自动批复并执行").props.selected).toBe(true); expect(action("保存审阅设置").props.disabled).toBe(true);
   await input("每日付费审阅上限（1–30）", "10"); await press("保存审阅设置");
   for (const text of ["原任务和验收标准的片段", "工作区已有权限", "不提升权限", "至少等 60 秒", "每次委托只批复一次"]) expect(alert()[1]).toContain(text);
@@ -144,7 +144,7 @@ test("an update needs fresh consent for one project, the paid cap, delegated tem
   response.reviewPolicy = { ...off, mode: "draft", projectId: "atlas", model: astra, today: 2, examples: 6 };
   response.models = [astra, "future/second"];
   response.projects.push({ ...response.projects[0]!, id: "other", name: "Postcards", sessionIds: [] });
-  await mount(settings()); await press("AI brief review · Suggest only"); expect(messages()).toContain("2/3 today");
+  await mount(settings()); await press("AI replies · Suggest only"); expect(messages()).toContain("2/3 today");
   expect(messages()).not.toContain("6 examples"); await press("Edit review settings");
   expect(action(save).props.disabled).toBe(true); await press(save); expect(AppAlert.alert).not.toHaveBeenCalled();
   await pick("Review project · Trail journal", "other"); await pick(`Review model · ${astra}`, "future/second");
@@ -175,7 +175,7 @@ test("a missing model or paused project blocks enabling, but never prevents turn
   await mount(settings()); await press(openAuto); expect(messages()).toContain("4 examples");
   await press("Edit review settings"); expect(action(save).props.disabled).toBe(true);
   expect(messages()).toContain("Choose an active project"); expect(messages()).toContain("Choose an available Future platform model");
-  await press("Turn off AI review"); expect(AppAlert.alert).not.toHaveBeenCalled();
+  await press("Turn off AI replies"); expect(AppAlert.alert).not.toHaveBeenCalled();
   expect(mutations()).toEqual([{ op: "setReviewPolicy", revision: 2, mode: "off", projectId: "", model: "", dailyLimit: 5, learn: false, scopeId: "shot", requestId: expect.any(String) }]);
 });
 
@@ -202,7 +202,7 @@ test("history rates only sent or answered rows, displays explicit feedback and l
   const manual = { ...sent, status: "answered" as const, id: "by-hand" };
   setResponse({ ...response, briefReviews: [manual] }); await press("Refresh"); expect(messages()).toContain("Answered manually");
   setResponse({ ...response, reviewPolicy: { ...response.reviewPolicy!, mode: "draft", revision: 3 }, briefReviews: [{ ...manual, feedback: "bad" }] });
-  await press("Poor fit"); expect(action("Poor fit").props.selected).toBe(true); expect(messages()).toContain("AI brief review · Suggest only");
+  await press("Poor fit"); expect(action("Poor fit").props.selected).toBe(true); expect(messages()).toContain("AI replies · Suggest only");
   expect(mutations()).toEqual([
     { op: "reviewFeedback", id: "report-layout", feedback: "good", scopeId: "shot", requestId: expect.any(String) },
     { op: "reviewFeedback", id: "by-hand", feedback: "bad", scopeId: "shot", requestId: expect.any(String) },
@@ -264,7 +264,7 @@ test("Chinese shot shows actual templates, queue and sent history; demo cannot s
   setLanguage("zh-CN"); const item = await demo(true); const confirm = dialogs();
   await mount(screen()); await press("1 件待自动批复 ›");
   expect(messages()).toContain("报告要写多详细？"); expect(messages()).toContain("等待自动发送"); expect(action("选入草稿：简短")).toBeDefined();
-  act(() => tree.unmount()); await mount(settings()); await press("AI 审阅奏折 · 有限代答"); await press("最近的审阅");
+  act(() => tree.unmount()); await mount(settings()); await press("AI 代答 · 有限代答"); await press("最近的审阅");
   expect(messages()).toContain("报告用哪种排版？"); expect(messages()).toContain("已自动发送");
   await press("更改审阅设置"); await input("每日付费审阅上限（1–30）", "10"); await press("保存审阅设置"); await confirm("不处理工具授权");
   expect(alert()[1]).toContain("至少等 60 秒"); expect(alert()[1]).toContain("偏好计数");

@@ -1,5 +1,7 @@
 import type { CouncilMutation, CouncilReceipt } from "@future-os/remote-protocol";
+import type { MessageAttachment } from "@future-os/thread-projection";
 import { councilSeenBriefs } from "@future-os/remote-protocol";
+import { deleteTempAttachment } from "../../integrations/storage/files";
 import { operationKey } from "./client";
 
 interface Draft {
@@ -45,6 +47,7 @@ function slot(key: string) {
 // host policy and private memory. Use just the affected object for those locks.
 export function lockKey(change: CouncilMutation) {
   switch (change.op) {
+    case "chat": return JSON.stringify([change.op, change.projectId, change.text.trim()]);
     case "saveMemory": return JSON.stringify([change.op, change.memory.projectId, change.memory.id]);
     case "saveDuty": return JSON.stringify([change.op, change.duty.projectId, change.duty.id]);
     case "reviewPreference":
@@ -55,11 +58,17 @@ export function lockKey(change: CouncilMutation) {
     // Both first-use choices share the original enable reservation.
     case "enable": return operationKey({ op: "enable", enabled: change.enabled });
     case "resumeLocalFiling": return JSON.stringify(["setAutoOrganize"]);
+    // Adding or dismissing may change the entire reviewed list. Share the
+    // reservation, without persisting any names, sessions or stamps.
+    case "dismissSuggestion":
+    case "addSuggestedProjects": return JSON.stringify(["createFromSessions"]);
+    case "removeFiledProject":
+    case "removeProject": return JSON.stringify(["removeProject", change.projectId]);
+    case "setChatModel":
     case "setReviewPolicy":
     case "setDecider":
     case "setAutoOrganize":
     case "createFromSessions": return JSON.stringify([change.op]);
-    case "workstream": return JSON.stringify([change.op, change.projectId]);
     case "saveProject": return JSON.stringify([change.op, change.id]);
     case "savePolicy": return JSON.stringify([change.op, change.policy.revision, change.policy.frozen]);
     case "feedback": return JSON.stringify([change.op, change.sourceId, change.revision]);
@@ -77,8 +86,12 @@ function validDraft(key: string, value: unknown) {
     return false;
   const draft = value as Record<string, unknown>;
   const strings = (...fields: string[]) => fields.every(field => typeof draft[field] === "string");
+  const files = draft.files === undefined || (Array.isArray(draft.files) && draft.files.every(f => typeof f?.path === "string" && !!f.path && typeof f.name === "string"
+    && ["image", "audio", "video", "file"].includes(f.kind) && (f.temporary === undefined || typeof f.temporary === "boolean")));
   switch (parts[0]) {
-    case "composer": return strings("text", "accept", "model", "phase", "intent") && (draft.involvement === undefined || ["delegate", "lead", "decisions"].includes(String(draft.involvement))) && Array.isArray(draft.refs)
+    case "chat": return strings("text", "projectId") && (draft.work === undefined || typeof draft.work === "boolean") && files && Array.isArray(draft.quotes)
+      && draft.quotes.every(q => typeof q?.id === "string" && !!q.id && Number.isSafeInteger(q.revision) && (q.excerpt === undefined || typeof q.excerpt === "string"));
+    case "composer": return strings("text", "accept", "model", "phase", "intent") && (draft.involvement === undefined || ["delegate", "lead", "decisions"].includes(String(draft.involvement))) && Array.isArray(draft.refs) && files
       && draft.refs.every(r => typeof r?.id === "string" && typeof r.title === "string");
     case "target": return strings("projectId", "sessionId", "cwd");
     case "answer": return strings("text") && Array.isArray(draft.selectedIds) && draft.selectedIds.every(id => typeof id === "string");
@@ -88,15 +101,21 @@ function validDraft(key: string, value: unknown) {
   }
 }
 
+export const chatKey = JSON.stringify(["chat"]);
+
 // A successful editor reset is not a new draft. In particular a previously
 // selected intent must not make the next launch start in the wrong mode.
 function durable([key, { value }]: [string, Draft]) {
   if (key === "all" || value === "")
     return false;
+  if (key === chatKey) {
+    const draft = value as { text: string; quotes: unknown[]; files?: unknown[] };
+    return !!(draft.text || draft.quotes.length || draft.files?.length);
+  }
   if (!key.startsWith("[\"composer\","))
     return true;
-  const draft = value as { text: string; accept: string; model: string; refs: unknown[] };
-  return !!(draft.text || draft.accept || draft.model || draft.refs.length);
+  const draft = value as { text: string; accept: string; model: string; refs: unknown[]; files?: unknown[] };
+  return !!(draft.text || draft.accept || draft.model || draft.refs.length || draft.files?.length);
 }
 
 /**
@@ -131,6 +150,13 @@ export class Book {
     for (const [key, draft] of journal.drafts) {
       if (typeof key !== "string" || this.records.has(key) || typeof draft?.version !== "string" || !draft.version || !validDraft(key, draft.value))
         throw new Error("invalid_draft");
+      // Retired duty editors have no UI. A legacy composer draft stays a note,
+      // never making an unexpected run under a mode the user can no longer see.
+      if (key.startsWith("[\"duty\","))
+        continue;
+      const value = draft.value as { intent?: string };
+      if (key.startsWith("[\"composer\",") && value.intent === "duty")
+        draft.value = { ...value, intent: "idea" };
       this.records.set(key, draft);
     }
     const seen = new Set<string>();
@@ -228,17 +254,21 @@ export class Book {
   hasPending(change: CouncilMutation) {
     if (this.pending.has(lockKey(change)))
       return true;
-    // The old key serialized the entire control, including revision and
-    // action. Keep all original request IDs until each one is settled.
-    return change.op === "controlDuty" && [...this.pending.values()].some((item) => {
-      if (item.op !== "controlDuty" || item.key.startsWith("["))
+    // Older journals serialized the entire control, including revision and
+    // action. Keep original request IDs until each one is settled.
+    const removal = change.op === "removeProject" || change.op === "removeFiledProject";
+    if (!removal && change.op !== "controlDuty")
+      return false;
+    const id = removal ? change.projectId : change.id;
+    return [...this.pending.values()].some((item) => {
+      if (item.op !== (removal ? "removeProject" : "controlDuty") || item.key.startsWith("["))
         return false;
       try {
-        const { id } = JSON.parse(item.key);
-        return !id || id === change.id;
+        const legacy = JSON.parse(item.key);
+        return !legacy.id || legacy.id === id;
       }
       catch {
-        return true; // No way to tell which duty an opaque old lock belongs to.
+        return true; // No way to identify the object in an opaque old lock.
       }
     });
   }
@@ -289,8 +319,17 @@ export class Book {
     return ids.length ? { receiptIds: ids } : {};
   }
 
+  retainsFile(path: string) {
+    for (const [key, record] of this.records) {
+      if ((key === chatKey || key.startsWith("[\"composer\",")) && (record.value as { files?: MessageAttachment[] }).files?.some(file => file.path === path))
+        return true;
+    }
+    return false;
+  }
+
   reconcile(receipts: CouncilReceipt[]) {
     let settled: CouncilReceipt | undefined;
+    const promoted = new Set<string>();
     for (const [key, item] of this.pending) {
       const receipt = receipts.find(r => r.requestId === item.requestId && (r.status === item.expected || r.status === "rejected"));
       if (!receipt)
@@ -299,13 +338,27 @@ export class Book {
       settled = receipt;
       if (receipt.status === "rejected")
         continue;
-      if (item.draftKey && this.unchanged(item))
+      if (item.draftKey && this.unchanged(item)) {
+        if (item.op === "submit" && (item.draftKey === chatKey || item.draftKey.startsWith("[\"composer\","))) {
+          const draft = this.records.get(item.draftKey)?.value as { files?: MessageAttachment[] } | undefined;
+          for (const file of draft?.files ?? []) {
+            if (file.temporary)
+              promoted.add(file.path);
+          }
+        }
         this.records.delete(item.draftKey);
+      }
       if (item.op === "answer")
         this.answered.add(key);
     }
-    if (settled || this.storageError)
-      this.flush();
+    // The host now owns durable copies. Unknown or refused requests, later
+    // edits and any other draft sharing a source must keep their originals.
+    if ((settled || this.storageError) && this.flush() && promoted.size) {
+      for (const path of promoted) {
+        if (!this.retainsFile(path))
+          void deleteTempAttachment(path).catch(() => {});
+      }
+    }
     return settled;
   }
 }

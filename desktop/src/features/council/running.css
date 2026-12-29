@@ -8,9 +8,8 @@
   font-size: .75rem;
   font-variant-numeric: tabular-nums;
 }
+.cc-scroll:has(.cc-orbit) { display: grid; align-items: safe center; }
 .cc-orbit { container-type: inline-size; }
-.cc-orbit-tools { padding: .85rem .25rem; font-size: .8125rem; color: var(--cc-mid); }
-.cc .cc-orbit-motion { display: none; width: 2.25rem; height: 2.25rem; border: 1px solid var(--cc-line); border-radius: 50%; }
 .cc-orbit-sky {
   position: relative;
   isolation: isolate;
@@ -22,10 +21,11 @@
   padding-block: 1rem;
   background: radial-gradient(ellipse closest-side, color-mix(in srgb, var(--color-accent) 9%, transparent), transparent);
 }
-.cc-orbit-core {
+.cc-orbit-core { position: relative; text-align: center; }
+.cc-orbit-core button {
   display: grid;
   place-content: center;
-  position: relative;
+  gap: 0;
   width: 6rem;
   aspect-ratio: 1;
   text-align: center;
@@ -97,7 +97,6 @@
       animation: cc-revolve 72s linear infinite paused;
     }
     @media (prefers-reduced-motion: no-preference) {
-      .cc .cc-orbit-motion { display: inline-flex; }
       .cc-orbit[data-moving="true"] .cc-orbit-sky:not(:focus-within, :has(.cc-planet:hover)) .cc-planet { animation-play-state: running; }
     }
   }

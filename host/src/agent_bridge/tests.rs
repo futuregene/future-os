@@ -2093,6 +2093,7 @@ mod pipeline_tests {
             busy_policy: "enqueue_coalescing".to_string(),
             choice: None,
             computer_use_enabled: None,
+            multi_agent_enabled: None,
         })
         .await
         .expect_err("an empty prompt is not a turn");
@@ -2145,6 +2146,7 @@ mod pipeline_tests {
             busy_policy: String::new(),
             choice: None,
             computer_use_enabled: None,
+            multi_agent_enabled: None,
         })
         .await
         .expect("prompt");
@@ -2184,6 +2186,7 @@ mod pipeline_tests {
             busy_policy: String::new(),
             choice: None,
             computer_use_enabled: None,
+            multi_agent_enabled: None,
         })
         .await
         .expect_err("an empty fusion task is not a turn");
@@ -2218,6 +2221,7 @@ mod pipeline_tests {
                 busy_policy: String::new(),
                 choice: None,
                 computer_use_enabled: None,
+                multi_agent_enabled: None,
             })
         };
 
@@ -2299,6 +2303,7 @@ mod pipeline_tests {
             busy_policy: String::new(),
             choice: None,
             computer_use_enabled: None,
+            multi_agent_enabled: None,
         })
         .await
         .expect_err("a preserved history without its Agent session is not continuable");
@@ -2362,6 +2367,7 @@ mod pipeline_tests {
             busy_policy: String::new(),
             choice: None,
             computer_use_enabled: None,
+            multi_agent_enabled: None,
         })
         .await
         .expect_err("an empty Agent session beside a GUI archive is refused");
@@ -2447,6 +2453,7 @@ mod pipeline_tests {
             busy_policy: String::new(),
             choice: None,
             computer_use_enabled: None,
+            multi_agent_enabled: None,
         })
         .await
         .expect("an archive that matches its Agent session is not a reason to refuse");
@@ -2507,6 +2514,7 @@ mod pipeline_tests {
             busy_policy: String::new(),
             choice: None,
             computer_use_enabled: None,
+            multi_agent_enabled: None,
         })
         .await
         .expect("prompt");
@@ -2569,7 +2577,7 @@ mod pipeline_tests {
     /// the run's tool gate and prompt are built from the flag — and the same
     /// send without the field must leave the switch alone.
     #[tokio::test]
-    async fn a_new_conversation_computer_use_opt_in_is_applied_before_the_first_prompt() {
+    async fn new_conversation_modes_are_applied_before_the_first_prompt() {
         let fixture = pipeline_fixture("pipe-cu-opt-in", "CU opt-in");
         let (message, thread_id, run_id) = prompt_args(&fixture);
 
@@ -2596,6 +2604,7 @@ mod pipeline_tests {
             busy_policy: String::new(),
             choice: None,
             computer_use_enabled: Some(true),
+            multi_agent_enabled: Some(true),
         })
         .await
         .expect("prompt");
@@ -2616,6 +2625,11 @@ mod pipeline_tests {
             .iter()
             .position(|request| request.r#type == "prompt")
             .expect("prompt request");
+        assert!(requests[..prompt_at]
+            .iter()
+            .any(|r| r.r#type == "set_session_multi_agent"
+                && r.session_id == "sess-cu"
+                && r.enabled));
         assert!(
             switch_at < prompt_at,
             "the switch must be applied before the prompt: {switch_at} vs {prompt_at}"

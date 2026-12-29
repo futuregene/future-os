@@ -108,6 +108,7 @@ export interface AgentThreadProps {
   pendingPrompt: {
     attachments?: MessageAttachment[];
     computerUseEnabled?: boolean;
+    multiAgentEnabled?: boolean;
     id: string;
     content: string;
     targetThreadId: string;

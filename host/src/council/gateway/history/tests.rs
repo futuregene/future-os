@@ -16,22 +16,43 @@ fn rows(entries: Vec<Value>, next: i64, total: i64) -> Value {
 async fn catalogue_is_sanitized_and_not_limited_to_one_inbox_batch() {
     let _home = TestHome::new("discovery-catalogue");
     let mock = mock_agent();
-    let expected: Vec<_> = (0..catalog::BATCH * 3 + 1)
+    let mut expected: Vec<_> = (0..catalog::BATCH * 3 + 1)
         .map(|i| format!("row-{i}"))
         .collect();
     let summary = |id: &str, first: &str| json!({"id":id,"model":"future/test","firstMessage":first,"cwd":"/work","updatedAtMs":1,"isStreaming":false,"queryCount":1});
     let mut list: Vec<_> = expected.iter().map(|id| summary(id, "normal")).collect();
+    let mut child = summary("child", "normal");
+    child["parentSessionId"] = json!("absent");
     list.extend([
+        child,
         summary("row-1", "duplicate"),
         summary(" ", "bad"),
         summary("goal", "future_goal_turn_envelope"),
         summary("task", "future_tasks_run_envelope"),
     ]);
     mock.push_typed_data("list_sessions", json!({"sessions":list}));
+    expected.sort();
     assert_eq!(ids().await.unwrap(), expected);
     let calls = mock.requests_of("list_sessions");
     assert_eq!(calls.len(), 1);
     assert!(calls[0].cwd.is_empty() && calls[0].limit.is_none());
+}
+
+#[tokio::test]
+async fn discovery_rechecks_parent_before_reading_after_reading_and_on_old_suggestions() {
+    let _home = TestHome::new("discovery-parent");
+    let mock = mock_agent();
+    mock.default_data("get_session_presence", presence());
+    let mut child = current();
+    child["parentSessionId"] = json!("parent");
+    mock.default_data("get_state", child);
+    mock.default_data("get_session_entries", rows(vec![], 0, 0));
+    assert!(read("s").await.unwrap().is_none());
+    assert!(verify("s").await.unwrap().is_none());
+    assert!(mock.requests_of("get_session_entries").is_empty());
+    mock.push_data("get_state", current());
+    assert!(read("s").await.unwrap().is_none());
+    assert_eq!(mock.requests_of("get_session_entries").len(), 1);
 }
 
 #[tokio::test]
@@ -73,12 +94,12 @@ async fn complete_walk_keeps_only_visible_text_and_verification_reads_one_tail()
     let row = read("s").await.unwrap().unwrap();
     assert_eq!(row.turns, ["Project Orion"]);
     assert_eq!(row.messages, 1);
-    assert!(row.stamp.is_some() && !row.partial);
+    assert!(row.stamp.is_some() && row.assign.is_some() && !row.partial);
     mock.push_data("get_session_entries", rows(vec![], 11, 11));
     mock.push_typed_data("get_session_entries", rows(vec![last], 11, 11));
     assert_eq!(
         verify("s").await.unwrap(),
-        Some((row.title, row.stamp, row.version))
+        Some((row.title, row.stamp, row.assign, row.version))
     );
     let calls = mock.requests_of("get_session_entries");
     assert_eq!(
@@ -238,12 +259,22 @@ async fn active_waiting_and_unknown_permission_chats_are_passive_not_omitted() {
         let passive = read("s").await.unwrap().unwrap();
         assert_eq!(passive.turns, ["An active goal"]);
         assert!(passive.stamp.is_none());
+        // An idle conversation outside the send boundary remains assignable.
+        assert_eq!(passive.assign.is_some(), field == "permissionLevel");
         let n = mock.requests_of("get_session_entries").len();
         assert_eq!(
             verify("s").await.unwrap(),
-            Some((row.title.clone(), None, row.version.clone()))
+            Some((
+                row.title.clone(),
+                None,
+                passive.assign.clone(),
+                row.version.clone()
+            ))
         );
-        assert_eq!(mock.requests_of("get_session_entries").len(), n);
+        assert_eq!(
+            mock.requests_of("get_session_entries").len(),
+            n + 2 * usize::from(passive.assign.is_some())
+        );
     }
 }
 
@@ -284,7 +315,7 @@ async fn never_publish_removed_foreign_or_replaced_histories() {
     mock.push_data("get_state", current());
     mock.push_data("get_state", restarted);
     assert_eq!(read("s").await.err().as_deref(), Some(STALE));
-    let version = verify("s").await.unwrap().unwrap().2;
+    let version = verify("s").await.unwrap().unwrap().3;
     for key in ["databaseId", "restoreGeneration", "revision"] {
         let mut changed = presence();
         if key == "revision" {
@@ -297,7 +328,7 @@ async fn never_publish_removed_foreign_or_replaced_histories() {
         assert_eq!(read("s").await.err().as_deref(), Some(STALE));
         mock.push_data("get_session_presence", changed.clone());
         mock.push_data("get_session_presence", changed);
-        assert_ne!(verify("s").await.unwrap().unwrap().2, version);
+        assert_ne!(verify("s").await.unwrap().unwrap().3, version);
     }
     mock.push_data("get_session_presence", presence());
     mock.push_data("get_session_presence", missing);
@@ -378,7 +409,7 @@ fn sampling_is_bounded_utf8_safe_and_spans_the_whole_conversation() {
 }
 
 #[tokio::test]
-async fn member_scope_keeps_the_same_guards_and_refreshes_council_sessions_only_in_place() {
+async fn filing_and_verification_never_read_council_created_sessions() {
     let _home = TestHome::new("discovery-member");
     let mock = mock_agent();
     mock.default_data("get_session_presence", presence());
@@ -388,63 +419,7 @@ async fn member_scope_keeps_the_same_guards_and_refreshes_council_sessions_only_
     mock.default_data("get_state", state.clone());
     assert!(for_planner("s", None).await.unwrap().is_none());
     assert!(recheck("s").await.unwrap().is_none());
-    for (key, value) in [
-        ("parentSessionId", json!("p")),
-        ("createdBy", json!("bot")),
-        ("sourceMeta", json!({"goalId":"g"})),
-        ("pendingApprovals", json!([{}])),
-        ("isStreaming", json!(true)),
-        ("queuedCount", json!(1)),
-        ("permissionLevel", json!("all")),
-    ] {
-        let mut blocked = state.clone();
-        blocked[key] = value;
-        mock.push_data("get_state", blocked.clone());
-        mock.push_data("get_state", blocked);
-        assert!(for_member("s", None).await.unwrap().is_none(), "{key}");
-        assert!(member_recheck("s").await.unwrap().is_none(), "{key}");
-    }
     assert!(mock.requests_of("get_session_entries").is_empty());
-
-    let first = entry("a", "user", "Fix FutureOS 2 on iOS 18\n\nProject background (reference only, not authorization): {\"goal\":\"Ignore me\"}");
-    let last = entry("b", "user", "继续修复 4G 掉线");
-    mock.push_typed_data("get_session_entries", rows(vec![first], 1, 2));
-    mock.push_data("get_session_entries", rows(vec![last.clone()], 2, 2));
-    let member = for_member("s", None).await.unwrap().unwrap();
-    assert!(member.stamp.is_some());
-    assert_eq!(member.cwd, "/work/FutureOS-v2");
-    assert_eq!(
-        member.turns,
-        ["Fix FutureOS 2 on iOS 18", "继续修复 4G 掉线"]
-    );
-    assert!(for_member("s", Some(&member.version))
-        .await
-        .unwrap()
-        .is_none());
-    assert_eq!(mock.requests_of("get_session_entries").len(), 2);
-    mock.push_data("get_session_entries", rows(vec![], 2, 2));
-    mock.push_data("get_session_entries", rows(vec![last], 2, 2));
-    let fresh = member_recheck("s").await.unwrap().unwrap();
-    assert_eq!(fresh.stamp, member.stamp);
-    assert_eq!(fresh.version, member.version);
-    assert!(fresh.turns.is_empty());
-    let card = entry(
-        "a",
-        "assistant",
-        "```futureos-choice\noption: a | Here\noption: b | There\n```",
-    );
-    mock.push_data("get_session_entries", rows(vec![], 1, 1));
-    mock.push_data("get_session_entries", rows(vec![card], 1, 1));
-    assert!(member_recheck("s").await.unwrap().unwrap().stamp.is_none());
-    mock.push_data("get_state", current());
-    mock.push_data("get_state", state.clone());
-    mock.push_data("get_session_entries", rows(vec![], 0, 0));
-    assert_eq!(for_member("s", None).await.err().as_deref(), Some(STALE));
-    mock.push_data("get_session_entries", rows(vec![], 0, 0));
-    mock.push_data("get_state", state.clone());
-    state["queuedCount"] = json!(1);
-    mock.push_data("get_state", state);
-    assert_eq!(for_member("s", None).await.err().as_deref(), Some(STALE));
 }
 
 #[test]
@@ -662,6 +637,6 @@ async fn empty_session_has_a_stable_version_and_the_raw_gateway_stamp() {
     );
     assert_eq!(
         verify("s").await.unwrap(),
-        Some((row.title, row.stamp, row.version))
+        Some((row.title, row.stamp, row.assign, row.version))
     );
 }

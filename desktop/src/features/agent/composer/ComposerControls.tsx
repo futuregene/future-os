@@ -81,6 +81,8 @@ interface Props {
   modelId?: string;
   modelCatalog?: AgentModelOption[];
   modelOptions: AgentModelOption[];
+  /** Escape the centered new-conversation scroll area. */
+  portalModelMenu?: boolean;
   modelsEmptyReason?: "no_models" | "all_disabled" | "needs_login";
   onModelChange?: (modelId: string) => void;
   /** Open Settings → Models, where a platform model can be turned on. */
@@ -131,7 +133,7 @@ interface Props {
   };
 }
 
-export function ComposerControls({ disabled, preparing, sendBlocked, modelId, modelOptions, modelCatalog = modelOptions, modelsEmptyReason, onModelChange, onOpenModels, thinkingLevel, onThinkingLevelChange, approvalTier, futureSessionStatus, subscriptionActive = null, onChangeApprovalTier, sessionModes, sending, onAbort, handleAttachFiles, inputEmpty, attachmentCount, sendPending, recommendPending, compactionPending, sendHolding = false, queue }: Props) {
+export function ComposerControls({ disabled, preparing, sendBlocked, modelId, modelOptions, portalModelMenu, modelCatalog = modelOptions, modelsEmptyReason, onModelChange, onOpenModels, thinkingLevel, onThinkingLevelChange, approvalTier, futureSessionStatus, subscriptionActive = null, onChangeApprovalTier, sessionModes, sending, onAbort, handleAttachFiles, inputEmpty, attachmentCount, sendPending, recommendPending, compactionPending, sendHolding = false, queue }: Props) {
   const { t, i18n } = useTranslation("agent");
   const sandboxAvailability = useSandboxAvailability();
   const writeOnlySandbox = isWriteOnlySandbox(sandboxAvailability);
@@ -349,6 +351,9 @@ export function ComposerControls({ disabled, preparing, sendBlocked, modelId, mo
           <SelectMenu
             className="hidden md:block"
             open={modelThinkingMenuOpen}
+            portal={portalModelMenu}
+            minPanelWidth={320}
+            maxHeightRatio={0.6}
             onDismiss={() => setModelThinkingMenuOpen(false)}
             panelClassName="flex max-h-[60vh] w-80 flex-col overflow-hidden"
             trigger={(

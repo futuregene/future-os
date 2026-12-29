@@ -1,0 +1,143 @@
+//! A scheduler can inspect Council data and return a single plan. Only the
+//! verified host handoff actually acts on that plan. No arbitrary Agent tools.
+use super::*;
+use serde::Deserialize;
+use std::sync::Arc;
+mod catalog;
+mod model;
+#[cfg(test)]
+mod tests;
+
+pub(super) enum Decision {
+    Answer(String, bool),
+    Dispatch(Box<Route>, bool),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Search {
+    #[serde(default)]
+    query: String,
+    #[serde(default)]
+    types: Vec<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Read {
+    id: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Dispatch {
+    action: String,
+    project: Option<String>,
+    workspace: Option<String>,
+    title: Option<String>,
+    session: Option<String>,
+    #[serde(default)]
+    resume_clarification: bool,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Ask {
+    clarify: String,
+}
+
+// Do not guess from a question mark. Only an explicitly marked routing
+// question immediately preceding this turn may supply earlier user text.
+pub(super) fn clarification(db: &Connection, id: &str) -> Result<Option<String>> {
+    db.query_row("SELECT u.body FROM council_chat_messages m
+        JOIN council_chat_messages a ON a.seq=m.seq-1 AND a.role='assistant' AND a.state='sent'
+        JOIN council_chat_clarifications c ON c.reply=a.id AND a.reply_to=c.original
+        JOIN council_chat_messages u ON u.id=c.original AND u.role='user' AND u.state='sent'
+        WHERE m.id=?1 AND a.project_id IS m.project_id AND u.project_id IS m.project_id
+          AND u.quotes=m.quotes AND a.created_ms BETWEEN ?2 AND m.created_ms
+          AND NOT EXISTS(SELECT 1 FROM council_chat_delegations WHERE message=u.id)
+          AND NOT EXISTS(SELECT 1 FROM council_chat_messages WHERE role='user' AND seq>u.seq AND seq<m.seq)",
+        params![id,now()-1_800_000],|r|r.get(0)).optional().map_err(storage)
+}
+
+pub(super) fn unclear(turn: &Turn) -> String {
+    if turn.input["text"]
+        .as_str()
+        .is_some_and(|s| s.contains(|c: char| ('\u{3400}'..='\u{9fff}').contains(&c)))
+    {
+        "要继续哪段会话，还是另开一段？请引用原消息，或指定项目和工作区。尚未派发。".into()
+    } else {
+        "Which conversation should I continue, or should I start a new one? Quote the original or specify the project and workspace. Nothing was sent.".into()
+    }
+}
+
+fn answer(raw: &str) -> Result<Decision> {
+    let raw = raw.trim();
+    let clarify = raw.starts_with('{');
+    let text = if clarify {
+        serde_json::from_str::<Ask>(raw)
+            .map_err(|_| bot::RESPONSE)?
+            .clarify
+    } else {
+        raw.to_owned()
+    };
+    let lower = text.to_ascii_lowercase();
+    if text.trim().is_empty()
+        || text.len() > 16384
+        || text.contains('\0')
+        || text.starts_with('[')
+        || text.contains("```")
+        || ["<think", "<analysis", "<reasoning", "<tool", "<function"]
+            .iter()
+            .any(|x| lower.contains(x))
+    {
+        return Err(bot::RESPONSE.into());
+    }
+    Ok(Decision::Answer(text, clarify))
+}
+
+#[cfg(test)]
+pub(super) fn records_for_test(db: &Connection, turn: &Turn, view: &Value) -> Value {
+    catalog::Catalog::build(db, turn, view).unwrap().recent()
+}
+
+pub(super) async fn decide(
+    who: &Account,
+    turn: Arc<Turn>,
+    board: Option<Value>,
+) -> Result<Decision> {
+    let view = board.ok_or(MODEL)?;
+    let owner = turn.clone();
+    let mut directory = database(who, move |db| catalog::Catalog::build(db, &owner, &view)).await?;
+    let mut input = json!({"text":turn.input["text"],"recent":bot::excerpts(&turn.input,"recent")?,"quotes":bot::excerpts(&turn.input,"quotes")?,"recentWork":directory.recent(),"dispatchAvailable":turn.input["automatic"]});
+    if let Some(request) = turn.input.get("clarification") {
+        input["pendingOriginalRequest"] = request.clone();
+    }
+    let mut model = model::Model::new(&turn, input).await?;
+    for _ in 0..6 {
+        let calls = match model.step(who, &turn).await? {
+            model::Step::Text(text) => return answer(&text),
+            model::Step::Calls(calls) => calls,
+        };
+        if calls.iter().any(|c| c.function.name == "dispatch") {
+            if calls.len() != 1 {
+                return Err(bot::RESPONSE.into());
+            }
+            let request = serde_json::from_str::<Dispatch>(&calls[0].function.arguments)
+                .map_err(|_| bot::RESPONSE)?;
+            return directory.resolve(&turn, request);
+        }
+        for call in calls {
+            let args = &call.function.arguments;
+            let result = match call.function.name.as_str() {
+                "search" => {
+                    directory.search(serde_json::from_str(args).map_err(|_| bot::RESPONSE)?)?
+                }
+                "read" => {
+                    let request = serde_json::from_str::<Read>(args).map_err(|_| bot::RESPONSE)?;
+                    directory.read(who, &turn, &request.id).await?
+                }
+                _ => return Err(bot::RESPONSE.into()),
+            };
+            model.observe(&call.id, &result);
+        }
+    }
+    Err(bot::RESPONSE.into())
+}

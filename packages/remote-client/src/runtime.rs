@@ -2658,7 +2658,7 @@ impl Client {
     /// runtime keeps reporting `connected: true` for a socket that can send
     /// nothing, and no retry ever runs.
     async fn generation_ended(&self, desktop_id: &str, channel: &SessionChannel) {
-        let (ended, stopped) = {
+        let ended = {
             let mut live = self.inner.state.lock().await;
             let current = live.live.get(desktop_id).is_some_and(|session| {
                 std::sync::Arc::ptr_eq(&session.channel_for_stream(), channel)
@@ -2673,21 +2673,26 @@ impl Client {
                 "nats_connection_exhausted".to_string(),
             );
             let ended = live.live.remove(desktop_id);
-            (ended, live.stopped.contains(desktop_id))
+            // The same bounded recovery a transport failure uses, installed in
+            // the same critical section that drops the dead session: a caller
+            // that observes `connected: false` must also observe the retry loop
+            // that repairs it. Doing this after the socket close below left a
+            // window where the host was neither live nor retried, and any
+            // concurrent failure saw the session already gone and skipped
+            // installing one.
+            if !live.stopped.contains(desktop_id)
+                && !self.is_stopped()
+                && !live.supervisors.contains_key(desktop_id)
+            {
+                // That path renews the grant first (`connect_attempt`), which is
+                // the one thing a library-level reconnect loop can never do.
+                let supervisor = self.spawn_supervisor(desktop_id.to_string(), None);
+                live.supervisors.insert(desktop_id.to_string(), supervisor);
+            }
+            ended
         };
         if let Some(session) = ended {
             let _ = session.close_socket().await;
-        }
-        if stopped || self.is_stopped() {
-            return;
-        }
-        // The same bounded recovery a transport failure uses. That path renews the
-        // grant first (`connect_attempt`), which is the one thing a library-level
-        // reconnect loop can never do.
-        let mut live = self.inner.state.lock().await;
-        if !live.supervisors.contains_key(desktop_id) {
-            let supervisor = self.spawn_supervisor(desktop_id.to_string(), None);
-            live.supervisors.insert(desktop_id.to_string(), supervisor);
         }
     }
     async fn reconnect_progress(&self, desktop_id: &str) -> ReconnectProgress {

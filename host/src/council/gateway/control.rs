@@ -85,7 +85,7 @@ fn matches_tail(entry: &Entry, run: &str, status: &str) -> bool {
     let reply = reply_text(entry);
     if reply
         .as_deref()
-        .is_some_and(future_agent::prompt::reply_offers_choice)
+        .is_some_and(crate::council::requires_answer)
     {
         return false;
     }

@@ -6,10 +6,12 @@ mod decider;
 mod decisions;
 use decisions::{consent, reserve_decision};
 mod artifacts;
+mod attachments;
 mod attention;
 mod binding;
 mod briefs;
 mod care;
+mod chat;
 mod control;
 #[cfg(test)]
 mod coverage_tests;
@@ -22,11 +24,11 @@ mod ledger;
 mod memory;
 mod policy;
 mod reader;
+mod removal;
 mod results;
 mod reviewer;
 mod routing;
 mod watch;
-mod workstreams;
 
 use std::path::Path;
 use std::time::Duration;
@@ -44,6 +46,28 @@ const SCOPE: &str = "COUNCIL_SCOPE";
 const CONFLICT: &str = "COUNCIL_CONFLICT";
 const DISABLED: &str = "COUNCIL_DISABLED";
 type Result<T> = std::result::Result<T, String>;
+
+// A damaged choice is not a successful output. Never invent option IDs or
+// answer it on behalf of the user; keep the original conversation reachable.
+fn requires_answer(text: &str) -> bool {
+    if future_agent::prompt::reply_offers_choice(text) {
+        return true;
+    }
+    let mut lines = text.trim_end().lines().rev().map(str::trim);
+    if lines.next() != Some("```") {
+        return false;
+    }
+    let mut options = 0;
+    for line in lines {
+        if let Some(fence) = line.strip_prefix("```") {
+            return options > 0 && fence.trim().eq_ignore_ascii_case("futureos-choice");
+        }
+        if line.starts_with("option:") {
+            options += 1;
+        }
+    }
+    false
+}
 
 fn now() -> i64 {
     chrono::Utc::now().timestamp_millis()
@@ -160,7 +184,6 @@ fn open(path: &Path) -> Result<Connection> {
     care::init(&db)?;
     memory::init(&db)?;
     binding::init(&db)?;
-    workstreams::init(&db)?;
     discovery::organize::init(&db)?;
     decisions::init(&db)?;
     policy::init(&db)?;
@@ -179,10 +202,6 @@ fn open(path: &Path) -> Result<Connection> {
         INSERT OR IGNORE INTO council_page_epoch VALUES(1,hex(randomblob(16)));
         CREATE TRIGGER IF NOT EXISTS council_page_project_removed AFTER DELETE ON council_projects
             BEGIN UPDATE council_page_epoch SET token=hex(randomblob(16)); END;
-        CREATE TRIGGER IF NOT EXISTS council_page_stream_change AFTER UPDATE ON council_workstream_revisions
-            BEGIN UPDATE council_page_epoch SET token=hex(randomblob(16)); END;
-        CREATE TRIGGER IF NOT EXISTS council_page_stream_first AFTER INSERT ON council_workstream_revisions
-            BEGIN UPDATE council_page_epoch SET token=hex(randomblob(16)); END;
         CREATE TRIGGER IF NOT EXISTS council_page_off AFTER UPDATE OF enabled ON council_settings
             WHEN NEW.enabled=0 BEGIN UPDATE council_page_epoch SET token=hex(randomblob(16)); END;
         CREATE TRIGGER IF NOT EXISTS council_page_forget AFTER DELETE ON council_entries
@@ -198,6 +217,8 @@ fn open(path: &Path) -> Result<Connection> {
     reader::init(&db)?;
     reviewer::init(&db)?;
     control::init(&db)?;
+    chat::init(&db)?;
+    removal::init(&db)?;
     db.set_transaction_behavior(TransactionBehavior::Deferred);
     Ok(db)
 }
@@ -267,15 +288,26 @@ fn history_view(
     }
     let mut view = status(scope, true);
     merge(&mut view, reader::project(&tx, project, page, &sessions)?)?;
-    workstreams::enrich(&tx, &mut view)?;
     reader::portraits(&tx, &mut view)?;
     view["runHealth"] = true.into();
     view["autoIntent"] = true.into();
+    view["defaultDiscovery"] = true.into();
+    view["addSuggestedProjects"] = true.into();
     view["organizeLocalOnly"] = discovery::organize::local_only(&tx)?.into();
     view["filingSuggestions"] =
         Value::Array(discovery::organize::visible_suggestions(&tx, &sessions)?);
     view["discovery"] = discovery::summary(&tx)?;
     view["decider"] = decisions::snapshot(&tx)?;
+    if local {
+        view["submitAttachments"] = true.into();
+        if discovery::intake::available() {
+            view["intake"] = "local".into();
+        } else if view["decider"]["enabled"] == true {
+            view["intake"] = "decider".into();
+        } else {
+            view["intake"] = "rules".into();
+        }
+    }
     merge(&mut view, reviewer::snapshot(&tx, now())?)?;
     view["autoOrganize"] = discovery::organize::enabled(&tx)?.into();
     binding::project(&tx, &mut sessions)?;
@@ -294,6 +326,7 @@ fn history_view(
     control::project(&tx, &mut view)?;
     artifacts::project(&tx, &mut view)?;
     merge(&mut view, care::snapshot(&tx)?)?;
+    removal::project(&tx, &mut view)?;
     merge(&mut view, policy::snapshot(&tx)?)?;
     view["modelStats"] = Value::Array(policy::profiles(&tx)?);
     merge(&mut view, learning::snapshot(&tx)?)?;
@@ -308,6 +341,7 @@ fn history_view(
         };
         merge(&mut view, memories)?;
     }
+    chat::project(&tx, &mut view)?;
     if !local {
         view["_councilPageEpoch"] = page_epoch(&tx)?.into();
     }
@@ -387,6 +421,8 @@ fn apply(tx: &Transaction<'_>, req: &Value, local: bool, probed: &[Value]) -> Re
             reviewer::apply(tx, req)
         }
         "setDecider" => decisions::configure(tx, req),
+        "setChatModel" => chat::configure(tx, req),
+        "clearChat" | "deleteChatMessage" => chat::remove(tx, req),
         "resumeLocalFiling" => {
             discovery::organize::resume_local(tx)?;
             Ok(json!({"requestId":req["requestId"],"status":"saved"}))
@@ -402,8 +438,7 @@ fn apply(tx: &Transaction<'_>, req: &Value, local: bool, probed: &[Value]) -> Re
             }
             Ok(receipt)
         }
-        "workstream" => workstreams::apply(tx, req),
-        "createFromSessions" => create::apply(tx, req, probed),
+        "createFromSessions" | "addSuggestedProjects" => create::apply(tx, req, probed),
         "confirmFiling" => {
             check_duty(&care::snapshot(tx)?, field(req, "sessionId")?)?;
             discovery::organize::confirm(tx, req, probed)
@@ -415,20 +450,8 @@ fn apply(tx: &Transaction<'_>, req: &Value, local: bool, probed: &[Value]) -> Re
             }
             ledger::apply(tx, req)
         }
-        "removeProject" => {
-            let pid = field(req, "projectId")?;
-            if items(&care::snapshot(tx)?, "duties")?
-                .iter()
-                .any(|d| d["projectId"] == pid && d["state"] != "ended")
-            {
-                return Err("COUNCIL_DUTY_BLOCKED".into());
-            }
-            learning::apply(tx, req)?;
-            let receipt = ledger::apply(tx, req)?;
-            memory::apply(tx, req)?;
-            policy::apply(tx, req)?;
-            Ok(receipt)
-        }
+        "removeProject" | "removeFiledProject" => removal::remove(tx, req),
+        "dismissSuggestion" => removal::dismiss(tx, req),
         "participation" | "mark" | "feedback" => ledger::apply(tx, req),
         "forgetEntry" => {
             let receipt = ledger::apply(tx, req)?;
@@ -645,6 +668,10 @@ async fn snapshot(
     view["agentAvailable"] = available.into();
     view["readIncomplete"] = read_incomplete.into();
     view["partial"] = (read_incomplete || page > 0 || view["moreHistory"] == true).into();
+    view["chat"]["models"] = json!(models
+        .iter()
+        .filter(|m| future_agent::rpc::council::tool_free_model(m))
+        .collect::<Vec<_>>());
     view["models"] = json!(models);
     if let Some(receipt) = receipt {
         view["receipt"] = receipt;
@@ -658,7 +685,7 @@ async fn snapshot(
 fn decline_probe(db: &mut Connection, req: &Value) -> Result<Value> {
     if !matches!(
         req["op"].as_str(),
-        Some("snooze" | "assign" | "confirmFiling" | "createFromSessions")
+        Some("snooze" | "assign" | "confirmFiling" | "createFromSessions" | "addSuggestedProjects")
     ) {
         return Err(INVALID.into());
     }
@@ -685,6 +712,11 @@ async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
         return Err(INVALID.into());
     }
     let op = field(&req, "op")?.to_owned();
+    // A paired reader may never name files on the executing host. Reject
+    // even empty attachment fields on other operations, including suggestions.
+    if req.get("attachments").is_some() && (!local || op != "submit") {
+        return Err(INVALID.into());
+    }
     let Some(who) = account::verified().await? else {
         return if op == "status" {
             Ok(status("", false))
@@ -701,7 +733,7 @@ async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
         return discovery::request(who, req, local).await;
     }
     let probe = op == "status";
-    let (on, keys, offer) = if who.path.is_file() {
+    let (on, keys, offer, chat_home) = if who.path.is_file() {
         let scope = who.scope.clone();
         database(&who, move |db| {
             let on = enabled(db)?;
@@ -710,15 +742,21 @@ async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
             } else {
                 None
             };
-            Ok((on, keys, probe && !on && first_start(db)?))
+            // A passive status probe carries no messages. Only advertise the
+            // scoped chat fast path when first-run discovery isn't the home.
+            let chat_home = on && probe && discovery::chat_home(db)?;
+            Ok((on, keys, probe && !on && first_start(db)?, chat_home))
         })
         .await?
     } else {
-        (false, None, true)
+        (false, None, true, false)
     };
     if probe {
         who.check()?;
         let mut view = status(&who.scope, on);
+        if chat_home {
+            view["chatHome"] = true.into();
+        }
         if offer {
             view["automationDefaults"] = true.into();
         }
@@ -729,6 +767,9 @@ async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
     }
     if !on && op != "enable" {
         return Err(DISABLED.into());
+    }
+    if op == "chatHistory" {
+        return chat::history(&who, req, local).await;
     }
     if op == "preview" {
         // Inspect is a one-shot read, never applied as a board snapshot.
@@ -788,7 +829,42 @@ async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
                     .remove("sessionId");
             }
         }
-        if question.get("automatic").is_some() {
+        if let Some(mode) = question.get("intake") {
+            // Never turn an on-device request into a paid lookup, even if
+            // configuration changed between displaying the draft and sending it.
+            if !local
+                || mode != &view["intake"]
+                || question["automatic"] != true
+                || [
+                    "attachments",
+                    "references",
+                    "sessionId",
+                    "cwd",
+                    "model",
+                    "requestId",
+                ]
+                .iter()
+                .any(|k| question.get(k).is_some())
+            {
+                return Err(INVALID.into());
+            }
+            match mode.as_str() {
+                Some("local") => {
+                    suggestion = tokio::time::timeout(
+                        Duration::from_secs(12),
+                        discovery::intake::suggest(&who, &question, &view),
+                    )
+                    .await
+                    .map_err(|_| "COUNCIL_PLANNER_UNAVAILABLE")??;
+                }
+                Some("decider") => {
+                    advisor::automatic(&who, &question, &view, &mut suggestion).await?;
+                    suggestion["intake"] = "decider".into();
+                }
+                Some("rules") => suggestion["intake"] = "rules".into(),
+                _ => return Err(INVALID.into()),
+            }
+        } else if question.get("automatic").is_some() {
             advisor::automatic(&who, &question, &view, &mut suggestion).await?;
         } else if view["decider"]["enabled"] == true {
             let revision = view["decider"]["revision"].as_i64().ok_or(STORAGE)?;
@@ -853,32 +929,44 @@ async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
     } else {
         None
     };
+    let mut turn = None;
     let mut receipt = if let Some(previous) = previous {
         previous
+    } else if op == "chat" {
+        let (receipt, pending) = Box::pin(chat::send(&who, req)).await?;
+        turn = pending;
+        receipt
     } else if op == "controlWork" {
         Box::pin(control::execute(&who, req)).await?
     } else if matches!(op.as_str(), "submit" | "answer") {
         dispatch::execute(&who, req).await?
     } else {
+        if op == "setChatModel" {
+            Box::pin(chat::validate_setting(&req)).await?;
+        }
         if op == "setReviewPolicy" && req["mode"] != "off" {
             let model = field(&req, "model")?;
             Box::pin(gateway::review_model(model)).await?;
         }
-        let ids = match op.as_str() {
-            "createFromSessions" => create::selection(&req)?
-                .into_iter()
-                .map(|(id, _)| id.to_owned())
-                .collect(),
-            "assign" if req["projectId"].is_null() => Vec::new(),
-            "snooze" | "assign" | "confirmFiling" => vec![field(&req, "sessionId")?.to_owned()],
-            _ => Vec::new(),
+        let selection = matches!(op.as_str(), "createFromSessions" | "addSuggestedProjects")
+            .then(|| create::selection(&req))
+            .transpose()?;
+        let ids = match &selection {
+            Some(selected) => selected.members().map(|(id, _)| id.to_owned()).collect(),
+            None if op == "assign" && req["projectId"].is_null() => Vec::new(),
+            None if matches!(op.as_str(), "snooze" | "assign" | "confirmFiling") => {
+                vec![field(&req, "sessionId")?.to_owned()]
+            }
+            None => Vec::new(),
         };
         let probed = if ids.is_empty() {
             Vec::new()
         } else {
-            let Ok(Ok(sessions)) =
-                tokio::time::timeout(Duration::from_secs(12), Box::pin(create::probe(&ids, &req)))
-                    .await
+            let Ok(Ok(sessions)) = tokio::time::timeout(
+                Duration::from_secs(12),
+                Box::pin(create::probe(&ids, selection.as_ref())),
+            )
+            .await
             else {
                 let refusal = database(&who, move |db| decline_probe(db, &req)).await?;
                 let scope = who.scope.clone();
@@ -890,7 +978,7 @@ async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
                 view["receipt"] = refusal;
                 return Ok(view);
             };
-            if matches!(op.as_str(), "createFromSessions" | "confirmFiling") {
+            if selection.is_some() || op == "confirmFiling" {
                 sessions
             } else {
                 let session = by_id(&sessions, &ids[0])?;
@@ -930,9 +1018,37 @@ async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
     }
     // From here the write is committed. A stale read is never evidence of a
     // rejection: keep the device's original ID for explicit reconciliation.
-    snapshot(&who, local, String::new(), Some(receipt), Vec::new(), 0)
-        .await
-        .map_err(|_| "COUNCIL_UNKNOWN".into())
+    // The monitor can forward this same update while the response snapshot is
+    // in flight, bumping the page epoch. A local reader has no epoch-qualified
+    // cache to fence, so retry the consistency snapshot instead of reporting
+    // the committed write as COUNCIL_UNKNOWN. Paired readers keep the
+    // committed-but-unknown response and reconcile under their original ID.
+    let mut result = Ok(Value::Null);
+    for attempt in 0..4 {
+        result = snapshot(
+            &who,
+            local,
+            String::new(),
+            Some(receipt.clone()),
+            Vec::new(),
+            0,
+        )
+        .await;
+        let retry = local
+            && matches!(
+                result.as_ref().err().map(String::as_str),
+                Some("COUNCIL_STALE" | "COUNCIL_STORAGE")
+            )
+            && attempt < 3;
+        if !retry {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    if let Some(turn) = turn {
+        chat::launch(who, turn, result.as_ref().ok());
+    }
+    result.map_err(|_| "COUNCIL_UNKNOWN".into())
 }
 
 pub async fn local(input: Value) -> std::result::Result<Value, crate::Error> {

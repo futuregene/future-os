@@ -10,7 +10,7 @@ function enable() {
   response.decider = { enabled: true, revision: 7 };
   response.autoIntent = true;
 }
-function reply(intent: CouncilIntent, projectId?: string): CouncilSnapshot {
+function reply(intent: CouncilIntent | "duty", projectId?: string): CouncilSnapshot {
   return { ...response, suggestion: { decider: true, reason: projectId ? "name" : "none", alternatives: [], intent, projectId } };
 }
 
@@ -113,32 +113,31 @@ test("a different intent stays a proposal until chosen, then follows the ordinar
   expect(suggestions()).toHaveLength(1);
 });
 
-test("a duty suggestion opens a draft for the named project and never activates monitoring", async () => {
+test("a legacy duty suggestion falls back to an explicit manual intent without opening a care draft", async () => {
   enable(); await compose("Check the print status each day");
-  api.mockResolvedValueOnce(reply("duty", "atlas")); await press("Send"); await press("Use suggestion");
-  await press("Continue");
-  expect(field("What to protect").props.value).toBe("Check the print status each day");
-  expect(suggestions()).toHaveLength(1);
+  api.mockResolvedValueOnce(reply("duty", "atlas")); await press("Send");
+  expect(messages()).toContain("Decider couldn’t tell what you meant");
   expect(mutations()).toEqual([]);
+  await pick("Choose manually · Choose", "delegate"); await press("Send");
+  expect(mutations()).toEqual([expect.objectContaining({ op: "submit", intent: "delegate", text: "Check the print status each day" })]);
+  expect(suggestions()).toHaveLength(1);
 });
 
-test("a request to monitor without a project still needs a target, never an occupied draft warning", async () => {
+test("monitoring wording is ordinary dispatch even on a host still offering duty", async () => {
   enable(); await compose("Keep watch for errors");
-  api.mockResolvedValueOnce(reply("duty")); await press("Continue");
-  expect(messages()).toContain("Select a project in More options");
-  expect(action("Continue").props.disabled).toBe(true);
-  await press("More options"); await pick("Project · Unassigned", "atlas"); await press("Continue");
-  expect(field("What to protect").props.value).toBe("Keep watch for errors");
+  api.mockResolvedValueOnce(reply("duty")); await press("Send");
+  expect(messages()).toContain("Decider couldn’t tell what you meant");
+  await pick("Choose manually · Choose", "delegate"); await press("Send");
+  expect(mutations()).toEqual([expect.objectContaining({ op: "submit", intent: "delegate", text: "Keep watch for errors" })]);
   expect(suggestions()).toHaveLength(1);
-  expect(mutations()).toEqual([]);
 });
 
-test("a matching scoped duty request uses the selected project and only drafts", async () => {
-  enable(); await compose("Keep watch for errors"); await press("More options"); await pick("Project · Unassigned", "atlas");
-  api.mockResolvedValueOnce(reply("duty", "atlas")); await press("Continue");
+test("a legacy duty suggestion scoped to the selected project still needs a manual choice", async () => {
+  enable(); await compose("Keep watch for errors"); await press("More options"); await pick("Project · Create a new project", "atlas");
+  api.mockResolvedValueOnce(reply("duty", "atlas")); await press("Send");
   expect(suggestions()[0]?.[1]).toMatchObject({ automatic: true, projectId: "atlas" });
-  expect(field("What to protect").props.value).toBe("Keep watch for errors");
-  expect(mutations()).toEqual([]);
+  await pick("Choose manually · Choose", "delegate"); await press("Send");
+  expect(mutations()).toEqual([expect.objectContaining({ op: "submit", intent: "delegate", projectId: "atlas", text: "Keep watch for errors" })]);
 });
 
 test("a changed project or conflicting old draft never gets replaced with the suggestion", async () => {

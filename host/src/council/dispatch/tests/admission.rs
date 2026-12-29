@@ -26,7 +26,13 @@ fn reviewed_instructions_bind_one_project_without_rewriting_the_request() {
     write(&mut db, json!({"op":"enable","enabled":true}));
     let req = json!({"requestId":"first","op":"submit","text":"Spring issue\nMake a sample","accept":"", "phase":"implement","intent":"delegate","nowMs":now()});
     let Admission::New(plan) = mutate(&mut db, |tx| {
-        admit_request(tx, &req, &["demo/writer".into()], Some("demo/writer"))
+        admit_request(
+            tx,
+            &req,
+            &["demo/writer".into()],
+            Some("demo/writer"),
+            false,
+        )
     })
     .unwrap() else {
         panic!("no fresh assignment")

@@ -39,10 +39,10 @@ export function councilTour(zh: boolean, mobile = false) {
     },
     {
       key: 'brief',
-      title: mobile ? say('打开奏折，看看怎么选', 'Open a brief to decide') : say('先看「待决定」', 'Start with Decision cards'),
+      title: mobile ? say('打开待办，看看怎么选', 'Open a to-do to decide') : say('先看「待决定」', 'Start with Decision cards'),
       body: mobile
         ? say('先看各个方案的差别。想了解来龙去脉，可以去原会话再回来。选项会留着，点提交才发出。', 'Compare options or visit the conversation for details. Your choice stays here when you return. Only Submit sends it.')
-        : say('「一起选」是邀请，「已验收」不用再答。点卡片看详情，提交才会送出。事情多时，点「逐件看」。', 'Invitations are optional. Verified work needs no reply. Open a card for details. Only Send answer submits your choice. Use Review one by one to focus.'),
+        : say('「一起选」是邀请，可以跳过。点卡片看详情，提交才会送出。事情多时，点「逐件看」。', 'Invitations are optional. Open a card for details. Only Send answer submits your choice. Use Review one by one to focus.'),
     },
     {
       key: 'project',
@@ -68,6 +68,34 @@ export function councilIsDelivery(entry: CouncilEntry) {
   return (entry.kind === 'work' || entry.kind === 'result')
     && (entry.status === 'delivered' || entry.status === 'verified')
     && !!entry.buildId?.trim() && !!entry.evidence?.trim();
+}
+
+export type CouncilResultHistory = Pick<CouncilSnapshot, 'scopeId' | 'entries' | 'sessions'>;
+
+/** Keep only the source conversations needed by the accumulated records. */
+export function councilResultHistory({ scopeId, entries, sessions }: CouncilSnapshot): CouncilResultHistory {
+  const sources = new Set(entries.map(row => row.sessionId));
+  return { scopeId, entries, sessions: sessions.filter(row => sources.has(row.id)) };
+}
+
+/** Display projection only. Keep the original page for conditional reads. A
+ * fresh copy replaces repeated context, but ambiguous IDs within one page
+ * must remain ambiguous to the outcome and preview checks. */
+export function councilResultWindow(page: CouncilSnapshot, prior?: CouncilResultHistory): CouncilSnapshot {
+  if (!prior || prior.scopeId !== page.scopeId || !page.enabled || !page.signedIn) return page;
+  function combine<T extends { id: string }>(previous: T[], current: T[]) {
+    const rows = new Map<string, T[]>();
+    for (const row of previous) {
+      const group = rows.get(row.id);
+      if (group) group.push(row);
+      else rows.set(row.id, [row]);
+    }
+    // Clear the older copies without changing their position among ties.
+    for (const row of current) rows.set(row.id, []);
+    for (const row of current) rows.get(row.id)!.push(row);
+    return Array.from(rows.values()).flat();
+  }
+  return { ...page, snapshotTag: undefined, entries: combine(prior.entries, page.entries), sessions: combine(prior.sessions, page.sessions) };
 }
 
 /** One host snapshot at a time. Never join different computers by a local ID.

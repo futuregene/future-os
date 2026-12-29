@@ -4,7 +4,7 @@ use super::*;
 use rusqlite::{params, OptionalExtension};
 mod notes;
 mod timeline;
-pub(super) use notes::{authorize, tick};
+pub(super) use notes::{authorize, link, tick};
 
 pub(super) fn init(db: &Connection) -> Result<()> {
     db.execute_batch(include_str!("schema.sql"))
@@ -205,6 +205,32 @@ fn apply(tx: &Transaction<'_>, req: &Value, env: Option<&str>) -> Result<(Value,
         ledger::lookup(tx, field(req, "requestId")?)?.ok_or(STORAGE)?,
         matches!(action, "stop" | "redirect"),
     ))
+}
+
+/// Only a live Council turn may attach a user message. Its control receipt
+/// acknowledges queueing; the note owns a different, future submit key.
+pub(super) fn supplement(
+    tx: &Transaction<'_>,
+    req: &Value,
+    environment: &str,
+    message: &str,
+) -> Result<()> {
+    if req["op"] != "controlWork"
+        || req["action"] != "supplement"
+        || environment.is_empty()
+        || ledger::lookup(tx, field(req, "requestId")?)?.is_some()
+    {
+        return Err(CONFLICT.into());
+    }
+    apply(tx, req, Some(environment))?;
+    if tx.execute(
+        "INSERT INTO council_chat_supplements(message,work,request)
+         SELECT ?,work,request FROM council_notes WHERE work=? AND state='waiting' AND kind='supplement'",
+        params![message, field(req, "id")?],
+    ).map_err(storage)? != 1 {
+        return Err(CONFLICT.into());
+    }
+    Ok(())
 }
 
 pub(super) async fn execute(who: &Account, req: Value) -> Result<Value> {

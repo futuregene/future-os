@@ -56,6 +56,13 @@ async fn a_relay_that_never_comes_back_ends_the_generation_and_retries() {
     // the connection closes, and every subscription ends.
     fixture.broker.shutdown();
     settled(&client).await;
+    // Dropping the dead session and installing its retry loop are one step: a
+    // reader that sees the host disconnected must not find the retry slot empty
+    // while the old socket is being closed.
+    assert!(
+        client.supervisor_count().await >= 1,
+        "the retry loop is installed together with the drop, not after closing the socket"
+    );
 
     // The generation is recorded as over, not silently forgotten: the host is
     // listed as not connected and carries the transport's own reason, which is

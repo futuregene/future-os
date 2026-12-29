@@ -69,13 +69,19 @@ export const useStyles = createThemedStyles(theme => {
   });
 });
 
-export function Content({ children, covered, testID, onViewport }: PropsWithChildren<{
+export function Content({ children, covered, testID, onViewport, end }: PropsWithChildren<{
   covered?: boolean; testID?: string; onViewport?(top: number, height: number): void;
+  end?: { key: string; load(): void };
 }>) {
   const { width } = useWindowDimensions();
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
   const offset = useRef(0);
   const paused = useRef(false);
+  const viewport = useRef(0);
+  const bottom = useRef<{ key: string; y: number } | undefined>(undefined);
+  function checkEnd(y = bottom.current?.key === end?.key ? bottom.current?.y : undefined) {
+    if (end && !paused.current && viewport.current > 0 && y !== undefined && y <= offset.current + viewport.current + 200) end.load();
+  }
   // Keep the actual native view in place. Chat keyboard/layout events must
   // not overwrite the last reading position while this page is covered.
   useLayoutEffect(() => {
@@ -83,14 +89,28 @@ export function Content({ children, covered, testID, onViewport }: PropsWithChil
     paused.current = !!covered;
   }, [covered]);
   return <ScrollView ref={scroll} testID={testID} scrollEventThrottle={16}
-    onLayout={onViewport && (e => onViewport(offset.current, e.nativeEvent.layout.height))}
-    onScroll={covered === undefined && !onViewport ? undefined : e => {
+    onLayout={(onViewport || end) && (e => {
+      viewport.current = e.nativeEvent.layout.height;
+      onViewport?.(offset.current, viewport.current);
+      checkEnd();
+    })}
+    onScroll={covered === undefined && !onViewport && !end ? undefined : e => {
       if (paused.current) return;
       const { contentOffset, layoutMeasurement } = e.nativeEvent;
       offset.current = Math.max(0, contentOffset.y);
       onViewport?.(contentOffset.y, layoutMeasurement.height);
+      if (end) {
+        viewport.current = layoutMeasurement.height;
+        checkEnd(e.nativeEvent.contentSize.height);
+      }
     }}
-    keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={{ paddingHorizontal: width < 360 ? 10 : 12, paddingVertical: 8, gap: 9, width: "100%", maxWidth: 840, alignSelf: "center" }}>{children}</ScrollView>;
+    keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={{ paddingHorizontal: width < 360 ? 10 : 12, paddingVertical: 8, gap: 9, width: "100%", maxWidth: 840, alignSelf: "center" }}>
+    {children}
+    {end && !covered && <View key={end.key} onLayout={e => {
+      bottom.current = { key: end.key, y: e.nativeEvent.layout.y };
+      checkEnd();
+    }} />}
+  </ScrollView>;
 }
 export function Disclosure({ label, children, summary }: PropsWithChildren<{ label: string; summary?: ReactNode }>) {
   const [open, setOpen] = useState(false);
@@ -152,8 +172,8 @@ export function Pick({ title, value, options, onSelect, disabled, onOpenChange }
       closeLabel={w("关闭", "Close")} emptyLabel={w("暂无可用选项", "No available options")} searchPlaceholder={options.length > 7 ? w("搜索", "Search") : undefined} />}
   </View>;
 }
-export function confirmAction(w: Words, title: string, target: string, onPress: () => void) {
-  AppAlert.alert(title, target, [{ text: w("取消", "Cancel"), style: "cancel" }, { text: w("确认", "Confirm"), onPress }]);
+export function confirmAction(w: Words, title: string, target: string, onPress: () => void, label = w("确认", "Confirm")) {
+  AppAlert.alert(title, target, [{ text: w("取消", "Cancel"), style: "cancel" }, { text: label, onPress }]);
 }
 export const time = (ms: number) => new Date(ms).toLocaleString();
 export const labels = (w: Words) => ({

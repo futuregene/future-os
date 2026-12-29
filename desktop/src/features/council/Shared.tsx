@@ -48,9 +48,11 @@ export function Status({ council }: { council: Council }) {
   );
 }
 
-export function Confirm({ label, detail, disabled, onConfirm }: { label: string; detail: string; disabled?: boolean; onConfirm: () => void }) {
+export function Confirm({ label, detail, disabled, onConfirm, icon }: { label: string; detail: string; disabled?: boolean; onConfirm: () => void; icon?: { title: string; glyph: ReactNode } }) {
   const { t } = useTranslation("council");
   const [ask, setAsk] = useState(false);
+  if (!ask && icon)
+    return <button type="button" aria-label={icon.title} title={icon.title} disabled={disabled} onClick={() => setAsk(true)}>{icon.glyph}</button>;
   if (!ask)
     return <button type="button" className="cc-sub" disabled={disabled} onClick={() => setAsk(true)}>{label}</button>;
   return (

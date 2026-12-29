@@ -332,28 +332,45 @@ async fn transmit<F: Future<Output = Result<()>>>(
     review: &Review<'_>,
     guard: impl Fn() -> F,
 ) -> Result<Option<Verdict>> {
+    let bytes = post_chat(origin, key, &review.body, TIMEOUT, MAX_REPLY, guard).await?;
+    decode(&bytes, &review.ids, review.policy)
+}
+
+/// Shared bounded, non-retrying Future transport. Callers supply their own grant checks.
+pub(in crate::council) async fn post_chat<F: Future<Output = Result<()>>>(
+    origin: &str,
+    key: &str,
+    body: &Value,
+    timeout: Duration,
+    limit: usize,
+    guard: impl Fn() -> F,
+) -> Result<Vec<u8>> {
     let client = future_http::client_builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
-        .timeout(TIMEOUT)
+        .timeout(timeout)
         .build()
         .map_err(unavailable)?;
     let request = client
         .post(endpoint(origin)?)
         .bearer_auth(key)
-        .json(&review.body)
+        .json(body)
         .build()
         .map_err(unavailable)?;
     guard().await?;
     let result: Result<Vec<u8>> = async {
         let mut response = client.execute(request).await.map_err(unavailable)?;
         if response.status() != reqwest::StatusCode::OK {
+            tracing::warn!(
+                event = "council_model_http",
+                status = response.status().as_u16()
+            );
             return Err(ERROR.into());
         }
         let mut bytes = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(unavailable)? {
-            if chunk.len() > MAX_REPLY - bytes.len() {
+            if chunk.len() > limit - bytes.len() {
                 return Err(ERROR.into());
             }
             bytes.extend_from_slice(&chunk);
@@ -363,7 +380,7 @@ async fn transmit<F: Future<Output = Result<()>>>(
     .await;
     // Revocation wins even if the gateway failed or the body stalled.
     guard().await?;
-    decode(&result?, &review.ids, review.policy)
+    result
 }
 
 // Flatten gateway metadata so Serde requires named objects, not positional
@@ -444,7 +461,17 @@ fn decode_advice(content: &str, ids: &[&str]) -> Result<Option<Verdict>> {
     }))
 }
 
-fn decode(bytes: &[u8], ids: &[&str], policy: Policy) -> Result<Option<Verdict>> {
+// Reviews and filing require a bare JSON object. Conversational chat can
+// also display prose, but only from the same complete, tool-free envelope.
+pub(in crate::council) fn chat_content(bytes: &[u8]) -> Result<String> {
+    let content = completion_text(bytes)?;
+    if !content.trim_start().starts_with('{') {
+        return Err(ERROR.into());
+    }
+    Ok(content)
+}
+
+pub(in crate::council) fn completion_text(bytes: &[u8]) -> Result<String> {
     let reply: Completion = serde_json::from_slice(bytes).map_err(|_| ERROR)?;
     let [choice] = reply.choices;
     let msg = choice.message;
@@ -454,16 +481,20 @@ fn decode(bytes: &[u8], ids: &[&str], policy: Policy) -> Result<Option<Verdict>>
         || msg.refusal.is_some()
         || msg.tool_calls.is_some_and(|calls| !calls.is_empty())
         || msg.function_call.is_some()
-        || !msg.content.trim_start().starts_with('{')
     {
         return Err(ERROR.into());
     }
+    Ok(msg.content)
+}
+
+fn decode(bytes: &[u8], ids: &[&str], policy: Policy) -> Result<Option<Verdict>> {
+    let content = chat_content(bytes)?;
     let (execution, display) = match policy {
-        Policy::Advice => return decode_advice(&msg.content, ids),
+        Policy::Advice => return decode_advice(&content, ids),
         Policy::Execute(required) => (Some(required), false),
         Policy::Ordinary { display } => (None, display),
     };
-    let answer: Answer = serde_json::from_str(&msg.content).map_err(|_| ERROR)?;
+    let answer: Answer = serde_json::from_str(&content).map_err(|_| ERROR)?;
     if !(0.0..=1.0).contains(&answer.confidence)
         || !plain(&answer.reason)
         || !matches!(

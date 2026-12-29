@@ -1266,6 +1266,7 @@ mod gui {
                 council_request,
                 get_fusion_settings,
                 update_fusion_settings,
+                session_multi_agent,
                 get_session_computer_use,
                 set_session_computer_use,
                 check_app_update,

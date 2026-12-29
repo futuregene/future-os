@@ -33,7 +33,8 @@ describe('Council desk shortcuts', () => {
   it('does not require users to choose a mode before writing', () => {
     expect(councilLocalIntent('只记录这个想法：把封面换成风景')).toBe('idea');
     expect(councilLocalIntent('先聊方案，不要修改文件')).toBe('explore');
-    expect(councilLocalIntent('Keep an eye on build health')).toBe('duty');
+    expect(councilLocalIntent('Keep an eye on build health')).toBe('delegate');
+    expect(councilLocalIntent('长期照看这个项目')).toBe('delegate');
     expect(councilLocalIntent('帮我写一份露营清单')).toBe('delegate');
   });
   it('does not carry authority or an old project suggestion over a scope or permission change', () => {
@@ -46,9 +47,20 @@ describe('Council desk shortcuts', () => {
       { suggestion: { ...choice, intent: undefined } }, { suggestion: { ...choice, decider: false } }]) {
       expect(councilAutoIntent(view, { ...reply, ...change }, 'Print')).toBeUndefined();
     }
+    expect(councilAutoIntent(view, { ...reply, suggestion: { ...choice, intent: 'duty' } }, 'Print')).toBeUndefined();
     expect(councilAutoIntent(view, reply, '只讨论')).toBeUndefined();
     expect(councilAutoIntent(view, reply, 'Print', 'b')).toBeUndefined();
     expect(councilAutoIntent(view, undefined, 'Print')).toBeUndefined();
+  });
+  it('binds a local routing decision to its advertised source without requiring a cloud grant', () => {
+    const local = { ...view, intake: 'local' as const, decider: { enabled: false, revision: 4 } };
+    const suggestion = { intake: local.intake, intent: 'explore' as const, projectId: 'p', reason: 'none' as const, alternatives: [] };
+    const answer = { ...local, suggestion };
+    expect(councilAutoIntent(local, answer, 'Compare paper', undefined, 'local')).toEqual({ projectId: 'p', intent: 'explore' });
+    expect(councilAutoIntent(local, answer, 'Compare paper')).toBeUndefined();
+    expect(councilAutoIntent(local, { ...answer, intake: 'decider' }, 'Compare paper', undefined, 'local')).toBeUndefined();
+    const rules = { ...local, intake: 'rules' as const };
+    expect(councilAutoIntent(rules, { ...rules, suggestion: { ...suggestion, intake: 'rules', intent: 'delegate' } }, '只记录 Print', undefined, 'rules')).toEqual({ projectId: 'p', intent: 'idea' });
   });
   it('avoids non-chat routes and never substitutes another service for an active grant', () => {
     const models = ['codex-cli/app', 'future/decider', 'future/cli-1', 'future/image-2', 'future/gpt-6.3-astra'];

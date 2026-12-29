@@ -14,10 +14,12 @@ pub(super) use control::{stop_work, work_probe};
 #[cfg(test)]
 mod tests;
 
+use super::attachments::Batch;
 use crate::agent_client::{connect_agent, AgentClient};
 use crate::{agent_bridge, agent_commands as cmd, store};
 use future_agent::rpc::council::{
-    bounded, reply_text, revision, tool_free_model, ANSWER_V2, READ_ONLY_V2, SUBMIT_V2,
+    assignment_revision, bounded, reply_text, revision, tool_free_model, ANSWER_V2, READ_ONLY_V2,
+    SUBMIT_V2,
 };
 use future_rpc::decode;
 use future_rpc::payloads::{
@@ -271,6 +273,12 @@ async fn project_with_template(
     {
         value["submitStamp"] = stamp.into();
     }
+    if let Some(stamp) = source
+        .revision
+        .and_then(|rev| assignment_revision(&source.database, &source.generation, rev, &current))
+    {
+        value["assignStamp"] = stamp.into();
+    }
     if let Some(run) = &current.active_run {
         value["runId"] = json!(run.run_id);
     }
@@ -290,7 +298,10 @@ async fn project_with_template(
                 value["status"] = json!("idle");
                 return Ok(Some(value));
             }
-            Err(_) => return Ok(Some(value)),
+            Err(_) => {
+                value.as_object_mut().unwrap().remove("assignStamp");
+                return Ok(Some(value));
+            }
         };
         if let Some(run) = &entry.run_id {
             value["runId"] = json!(run);
@@ -307,18 +318,28 @@ async fn project_with_template(
         if let Some(text) = reply_text(&entry) {
             // A choice too large for Council to render still blocks a plain
             // continuation or project import, just as it does at admission.
-            if future_agent::prompt::reply_offers_choice(&text) {
+            let waiting = super::requires_answer(&text);
+            if waiting {
                 value.as_object_mut().unwrap().remove("submitStamp");
+                value.as_object_mut().unwrap().remove("assignStamp");
             }
             if let Some(q) = question(source, &current, &entry, &text) {
                 *format = super::reviewer::template(&text);
                 value["summary"] = json!(q.title.chars().take(320).collect::<String>());
                 value["question"] = json!(q);
                 value["status"] = json!("waiting");
+            } else if waiting && current.created_by == "council" {
+                value["status"] = json!("waiting");
             } else {
                 value["summary"] = json!(text.trim().chars().take(320).collect::<String>());
             }
         }
+    }
+    if !matches!(
+        value["status"].as_str(),
+        Some("idle" | "completed" | "failed")
+    ) {
+        value.as_object_mut().unwrap().remove("assignStamp");
     }
     Ok(Some(value))
 }
@@ -387,7 +408,7 @@ async fn submit(
         answer,
         None,
         false,
-        |_| async { Ok(()) },
+        |_| async { Ok(Batch::default()) },
     )
     .await
 }
@@ -431,8 +452,15 @@ pub(super) async fn submit_checked<F, Fut>(
     check: F,
 ) -> Result<String>
 where
-    F: FnOnce((Option<String>, Option<&'static str>, Option<String>)) -> Fut,
-    Fut: std::future::Future<Output = Result<()>>,
+    F: FnOnce(
+        (
+            Option<String>,
+            Option<&'static str>,
+            Option<String>,
+            Option<future_rpc::payloads::QueuedRunChoice>,
+        ),
+    ) -> Fut,
+    Fut: std::future::Future<Output = Result<Batch>>,
 {
     if !key_ok(session_id)
         || !key_ok(request_id)
@@ -528,7 +556,7 @@ where
                     .await?
                     .as_ref()
                     .and_then(reply_text)
-                    .is_some_and(|text| future_agent::prompt::reply_offers_choice(&text))
+                    .is_some_and(|text| super::requires_answer(&text))
             {
                 return Err(STALE.into());
             }
@@ -536,19 +564,37 @@ where
         (text.into(), None, SUBMIT_V2, expected)
     };
     let run = run_key(&source, session_id, request_id);
+    let files = check((
+        parent,
+        template,
+        environment(&source, &current, read_only),
+        choice.clone(),
+    ))
+    .await?;
+    if answer.is_some() && !files.inputs.is_empty() {
+        return Err(INVALID.into());
+    }
     let mut prompt = cmd::prompt_command_with_choice(
         message,
         String::new(),
         session_id.into(),
-        vec![],
+        files.inputs,
         Some(run.clone()),
         if read_only { READ_ONLY_V2 } else { policy },
         choice,
     );
     prompt.client_request_id = run.clone();
     prompt.entry_id = expectation;
-    check((parent, template, environment(&source, &current, read_only))).await?;
-    let receipt = execute(&mut agent, prompt).await?;
+    // From this point even cancellation or a lost ack can mean a live run.
+    // Retain its inputs unless the Agent explicitly declined admission.
+    let durable = files.staged.map(tempfile::TempDir::keep);
+    let receipt = execute(&mut agent, prompt).await.inspect_err(|reason| {
+        if reason != UNKNOWN {
+            if let Some(dir) = durable {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+    })?;
     decode::decode_prompt_ack(&receipt)
         .filter(|ack| {
             ack.run_id == run

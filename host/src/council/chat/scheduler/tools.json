@@ -1,0 +1,27 @@
+[
+  {"type":"function","function":{
+    "name":"search",
+    "description":"Search this computer’s current scoped Council board, not the web. Returns relevant candidate handles, states and coverage, including previous Council work and to-dos. Blank query lists recent items.",
+    "parameters":{"type":"object","properties":{
+      "query":{"type":"string"},
+      "types":{"type":"array","items":{"type":"string","enum":["project","workspace","session","result","brief","todo"]}}
+    },"additionalProperties":false}
+  }},
+  {"type":"function","function":{
+    "name":"read",
+    "description":"Read details for one returned handle. Work records include the original request excerpt, choices, blockers and authorized text or report excerpts where available. Never opens paths.",
+    "parameters":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}
+  }},
+  {"type":"function","function":{
+    "name":"dispatch",
+    "description":"Send the current user message and selected quotes unchanged. Use create for a new session, continue for a finished worker, follow_up for a running worker without interrupting it. Ends this turn. Never combine with other calls.",
+    "parameters":{"type":"object","properties":{
+      "action":{"type":"string","enum":["create","continue","follow_up"]},
+      "project":{"type":"string","description":"Offered project handle for create, omit for scratch or fixed project"},
+      "workspace":{"type":"string","description":"Offered workspace handle for create, or scratch"},
+      "title":{"type":"string","description":"Short title for a new session"},
+      "session":{"type":"string","description":"Worker handle for continue or follow_up"},
+      "resumeClarification":{"type":"boolean","description":"Include the pending original request when the user answered a routing question"}
+    },"required":["action"],"additionalProperties":false}
+  }}
+]

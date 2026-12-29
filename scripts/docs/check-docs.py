@@ -108,6 +108,8 @@ WHITELIST = {
     "agent/src/prompt/choice.md",
     "agent/src/prompt/computer_use.md",
     "agent/src/prompt/execution.md",
+    # session_prompt.rs embeds this prompt for multi-agent conversations.
+    "agent/src/rpc/multi_agent.md",
     # The apps skill ships inside the binary (include_str!) and is written to
     # ~/.future/agent/skills/future-app/SKILL.md by `future app skill`; it is
     # a runtime asset of the app module, not user documentation.
