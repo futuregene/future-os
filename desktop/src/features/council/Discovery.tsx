@@ -176,7 +176,7 @@ function ProjectIdea({ desk, row, edit, expanded, toggle }: { desk: Desk; row: R
             icon={{ title: t("scan.dismissNamed", { name: group.name || idea.name }), glyph: <Trash2 size={16} /> }}
             label={t("scan.dismiss")}
             detail={t("scan.dismissHint", { name: idea.name })}
-            disabled={stale || !!discovery?.data.stale || !board.writable || discovery?.loading || board.locked(dismiss)}
+            disabled={stale || !!discovery?.data.stale || !board.writable || discovery?.verifying || board.locked(dismiss)}
             onConfirm={() => void board.mutate(dismiss)}
           />
         )}

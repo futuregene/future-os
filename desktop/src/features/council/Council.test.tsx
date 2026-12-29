@@ -4901,6 +4901,26 @@ describe("history discovery", () => {
     expect(JSON.stringify(localStorage)).not.toContain("Book");
   });
 
+  it("keeps verified suggestions on screen while a newer snapshot re-checks them", async () => {
+    local.discovery = scan("ready", { count: 1, pages: 1, groups: [group("Guide")] });
+    await openProjects();
+    await click(en.start.ideas);
+    expect(find(".cc-discovery h2").textContent).toBe("Suggested projects (1)");
+    expect(find(".cc-ideas").textContent).toContain("Guide");
+    let finish!: (view: CouncilSnapshot) => void;
+    const answer = discover;
+    discover = (view, input) => input.action === "poll" ? new Promise(resolve => finish = resolve) : answer(view, input);
+    local.briefKeys = ["after-scan"];
+    await click(en.refresh);
+    expect(scans().pop()?.input).toMatchObject({ action: "poll", page: 0, generation: "g1" });
+    expect(find(".cc-discovery h2").textContent).toBe("Suggested projects (1)");
+    expect(find(".cc-discovery").textContent).not.toContain(en.checking);
+    expect(container.querySelector(".cc-ideas:not([hidden])")).not.toBeNull();
+    expect(container.querySelectorAll(".cc-idea")).toHaveLength(1);
+    await act(async () => finish({ ...local, discovery: scan("ready", { count: 1, pages: 1, groups: [group("Guide")] }) }));
+    expect(find(".cc-ideas").textContent).toContain("Guide");
+  });
+
   it("opens a returning host on Today, hides the previous page during reload and rescans with the last token", async () => {
     local.projects = [];
     local.discovery = scan("ready", { count: 5, pages: 2 });

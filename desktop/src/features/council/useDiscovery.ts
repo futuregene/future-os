@@ -51,6 +51,11 @@ export function useDiscovery(council: Council, visible: boolean, projects: boole
   const consent = decider && data?.state === "new" && !pendingTarget && !paidPending;
   const generating = !dismissed && (paidPending || !!pendingTarget || command?.action === "restart" || (data?.state !== "ready" && data?.state !== "skipped"));
   const needsPage = projects && data?.state === "ready" && loaded !== snapshot;
+  // Once a page has been verified, a newer board only refreshes it in the
+  // background. Keep that list on screen instead of flashing the checking
+  // placeholder on every snapshot change.
+  const verifying = needsPage || !!command || paidPending || !!council.problem;
+  const loading = !!command || paidPending || (needsPage && loaded === undefined) || !!council.problem;
   const waiting = generating && !consent && (!!pendingTarget || data?.state !== "error");
   async function execute(request: Command | { action: "start" | "restart"; discoveryRevision: number }) {
     if (flightRef.current)
@@ -197,7 +202,8 @@ export function useDiscovery(council: Council, visible: boolean, projects: boole
     paidScan,
     paidPending,
     disabled,
-    loading: !!command || paidPending || needsPage || !!council.problem,
+    verifying,
+    loading,
     run,
     dismiss: () => {
       epochRef.current = Symbol("discovery");
