@@ -247,6 +247,31 @@ fn follows_bilingual_subjects_across_workspaces_not_boilerplate() {
 }
 
 #[test]
+fn review_recognizes_spaced_declarations_and_workspace_spellings() {
+    let docs = [
+        document("a", "/repos/mint-glade", "", "检查分页边界"),
+        document("b", "/tmp", "", "Project Mint-Glade: publish"),
+        document("c", "/tmp", "", "Update MintGlade navigation"),
+        document("d", "/tmp", "", "我指的是 秋水 项目的图例"),
+        document("e", "/tmp", "", "给秋水  项目准备目录"),
+        document("f", "/tmp", "", "秋水项目：核对展台"),
+    ];
+    let groups = overview(docs.into_iter().map(extract).collect(), &HashSet::new());
+    let members = |key: &str| {
+        let mut ids = groups
+            .iter()
+            .find(|g| product_key(&g.name) == key)
+            .unwrap()
+            .ids
+            .clone();
+        ids.sort();
+        ids
+    };
+    assert_eq!(members("mintglade"), ["a", "b", "c"]);
+    assert_eq!(members("秋水"), ["d", "e", "f"]);
+}
+
+#[test]
 fn explicit_project_names_beat_identical_tasks() {
     let groups = group(vec![
         chat("1", "Project Atlas: add offline maps", ""),
@@ -282,6 +307,97 @@ fn assistant_cannot_supply_missing_subject_or_drown_out_human_goal() {
     assert_eq!(groups[2].name, "whale migration");
     assert_eq!(groups[3].name, "未命名项目");
     assert_eq!(groups[4].ids, ["5"]);
+}
+
+#[test]
+fn review_keeps_dominant_subjects_and_title_corroborated_prefixes() {
+    let docs = [
+        "印刷报价",
+        "入场时间",
+        "官方海报",
+        "展品目录",
+        "导览地图",
+        "志愿排班",
+    ];
+    let mut input: Vec<_> = docs
+        .iter()
+        .enumerate()
+        .map(|(i, topic)| {
+            let title = if i == 2 { "版画联展" } else { "" };
+            extract(document(
+                &i.to_string(),
+                "/tmp",
+                title,
+                &format!("版画联展{topic}"),
+            ))
+        })
+        .collect();
+    input.push(chat("unrelated", "春季花期", ""));
+    let groups = overview(input, &HashSet::new());
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].name, "版画联展");
+    assert_eq!(groups[0].ids.len(), 6);
+    let single_topic = (0..8)
+        .map(|i| chat(&i.to_string(), "Review coral reef", ""))
+        .collect();
+    let groups = overview(single_topic, &HashSet::new());
+    assert_eq!(groups[0].name, "coral reef");
+    assert_eq!(groups[0].ids.len(), 8);
+}
+
+#[test]
+fn review_prefers_repeated_subjects_to_a_shared_request_template() {
+    let docs = [
+        "山茶画展的海报",
+        "山茶画展的灯光",
+        "山茶画展的场地",
+        "港口夜市的预算",
+        "港口夜市的摊位",
+        "港口夜市的许可",
+        "煮咖啡",
+    ];
+    let groups = overview(
+        docs.iter()
+            .enumerate()
+            .map(|(i, text)| {
+                chat(
+                    &i.to_string(),
+                    &format!("Include a brief outline. {text}"),
+                    "",
+                )
+            })
+            .collect(),
+        &HashSet::new(),
+    );
+    let mut summary: Vec<_> = groups
+        .iter()
+        .map(|g| (g.name.as_str(), g.ids.len()))
+        .collect();
+    summary.sort();
+    assert_eq!(summary, [("山茶画展", 3), ("港口夜市", 3)]);
+}
+
+#[test]
+fn review_keeps_comparisons_and_non_identifying_tasks_out_of_named_products() {
+    let docs = [
+        ("a", "Compare Project Pebble and Project Lotus"),
+        ("b", "Project Pebble: quarterly budget"),
+        ("c", "Project Lotus: quarterly budget"),
+        ("d", "Project Pebble: print flyers"),
+        ("e", "Project Lotus: book venues"),
+        ("f", "Check quarterly budget"),
+    ];
+    for offset in 0..docs.len() {
+        let mut input = docs.map(|(id, text)| chat(id, text, ""));
+        input.rotate_left(offset);
+        let groups = overview(input.into(), &HashSet::new());
+        let mut records: Vec<_> = groups.into_iter().map(|g| (g.name, g.ids)).collect();
+        records.sort();
+        assert_eq!(
+            serde_json::json!(records),
+            serde_json::json!([["Lotus", ["c", "e"]], ["Pebble", ["b", "d"]]])
+        );
+    }
 }
 
 #[test]

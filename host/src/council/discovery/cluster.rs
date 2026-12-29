@@ -24,6 +24,7 @@ pub(super) struct Group {
 const TERMS: usize = 48;
 const POSTINGS: usize = 32;
 
+#[derive(Eq, Ord, PartialEq, PartialOrd)]
 struct Term {
     key: String,
     label: String,
@@ -56,6 +57,7 @@ impl Term {
 #[derive(Clone, Copy)]
 enum Source {
     User,
+    ReviewUser,
     Workspace,
     Title,
 }
@@ -85,7 +87,7 @@ impl Subjects {
         term.fragment &= fragment;
         term.named |= named;
         match source {
-            Source::User => term.user = (term.user + 1).min(4),
+            Source::User | Source::ReviewUser => term.user = (term.user + 1).min(4),
             Source::Workspace => term.workspace = true,
             Source::Title => term.title = true,
         }
@@ -93,7 +95,7 @@ impl Subjects {
 
     // No dictionary required: keep short noun-like runs and overlapping windows
     // so that e.g. 海上风电场选址 and 海上风电成本 also share 海上风电.
-    fn chinese(&mut self, text: &str, source: Source, mut named: bool) {
+    fn chinese(&mut self, text: &str, source: Source, mut named: bool, before_project: bool) {
         static BREAKS: LazyLock<HashSet<&str>> = LazyLock::new(|| {
             "需要 希望 帮忙 帮我 我们 继续 一下 一个 这个 那个 关于 针对 现在 然后 完成 已经 可以 进行 今天 之前 相关
              项目 名称 会话 新建 聊天 对话 任务 问题 如何 怎么 看看 检查 修改 更新 修复 实现 优化 整理 设计 方案 编写
@@ -128,7 +130,7 @@ impl Subjects {
             rest = &rest[boundary..];
             run = rest;
         }
-        self.han_run(run, source, named);
+        self.han_run(run, source, named || before_project);
     }
 
     fn han_run(&mut self, text: &str, source: Source, named: bool) {
@@ -142,7 +144,7 @@ impl Subjects {
                 if width != text.len() {
                     let part = &text[end - width..end];
                     self.add(part, source, false, true);
-                    if end == width && matches!(source, Source::User) && review_label(text) {
+                    if end == width && matches!(source, Source::ReviewUser) && review_label(text) {
                         self.0.get_mut(part).unwrap().prefix = true;
                     }
                 }
@@ -158,7 +160,11 @@ impl Subjects {
             while let Some(c) = rest.chars().next() {
                 if han(c) {
                     let end = rest.find(|ch| !han(ch)).unwrap_or(rest.len());
-                    self.chinese(&rest[..end], source, named);
+                    // In a review, “星河 项目” and “星河项目” identify the same
+                    // final noun. Don't broaden unattended filing evidence.
+                    let before_project = matches!(source, Source::ReviewUser)
+                        && rest[end..].trim_start().starts_with("项目");
+                    self.chinese(&rest[..end], source, named, before_project);
                     named = rest[..end].ends_with("项目")
                         || rest[..end].ends_with("项目名称")
                         || rest[..end].ends_with("项目名");
@@ -602,7 +608,7 @@ pub(super) fn extract(doc: Document) -> Features {
     // project declarations still override a workspace, and ordinary terms match.
     let workspace = workspace(&doc.cwd);
     let infer_from_case = workspace.is_none();
-    subjects.scan_terms(&doc.user, Source::User, infer_from_case);
+    subjects.scan_terms(&doc.user, Source::ReviewUser, infer_from_case);
     if !subjects.0.is_empty() {
         if let Some(name) = workspace {
             let key = product_key(&name);
@@ -736,6 +742,41 @@ pub(super) fn review_label(label: &str) -> bool {
         .any(|part| label.contains(part))
 }
 
+// A task repeated under different, independently named products cannot
+// identify either of them. A comparison mentioning both must not become a
+// representative that joins them together, whichever ID it happens to have.
+fn disambiguate(docs: &mut Vec<Features>) {
+    let mut products = HashSet::new();
+    let mut owners = HashMap::new();
+    let mut shared = HashSet::new();
+    for doc in docs.iter().filter(|d| d.has_name) {
+        let mut names = doc.terms.iter().filter(|t| t.named);
+        let (Some(product), None) = (names.next(), names.next()) else {
+            continue;
+        };
+        products.insert(product.key.clone());
+        for term in doc.terms.iter().filter(|t| !t.named) {
+            if owners
+                .insert(&term.key, &product.key)
+                .is_some_and(|p| p != &product.key)
+            {
+                shared.insert(term.key.clone());
+            }
+        }
+    }
+    docs.retain_mut(|doc| {
+        if !doc.has_name {
+            return true;
+        }
+        doc.terms.retain(|t| t.named || !shared.contains(&t.key));
+        doc.terms
+            .iter()
+            .filter(|t| t.named && products.contains(&t.key))
+            .nth(1)
+            .is_none()
+    });
+}
+
 // Build representatives from the entire inventory first. Prefer an explicit
 // product or a supported workspace over a generic task that happened to be
 // recent. Interior n-grams can neither name nor unite projects. A common
@@ -745,8 +786,30 @@ pub(super) fn overview(mut docs: Vec<Features>, known: &HashSet<String>) -> Vec<
         doc.terms
             .retain(|t| t.body() && (!t.fragment || t.prefix) && review_label(&t.label));
         doc.has_name = doc.terms.iter().any(|t| t.named);
+        // Use the same identity as workspace and existing-project matching,
+        // without collapsing ordinary hyphenated task words or counting an
+        // alias twice in one document. Terms are already in evidence order.
+        if doc.terms.iter().any(|t| t.named && t.key.contains('-')) {
+            let mut seen = HashSet::new();
+            doc.terms.retain_mut(|t| {
+                if t.named {
+                    t.key = product_key(&t.key);
+                }
+                seen.insert(t.key.clone())
+            });
+        }
     }
-    docs.sort_by_key(|d| std::cmp::Reverse((d.has_name, d.terms.iter().any(|t| t.workspace))));
+    disambiguate(&mut docs);
+    // Prefer a focused representative over a long, multi-topic opening.
+    // Break ties by the evidence itself rather than an arbitrary session ID.
+    let rank = |d: &Features| {
+        (
+            !d.has_name,
+            !d.terms.iter().any(|t| t.workspace),
+            d.terms.len(),
+        )
+    };
+    docs.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| a.terms.cmp(&b.terms)));
     // A lone task can still identify a real product for the rest of the
     // history, but only with a whole named or title-backed user subject.
     // Capitalization is not a reliable substitute, especially across scripts.
@@ -756,6 +819,12 @@ pub(super) fn overview(mut docs: Vec<Features>, known: &HashSet<String>) -> Vec<
         .map(|doc| doc.id.clone())
         .collect();
     let mut groups = group(docs);
+    // Representative order is internal. Return members and groups in the
+    // stable inventory order used by discovery and its review pages.
+    for group in &mut groups {
+        group.ids.sort_unstable();
+    }
+    groups.sort_unstable_by(|a, b| a.ids[0].cmp(&b.ids[0]));
     groups.retain(|g| {
         review_label(&g.name)
             && (g.ids.len() > 1
@@ -769,11 +838,32 @@ pub(super) fn group(docs: Vec<Features>) -> Vec<Group> {
     let mut seen = HashSet::new();
     let unique: Vec<_> = docs.iter().filter(|d| seen.insert(&d.id)).collect();
     let mut df = Frequencies::new();
+    let mut corroborated = HashSet::new();
     for doc in &unique {
         for term in &doc.terms {
             *df.entry(&term.key).or_default() += 1;
+            if term.body() && term.title && !term.fragment {
+                corroborated.insert(term.key.as_str());
+            }
         }
     }
+    // A phrase in every opening is uninformative if most conversations
+    // already have more specific, recurring subjects. Keep single-subject
+    // histories intact and never demote named or title-backed products.
+    let specific = |t: &Term| {
+        let frequency = df[t.key.as_str()];
+        t.body()
+            && t.phrase
+            && !t.fragment
+            && frequency >= super::INITIAL_MINIMUM
+            && frequency * 2 <= seen.len()
+    };
+    let multiple_subjects = seen.len() >= 6
+        && unique
+            .iter()
+            .filter(|doc| doc.terms.iter().any(specific))
+            .nth(seen.len() / 2)
+            .is_some();
 
     // Index only fixed representatives, not every member: a mixed-topic chat
     // can't transitively glue two unrelated projects together. Cap fanout even
@@ -788,12 +878,17 @@ pub(super) fn group(docs: Vec<Features>) -> Vec<Group> {
                 continue;
             };
             let frequency = df[term.key.as_str()];
+            let common = seen.len() >= 6 && frequency * 2 > seen.len();
+            let template = multiple_subjects && frequency == seen.len();
+            let backed = common && corroborated.contains(term.key.as_str());
             for &(i, j) in postings {
                 let anchor = clusters[i].anchor;
                 let other = &anchor.terms[j];
                 let named = term.named || other.named;
-                let common = seen.len() >= 6 && frequency * 2 > seen.len();
-                if !named && common && (term.fragment || !term.phrase || j > 1) {
+                if !named
+                    && common
+                    && (!term.phrase || !backed && (term.fragment || j > 1 || template))
+                {
                     continue;
                 }
                 let hit = candidates.entry(i).or_default();
