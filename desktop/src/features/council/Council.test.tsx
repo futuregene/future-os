@@ -464,7 +464,7 @@ async function openProof(snapshot: CouncilSnapshot, bound = false) {
   if (snapshot === remote)
     await change(host, peerKey(device));
   await click(en.results);
-  await act(async () => find(".cc-output").click());
+  await act(async () => find(".cc-result-more").click());
 }
 
 async function waitForPreview() {
@@ -607,7 +607,7 @@ describe("run-bound delivery", () => {
     expect(button("Open conversation").disabled).toBe(true);
     await change(host, "");
     await click(en.results);
-    await act(async () => find(".cc-output").click());
+    await act(async () => find(".cc-result-more").click());
     ipc.mockResolvedValueOnce([{ agentSessionId: "search", status: "active" }, { agentSessionId: "search", status: "active" }]);
     await click("Open conversation");
     expect(openLocal).not.toHaveBeenCalled();
@@ -830,7 +830,7 @@ describe("council decisions and evidence", () => {
     await change(text, "Idea: a note, not work");
     await click("Save idea");
     await click(en.results);
-    await act(async () => find(".cc-output").click());
+    await act(async () => find(".cc-result-more").click());
     await tap(".cc-feedback > summary");
     await change("textarea[aria-label='Report a problem or suggest a change']", "Check paragraph 2");
     await click("Send feedback");
@@ -1111,10 +1111,10 @@ describe("results and secondary activity", () => {
     await render();
     await change(host, peerKey(device));
     await click(en.results);
-    await tap(".cc-output");
+    await tap(".cc-result-more");
     const result = remote.entries[0]!;
     expect(find(".cc-back").textContent).toContain(device.name);
-    expect(find(".cc-detail > .cc-row").textContent).toContain(remote.projects[1]!.name);
+    expect(find(".cc-result-options .cc-row").textContent).toContain(remote.projects[1]!.name);
     expect(find(".cc-footnote").textContent!.split(remote.projects[1]!.name)).toHaveLength(2);
     expect(find(".cc-fact").textContent).toContain(result.evidence);
     expect(find(".cc-detail .cc-source").closest("details")).toBeNull();
@@ -1158,7 +1158,7 @@ describe("results and secondary activity", () => {
     expect(find(".cc-outcomes").textContent).toContain(en.empty);
     await change(input, " pdf R3 ");
     expect(container.querySelectorAll(".cc-output")).toHaveLength(1);
-    await tap(".cc-output");
+    await tap(".cc-result-more");
     expect(find(".cc-detail").textContent).toContain(en.feedback);
     expect(find(".cc-detail").textContent).toContain(en.openBound.replace("{{title}}", "PDF r3"));
     await tap(".cc-source");
@@ -1187,7 +1187,10 @@ describe("results and secondary activity", () => {
     expect(container.querySelector(".cc-output")).toBeNull();
     expect(find(".cc-available").textContent).toContain(first.title);
     expect(requests.filter(r => r.input.op === "preview")).toEqual([]);
-    await tap(".cc-available button");
+    await tap(".cc-available .cc-item");
+    await vi.waitFor(() => expect(find(".cc-arev-main pre").textContent).toBe(literal));
+    expect(find(".cc-result-toggle").getAttribute("aria-expanded")).toBe("false");
+    await tap(".cc-result-toggle");
     expect(find<HTMLDetailsElement>(".cc-work-detail details").open).toBe(false);
     await click("Preview: Revision A");
     await waitForPreview();
@@ -1195,17 +1198,18 @@ describe("results and secondary activity", () => {
     expect(mutations()).toEqual([]);
   });
 
-  it("lists only attached reply excerpts under a separate label, never as deliveries", async () => {
+  it("labels attached reply excerpts inline without a misleading empty state", async () => {
     const work = local.entries[0]!;
     work.status = "accepted";
+    delete work.artifacts;
     const reply = { ...work, id: "excerpt", sourceId: work.id, status: "saved", kind: "result", seen: true, title: "Final summary", text: "A useful excerpt" } as const;
     local.entries = [work, reply, { ...reply, id: "moved", runId: "other" }];
     await render();
     await click(en.results);
-    expect(find(".cc-outcomes h2").textContent).toBe(en.outputCount.replace("{{n}}", "0"));
-    expect(find(".cc-outcomes").textContent).toContain(en.noOutputs);
-    expect(find(".cc-replies h2").textContent).toBe(en.excerpts);
-    expect(container.querySelectorAll(".cc-replies button")).toHaveLength(1);
+    expect(find(".cc-outcomes h2").textContent).toBe(en.results);
+    expect(find(".cc-outcomes").textContent).not.toContain(en.noOutputs);
+    expect(find(".cc-replies").textContent).toContain(en.resultReply);
+    expect(container.querySelectorAll(".cc-replies .cc-item")).toHaveLength(1);
     expect(find(".cc-replies button").textContent).toContain(reply.text);
     await tap(".cc-replies button");
     expect(find(".cc-detail").textContent).toContain(en.excerpt);
@@ -1993,11 +1997,12 @@ describe("board shortcuts and refusal recovery", () => {
   it("exposes a review excerpt beside the original work but not as a delivery or completion", async () => {
     const work = local.entries[0]!;
     work.status = "accepted";
+    delete work.artifacts;
     local.entries.push({ ...work, kind: "result", status: "saved", id: "sample", sourceId: work.id, title: "Review sample" });
     await render();
     expect(find(".cc-board").textContent).not.toContain("Review sample");
     await click(en.results);
-    await tap(".cc-replies button");
+    await tap(".cc-replies .cc-result-more");
     expect(find(".cc-detail h1").textContent).toBe("Review sample");
     await tap(".cc-detail .cc-item");
     expect(find(".cc-detail h1").textContent).toBe(work.title);
@@ -2199,7 +2204,7 @@ it("holds a two-file comparison until the reader closes one, without showing raw
   inspect = async (view, input) => ({ ...view, preview: proof(view, input.op === "preview" && input.artifactId === second.id ? second : first) });
   await render();
   await click(en.results);
-  await tap(".cc-output");
+  await tap(".cc-result-more");
   await click("Preview: Revision A");
   await click("Preview: Revision B");
   const third = button("Preview: Revision C");
@@ -2335,7 +2340,7 @@ describe("rejected changes keep the original scope and draft", () => {
     send = refuse;
     await render();
     await click(en.results);
-    await tap(".cc-output");
+    await tap(".cc-result-more");
     const feedback = "textarea[aria-label='Report a problem or suggest a change']";
     await tap(".cc-feedback > summary");
     await change(feedback, "chart labels overlap");
@@ -2457,7 +2462,7 @@ describe("scoped work and responsibility", () => {
     await render();
     await change(host, peerKey(device));
     await click(en.results);
-    await tap(".cc-output");
+    await tap(".cc-result-more");
     expect(find(".cc-detail").textContent).not.toContain("Record outcome");
     expect(button("Open conversation").disabled).toBe(false);
     await tap(".cc-feedback > summary");
@@ -2493,7 +2498,7 @@ describe("scoped work and responsibility", () => {
       local.projects[0]!.sessionIds.push("search");
     await render();
     await click(en.results);
-    await tap(".cc-output");
+    await tap(".cc-result-more");
     expect(find(".cc-detail").textContent).toContain("Record outcome");
     expect(find(".cc-detail").textContent).not.toContain("Open question");
   });
@@ -2501,7 +2506,7 @@ describe("scoped work and responsibility", () => {
   it("ties rework to the delivered version rather than a proposed replacement", async () => {
     await render();
     await click(en.results);
-    await tap(".cc-output");
+    await tap(".cc-result-more");
     await change("select[aria-label=Outcome]", "delivered");
     await change("input[aria-label='Build ID']", "replacement");
     await change("select[aria-label=Outcome]", "rework");
@@ -5253,8 +5258,38 @@ it("shows a delivered report as one plain HTML page, with no bookkeeping around 
   expect(find(".cc-detail").textContent).not.toContain(en.recordOutcome);
   expect(find(".cc-detail").textContent).not.toContain(en.files);
   expect(find(".cc-detail").textContent).not.toContain(en.steer.timeline);
-  expect(container.querySelector(".cc-detail h1")).toBeNull();
+  expect(find(".cc-detail h1").textContent).toBe(work.title);
+  expect(find(".cc-result-toggle").getAttribute("aria-expanded")).toBe("false");
+  expect(find(".cc-detail iframe").closest("[hidden]")).toBeNull();
+  await tap(".cc-result-toggle");
+  expect(find(".cc-result-options .cc-feedback")).toBeDefined();
+  expect(find(".cc-result-options .cc-organize")).toBeDefined();
+  expect(find(".cc-result-options .cc-footer")).toBeDefined();
+  expect(find(".cc-detail iframe")).toBe(frame);
   expect(container.querySelector(".cc-detail pre")).toBeNull();
+});
+
+it("opens the same-run report behind a reply card without going through the work record", async () => {
+  const work = local.entries[0]!;
+  const content = "<h1>Annual report</h1>";
+  const report = { id: digest(content), title: "Annual report", mime: "text/html" as const };
+  work.status = "accepted";
+  work.artifacts = [report];
+  delete work.artifactId;
+  delete work.artifactDigest;
+  local.entries = [work, { ...work, id: "reply", sourceId: work.id, kind: "result", status: "saved", text: "Report ready" }];
+  inspect = async view => ({ ...view, preview: { ...report, workId: work.id, revision: work.revision, runId: work.runId!, content, digest: report.id } });
+  await render();
+  await click(en.results);
+  expect(container.querySelector(".cc-footer")).toBeNull();
+  await tap(".cc-replies .cc-item");
+  await vi.waitFor(() => expect(find(".cc-report").getAttribute("srcdoc")).toContain(content));
+  expect(find(".cc-result-toggle").getAttribute("aria-expanded")).toBe("false");
+  await tap(".cc-result-toggle");
+  expect(find(".cc-result-options").textContent).toContain(en.recordOutcome);
+  await escape();
+  expect(find(".cc-result-toggle").getAttribute("aria-expanded")).toBe("false");
+  expect(mutations()).toEqual([]);
 });
 
 it("picks the HTML deliverable out of several files without showing a file list or progress", async () => {
