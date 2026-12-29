@@ -5,6 +5,7 @@ import type { Pick } from "./ReviewPopover";
 import { councilAnchor, councilDocument, councilEntirePage, councilGeneralNote, councilReviewBatch, councilReviewHtml } from "@future-os/remote-protocol";
 import { ChevronLeft, ChevronRight, LoaderCircle, MessageCircle, PenLine, Plus, Send, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { PAGES_MIME } from "./proof";
 import { ReviewPopover } from "./ReviewPopover";
@@ -251,9 +252,11 @@ interface ReaderProps {
   preview: CouncilPreview;
   canRevise?: boolean;
   compact?: boolean;
+  tools?: HTMLElement;
+  closeTools?: () => void;
 }
 
-export function ArtifactReader({ desk, entry, preview, canRevise = true, compact }: ReaderProps) {
+export function ArtifactReader({ desk, entry, preview, canRevise = true, compact, tools, closeTools }: ReaderProps) {
   const { t, i18n } = useTranslation("council");
   const { board } = desk;
   const chat = board.snapshot.chat;
@@ -381,6 +384,7 @@ export function ArtifactReader({ desk, entry, preview, canRevise = true, compact
             onClick={() => {
               setError("");
               setAnnotating(value => !value);
+              closeTools?.();
             }}
           >
             <PenLine size={15} />
@@ -501,7 +505,7 @@ export function ArtifactReader({ desk, entry, preview, canRevise = true, compact
 
   return (
     <div className={`cc-arev${annotating ? " is-annotating" : ""}${compact ? " cc-arev-compact" : ""}`}>
-      {bar}
+      {tools && !annotating ? createPortal(bar, tools) : bar}
       <div className="cc-arev-body">
         <div className="cc-arev-main">
           {content}

@@ -26,6 +26,7 @@ import { installRecommendedSkill } from "../skills/installRecommendedSkill";
 import { SkillGuideBanner } from "../skills/SkillGuideBanner";
 import { fetchCoachPrompt } from "../skills/skillGuidePrompt";
 import { Composer } from "./Composer";
+import { AiDisclaimer } from "./composer/AiDisclaimer";
 import { WorkspaceModal } from "./NewConversationWorkspaceForm";
 import { useSkillRecommendation } from "./useSkillRecommendation";
 import { useWorkspaceForm } from "./useWorkspaceForm";
@@ -508,6 +509,7 @@ export function NewConversation({
               </div>
             </div>
           </div>
+          <AiDisclaimer className="mt-3" />
           <div className="mt-5 flex flex-wrap justify-center gap-x-5 gap-y-2 text-xs text-ink-soft">
             {inWorkspace && <ShortcutHint shortcut="@" label={t("newConversation.files")} />}
             <ShortcutHint shortcut="/" label={t("newConversation.skills")} />

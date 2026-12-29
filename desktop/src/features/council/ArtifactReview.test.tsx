@@ -245,7 +245,9 @@ describe("result annotations", () => {
     await render();
     await openEntry("Quarterly briefing");
     await vi.waitFor(() => expect(container.querySelector(".cc-doc")).not.toBeNull());
+    await tap(".cc-result-toggle");
     await click(labels.annotate);
+    expect(find(".cc-result-toggle").getAttribute("aria-expanded")).toBe("false");
     expect(find(".cc-arev-panel")).toBeDefined();
     expect(find(".cc-page-stage").getAttribute("data-annotating")).toBe("true");
 
@@ -348,7 +350,9 @@ describe("result annotations", () => {
     await render();
     await openEntry("Quarterly briefing");
     await vi.waitFor(() => expect(container.querySelector(".cc-doc")).not.toBeNull());
+    await tap(".cc-result-toggle");
     await click(labels.annotate);
+    expect(find(".cc-result-toggle").getAttribute("aria-expanded")).toBe("false");
     await setValue(find(".cc-review-general"), "Please check this total.");
     await click(labels.addNote);
     const sendButton = button(labels.sendAsk.replace("{{n}}", "1"));
@@ -372,7 +376,9 @@ describe("result annotations", () => {
     await render();
     await openEntry("Quarterly briefing");
     await vi.waitFor(() => expect(container.querySelector(".cc-doc")).not.toBeNull());
+    await tap(".cc-result-toggle");
     await click(labels.annotate);
+    expect(find(".cc-result-toggle").getAttribute("aria-expanded")).toBe("false");
     for (let i = 0; i < 12; i++) {
       await setValue(find(".cc-review-general"), `Review page ${i}`);
       await click(labels.addNote);
@@ -399,6 +405,7 @@ describe("result annotations", () => {
     expect(find(".cc-version-badge").textContent).toBe("v2");
     await act(async () => card("Quarterly briefing").click());
     await vi.waitFor(() => expect(container.querySelector(".cc-doc")).not.toBeNull());
+    await tap(".cc-result-toggle");
     expect(find(".cc-versions").textContent).toContain(labels.latestVersion.replace("{{n}}", "2"));
     const oldChip = [...container.querySelectorAll<HTMLButtonElement>(".cc-version-chip")].find(chip => chip.textContent?.startsWith("v1"));
     expect(oldChip).toBeDefined();
@@ -407,7 +414,9 @@ describe("result annotations", () => {
     expect(requests.some(input => input.op === "preview" && input.id === "briefing-v1" && input.revision === 1 && input.artifactId === oldId)).toBe(true);
     expect(container.querySelector(".cc-versions")?.textContent).toContain(labels.historicalVersion.replace("{{n}}", "1"));
     expect(container.textContent).toContain(labels.oldOnly);
+    await tap(".cc-result-toggle");
     await click(labels.annotate);
+    expect(find(".cc-result-toggle").getAttribute("aria-expanded")).toBe("false");
     const revise = [...container.querySelectorAll("label")].find(label => label.textContent?.includes(labels.revise))!.querySelector("input")!;
     expect(revise.disabled).toBe(true);
     expect(container.querySelector(".cc-arev-panel")?.textContent).toContain(labels.reviseOld);
@@ -450,6 +459,7 @@ describe("result annotations", () => {
     await render();
     await openEntry("Quarterly briefing");
     await vi.waitFor(() => expect(container.querySelector(".cc-versions")).not.toBeNull());
+    await tap(".cc-result-toggle");
     const oldChip = [...container.querySelectorAll<HTMLButtonElement>(".cc-version-chip")].find(chip => chip.textContent?.startsWith("v1"));
     await act(async () => oldChip!.click());
     await vi.waitFor(() => expect(container.querySelector("[role=\"alert\"]")?.textContent).toBe(en.invalidPreview));
@@ -488,7 +498,9 @@ describe("result annotations", () => {
     let frame = find<HTMLIFrameElement>(".cc-report");
     expect(frame.getAttribute("srcdoc")).toContain("futureos-report-height");
     expect(frame.getAttribute("srcdoc")).not.toContain("council-pick");
+    await tap(".cc-result-toggle");
     await click(labels.annotate);
+    expect(find(".cc-result-toggle").getAttribute("aria-expanded")).toBe("false");
     await vi.waitFor(() => expect(container.querySelector(".cc-report-annotate")).not.toBeNull());
     frame = find<HTMLIFrameElement>(".cc-report-annotate");
     expect(frame.getAttribute("srcdoc")).toContain("council-pick");
@@ -517,14 +529,18 @@ describe("result annotations", () => {
     await click(labels.done);
     frame = find<HTMLIFrameElement>(".cc-report");
     expect(frame.getAttribute("srcdoc")).not.toContain("council-pick");
+    await tap(".cc-result-toggle");
     await click(labels.annotate);
+    expect(find(".cc-result-toggle").getAttribute("aria-expanded")).toBe("false");
     expect(find(".cc-arev-note").textContent).toContain("Please check this number.");
     // Leaving for chat and reopening restores the unsent draft.
     await click(labels.backToChat);
     await vi.waitFor(() => expect(container.querySelector("[data-testid=\"council-chat\"]")).not.toBeNull());
     await openEntry("Web briefing");
     await vi.waitFor(() => expect(container.querySelector(".cc-annotate, .cc-report, .cc-report-annotate")).not.toBeNull());
+    await tap(".cc-result-toggle");
     await click(labels.annotate);
+    expect(find(".cc-result-toggle").getAttribute("aria-expanded")).toBe("false");
     await vi.waitFor(() => expect(container.querySelector(".cc-arev-note")).not.toBeNull());
     expect(find(".cc-arev-note").textContent).toContain("Please check this number.");
     const chats: Array<Extract<CouncilRequest, { requestId: string }>> = [];

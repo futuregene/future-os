@@ -41,6 +41,7 @@ import {
   previousUserForRun,
 } from "./buildContinuePrompt";
 import { Composer } from "./Composer";
+import { AiDisclaimer } from "./composer/AiDisclaimer";
 import { clearComposerDraftIfMatches } from "./composerDraft";
 import { executionPresentation } from "./executionPresentation";
 import { fetchLocalReplyProcess, forgetLocalProcesses } from "./history/localProcess";
@@ -1079,6 +1080,7 @@ export function AgentThread({
           onChoiceChange={setChoiceAnswer}
           skillRecommendation={isInput ? undefined : skillRecommendation}
         />
+        <AiDisclaimer />
       </div>
     </div>
   );

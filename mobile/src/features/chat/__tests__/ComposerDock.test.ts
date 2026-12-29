@@ -1677,3 +1677,13 @@ test("D6: the approval card receives the offline state and partial failures are 
     unmount();
   }
 });
+
+test("the AI-generated content notice sits under the composer", () => {
+  const { tree, unmount } = mountDock();
+  try {
+    const notice = tree.root.findByProps({ testID: "composer-ai-disclaimer" });
+    expect(notice.props.children).toBe("chat.aiDisclaimer");
+  } finally {
+    unmount();
+  }
+});
