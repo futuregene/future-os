@@ -1,12 +1,13 @@
-import type { CouncilEntry, CouncilPreview } from "@future-os/remote-protocol";
+import type { CouncilEntry, CouncilPreview, CouncilVersion } from "@future-os/remote-protocol";
 import type { Desk } from "./navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { formatDateTime } from "../../lib/date";
+import { ArtifactReader, VersionBar } from "./ArtifactReview";
 import { BriefState } from "./BriefState";
 import { delivered, entryTone, sourceWork } from "./navigation";
-import { Outcome, ReportFrame, WorkEvidence } from "./Preview";
-import { canPreview, checkedPreview, currentEntry } from "./proof";
+import { Outcome, WorkEvidence } from "./Preview";
+import { canPreview, checkedPreview, currentEntry, PAGES_MIME, previewVersion } from "./proof";
 import { Confirm, Fact, RecordDetails, Row, SourceLink } from "./Shared";
 import { useCouncilDraft } from "./useCouncil";
 import { WorkControl } from "./WorkControl";
@@ -22,7 +23,7 @@ function reportArtifacts(entry: CouncilEntry, stale: boolean, blocked: boolean) 
     const bound = available.find(item => item.id === entry.artifactId);
     return bound ? [bound] : [];
   }
-  const pages = available.filter(item => item.mime === "text/html");
+  const pages = available.filter(item => item.mime === "text/html" || item.mime === PAGES_MIME);
   if (pages.length)
     return pages;
   // Hosts that do not publish mime still need the original probing fallback.
@@ -59,7 +60,7 @@ export function EntryDetail({ desk, entry, artifactId, projectOutput }: { desk: 
           const proof = await inspectRef.current({ op: "preview", id: entry.id, revision: entry.revision, artifactId: candidate.id }, view => checkedPreview(entry, candidate, view));
           if (!live)
             return;
-          if (artifactId || proof.mime === "text/html" || (projectOutput && entry.artifactId === candidate.id)) {
+          if (artifactId || proof.mime === "text/html" || proof.mime === PAGES_MIME || (projectOutput && entry.artifactId === candidate.id)) {
             setReport(proof);
             return;
           }
@@ -77,15 +78,79 @@ export function EntryDetail({ desk, entry, artifactId, projectOutput }: { desk: 
     };
   }, [key, artifactId, entry, projectOutput, candidates]);
   const { t } = useTranslation("council");
+  const series = entry.series;
+  const [selected, setSelected] = useState<CouncilVersion>();
+  const [historic, setHistoric] = useState<{ entry: CouncilEntry; preview: CouncilPreview }>();
+  const [historicBusy, setHistoricBusy] = useState(false);
+  const [historicError, setHistoricError] = useState(false);
+  const scopeKey = JSON.stringify([entry.id, board.host, board.peer?.bridgeInstanceId, board.snapshot.scopeId]);
+  useEffect(() => {
+    setSelected(undefined);
+    setHistoric(undefined);
+    setHistoricBusy(false);
+    setHistoricError(false);
+  }, [scopeKey]);
+  // An explicit link in an older chat turn must open that exact edition.
+  const activeVersion = selected ?? series?.versions.find(v => v.workId === entry.id && v.artifactId === report?.id);
+  const matchesCurrent = !!activeVersion && !!report && report.id === activeVersion.artifactId
+    && report.digest === activeVersion.digest && entry.id === activeVersion.workId
+    && entry.revision === activeVersion.revision && entry.runId === activeVersion.runId;
+  const versionKey = activeVersion
+    ? JSON.stringify([activeVersion.number, activeVersion.workId, activeVersion.revision, activeVersion.runId, activeVersion.artifactId, activeVersion.title, activeVersion.digest])
+    : "";
+  useEffect(() => {
+    if (!activeVersion || !report || matchesCurrent) {
+      setHistoric(undefined);
+      setHistoricBusy(false);
+      setHistoricError(false);
+      return;
+    }
+    let live = true;
+    setHistoricBusy(true);
+    setHistoricError(false);
+    setHistoric(undefined);
+    void (async () => {
+      try {
+        const proof = await previewVersion(inspectRef.current, entry, activeVersion);
+        if (live)
+          setHistoric(proof);
+      }
+      catch {
+        if (live)
+          setHistoricError(true);
+      }
+      finally {
+        if (live)
+          setHistoricBusy(false);
+      }
+    })();
+    return () => {
+      live = false;
+    };
+  }, [versionKey, matchesCurrent, entry, report, activeVersion]);
   if (artifactId && (!artifact || invalid))
     return <p role="alert">{t("invalidPreview")}</p>;
   if (artifactId && !report)
     return <p role="status">{t("checking")}</p>;
-  if (artifact && report?.mime === "text/html") {
+  if (artifact && report && (report.mime === "text/html" || report.mime === PAGES_MIME)) {
+    const latest = !activeVersion || activeVersion.number === series?.latest;
+    const shown = activeVersion && !matchesCurrent ? historic : { entry, preview: report };
     return (
       <>
-        <ReportFrame title={entry.title} html={report.content} />
-        {entry.status === "accepted" && (
+        {!!series && series.versions.length > 1 && (
+          <VersionBar
+            entry={entry}
+            active={activeVersion}
+            busy={historicBusy}
+            onSelect={setSelected}
+          />
+        )}
+        {historicBusy
+          ? <p role="status">{t("checking")}</p>
+          : historicError
+            ? <p role="alert">{t("invalidPreview")}</p>
+            : shown && <ArtifactReader key={`${shown.preview.id}:${shown.preview.digest}`} desk={desk} entry={shown.entry} preview={shown.preview} canRevise={latest} />}
+        {entry.status === "accepted" && latest && (!activeVersion || matchesCurrent) && (
           <section className="cc-stack">
             <Outcome entry={entry} board={board} previews={[report]} preselect={report.id} />
           </section>
@@ -96,7 +161,7 @@ export function EntryDetail({ desk, entry, artifactId, projectOutput }: { desk: 
   if (projectOutput) {
     if (stale || board.problem)
       return <p role="alert">{t("conflict")}</p>;
-    if (report && report.mime !== "text/plain" && report.mime !== "text/html")
+    if (report && report.mime !== "text/plain" && report.mime !== "text/html" && report.mime !== PAGES_MIME)
       return <img src={`data:${report.mime};base64,${report.content}`} alt={entry.title} />;
     // Deliveries made before HTML reports still have a readable final summary.
     return (

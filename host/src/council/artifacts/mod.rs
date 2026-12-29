@@ -1,5 +1,7 @@
 //! Council proof is an exact, run-scoped byte sequence, not a filename, a
 //! display excerpt, a successful process exit or an assertion of verification.
+mod document;
+pub(in crate::council) use document::document_text;
 mod integrity;
 mod raster;
 mod source;

@@ -35,6 +35,16 @@ The first tour is optional. Replay it with **⋯ → Council guide** in a single
 - **After sending:** Check the status under your original message. Open a to-do to decide; approve tools only in the source conversation. A result after your decision links back to the original request rather than repeating it. A filename records a write during that run, not current contents or acceptance. Delivery and verification require separate records. Local attachments still require confirmation and do not go to the main model.
 - **Main model:** Choose **Settings → Council → Main model**. The computer default applies unless you choose another; worker selection is independent. Routing needs a model supporting tool calls. The main model can consult recent work, status, to-do options, confirmed choices and recorded filenames, and request scoped excerpts of text or report previews. It also receives recent conversation context and your explicit quotes. One turn may use multiple billable calls. Partial records cannot establish that all work is done.
 
+## Follow-ups, notes and versions
+
+Ask for two quotes, ask about the weather, then ask “Which of those quotes was lower?” Council pairs recent requests with their answers. The main model can answer directly or read known results for detail. Quote the original message or name the project if the history is long or the reference ambiguous.
+
+Open a preview in **Results** or from a chat card and choose **Annotate**. Select an HTML heading, paragraph or table cell, or mark a location on a PDF, PPT or PPTX page. Keep turning pages to collect up to 12 notes on one version. Edit or remove notes before sending. **Ask only** requests an answer without dispatch. **Request revision** can resume the source worker and use credits. These are notes to Council, not embedded PDF or Office comments.
+
+Once revised, use the same result card to inspect earlier versions. Older editions are for reading and questions; switch to the latest one to request changes. Verification never carries over. Ask for a separate new session to create an independent deliverable.
+
+Document previews require Python 3 and Poppler on the working computer, plus LibreOffice for presentations. The worker must publish a page preview when creating the document. Previous file links alone cannot restore it. These static pages may differ in layout or fonts and do not play animations. If a preview is unavailable, open the source conversation for the file. The main model receives notes, locations and text excerpts, not every image; describe a visual detail when needed.
+
 ## Review several computers on your phone
 
 In the conversation list, choose **All desktops → Council**. With multiple pairings, see chat, to-dos, projects and results together. Tap **All computers** to filter or check connections. Projects with the same name stay separate. Open a card for details on its own computer.

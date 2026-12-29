@@ -277,6 +277,7 @@ function Surface({ council, parked = false, covered, workspacePaths = [], onExit
       desk.board.book.drafts.set(chatKey, withQuote(desk.board, message));
       navigate("chat");
     };
+    desk.chat = () => navigate("chat");
   }
   const tabs = [["chat", MessageCircle], ["today", ListTodo], ["projects", Folder], ["results", Package], ["running", Orbit]] as const;
   const running = desk && runningSessions(desk.board);

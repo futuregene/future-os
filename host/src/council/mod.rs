@@ -18,6 +18,7 @@ mod coverage_tests;
 mod create;
 mod discovery;
 mod dispatch;
+mod editions;
 mod gateway;
 mod learning;
 mod ledger;
@@ -218,6 +219,7 @@ fn open(path: &Path) -> Result<Connection> {
     reviewer::init(&db)?;
     control::init(&db)?;
     chat::init(&db)?;
+    editions::init(&db)?;
     removal::init(&db)?;
     db.set_transaction_behavior(TransactionBehavior::Deferred);
     Ok(db)
@@ -325,6 +327,7 @@ fn history_view(
     }
     control::project(&tx, &mut view)?;
     artifacts::project(&tx, &mut view)?;
+    editions::project(&tx, &mut view)?;
     merge(&mut view, care::snapshot(&tx)?)?;
     removal::project(&tx, &mut view)?;
     merge(&mut view, policy::snapshot(&tx)?)?;
@@ -783,6 +786,7 @@ async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
             result["entries"] = Value::Array(ledger::read_entries(&tx, Some(field(&req, "id")?))?);
             control::project(&tx, &mut result)?;
             artifacts::project(&tx, &mut result)?;
+            editions::project(&tx, &mut result)?;
             result["preview"] = artifacts::preview(&tx, &req)?;
             if !local {
                 result["_councilPageEpoch"] = page_epoch(&tx)?.into();
