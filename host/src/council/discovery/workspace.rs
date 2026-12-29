@@ -62,8 +62,15 @@ pub(super) fn recover(
         {
             continue;
         }
+        // Alias spellings share a key. Pick a stable display label rather
+        // than whichever registered directory the HashMap visits first.
         pending
             .entry(key)
+            .and_modify(|group| {
+                if label < group.name {
+                    group.name.clone_from(&label);
+                }
+            })
             .or_insert_with(|| cluster::Group {
                 name: label,
                 ids: vec![],

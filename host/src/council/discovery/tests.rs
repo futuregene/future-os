@@ -545,6 +545,23 @@ fn reuse_an_existing_product_spelling_only_when_unambiguous() {
 }
 
 #[test]
+fn registered_aliases_keep_the_same_display_name_on_every_scan() {
+    let versions = HashMap::from([("a".into(), "v".into()), ("b".into(), "v".into())]);
+    for _ in 0..32 {
+        let labels = HashMap::from([
+            ("a".into(), "map-seed".into()),
+            ("b".into(), "MapSeed".into()),
+        ]);
+        let mut groups = Vec::new();
+        let small = workspace::recover(&mut groups, &[], labels, &versions, INITIAL_MINIMUM);
+        assert_eq!(small.len(), 2);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].name, "MapSeed");
+        assert_eq!(groups[0].ids, ["a", "b"]);
+    }
+}
+
+#[test]
 fn registered_projects_recover_one_two_two_without_bypassing_review_or_reopening_dismissals() {
     let mut db = setup();
     db.execute_batch("INSERT INTO council_ignored_suggestions VALUES('ignore'); INSERT INTO council_projects VALUES('p',1,'Moon Bay','','','','decisions',1)").unwrap();
