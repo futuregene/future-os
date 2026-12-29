@@ -75,16 +75,17 @@ it("requires a unique trimmed name, submits only saveProject, opens the receiptâ
   await press("Create project"); expect(mutations()).toEqual([]);
   await input("Project name (required)", " TRAIL Journal "); expect(messages()).toContain("name is already in use");
   await input("Project name (required)", " Iris ");
-  const optional = "Goal and description (optional)";
-  expect(field("Short goal")).toBeUndefined(); await press(optional);
-  await input("Short goal", " Paint "); await input("Description", " Flowers ");
+  const optional = "Description (optional)";
+  await press(optional);
+  expect(field("Short goal")).toBeUndefined();
+  await input("Description", " Flowers ");
   await press(optional); expect(messages()).toContain("Flowers"); expect(mutations()).toEqual([]);
-  await press(optional); expect(field("Short goal").props.value).toBe(" Paint "); await press(optional);
+  await press(optional); expect(field("Description").props.value).toBe(" Flowers "); await press(optional);
   const submit = action("Create project").props.onPress;
   api.mockImplementationOnce(async (_, req) => ({ ...response, projects: [...response.projects, { ...response.projects[0]!, id: "new", name: "Iris", sessionIds: [] }],
     receipt: { requestId: "requestId" in req ? req.requestId : "", status: "saved", entryId: "new" } }));
   await act(async () => { submit(); submit(); }); await flush();
-  expect(mutations()).toEqual([{ op: "saveProject", scopeId: "shot", requestId: expect.any(String), name: "Iris", goal: "Paint", description: "Flowers", brief: "", paused: false }]);
+  expect(mutations()).toEqual([{ op: "saveProject", scopeId: "shot", requestId: expect.any(String), name: "Iris", goal: "", description: "Flowers", brief: "", paused: false }]);
   expect(present("council-project")).toBe(true); expect(messages()).toContain("For future conversations");
   expect(action(find).props.disabled).toBe(false); expect(scans()).toEqual([]);
   await press("Back"); expect(field("Short goal")).toBeUndefined();

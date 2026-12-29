@@ -285,6 +285,7 @@
     "localFallback": "这次已改用本地整理。",
     "reused": "沿用上次整理的建议。",
     "dismiss": "移除建议",
+    "dismissNamed": "移除「{{name}}」的建议",
     "dismissHint": "移除「{{name}}」整条建议？已有项目和原始会话不会改变。",
     "error": "未能载入建议，请重试。",
     "retry": "重试",

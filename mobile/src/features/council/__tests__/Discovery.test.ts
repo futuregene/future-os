@@ -154,10 +154,12 @@ const batch = () => scan("ready", { count: 2, minNewSessions: 3, groups: [
 test("removing a merged suggestion confirms the full original row, never its edited name or a project, then repolls", async () => {
   const shot = await scanDemo("ready"); const confirm = dialogs();
   await mount(screen()); await tab(1); api.mockImplementationOnce(shot).mockImplementationOnce(shot); await flush();
-  expect(action("Remove suggestion")).toBeUndefined();
+  expect(has("council-dismiss-suggestion-0")).toBe(true);
   await press("New · FutureOS · 93 chats"); expect(messages()).toContain("Mobile experience · Remote connections");
   await input("Project name", "Renamed"); await press("FutureOS · Work notes 93");
-  await press("Remove suggestion"); expect(mutations()).toEqual([]);
+  await press("New · Renamed · 92 chats");
+  expect(field("Project name")).toBeUndefined();
+  await press("Remove suggestion: Renamed"); expect(mutations()).toEqual([]);
   expect(jest.mocked(AppAlert.alert).mock.calls.at(-1)![1]).toContain("Existing projects and conversations will be kept");
   setResponse({ ...response, discovery: scan("ready", { generation: "remaining" }) });
   await confirm("FutureOS (93 chats)"); await confirm(); await flush();
@@ -169,16 +171,17 @@ test("removing a merged suggestion confirms the full original row, never its edi
 test("dismissal requires a current versioned row and a fresh confirmation; a lost reply also locks adds", async () => {
   const confirm = dialogs(); response.discovery = batch(); response.addSuggestedProjects = true;
   await mount(screen()); await tab(1); await flush(); await press("New · Book · 3 chats");
-  expect(action("Remove suggestion")).toBeUndefined();
+  expect(has("council-dismiss-suggestion-0")).toBe(false);
   response.canDismissSuggestions = true; await more("refresh"); await flush();
-  await press("Add to Trail journal · 1 chat"); await press("Remove suggestion");
+  await press("Remove suggestion: Trail journal");
   await press("New · Book · 3 chats"); await confirm(); expect(mutations()).toEqual([]);
-  await press("Remove suggestion"); await more("refresh"); await flush(); await confirm(); expect(mutations()).toEqual([]);
-  await press("Add to Trail journal · 1 chat"); await press("Remove suggestion");
+  await press("Remove suggestion: Book"); await more("refresh"); await flush(); await confirm(); expect(mutations()).toEqual([]);
+  await press("Remove suggestion: Trail journal");
   api.mockRejectedValueOnce(new Error("timeout")); await confirm("Spring (2 chats)");
   expect(mutations()).toEqual([expect.objectContaining({ op: "dismissSuggestion", name: "Spring", generation: "g1" })]);
   await press("Check"); await flush(); await press("Add to Trail journal · 1 chat");
-  for (const label of ["Remove suggestion", "Add to Trail journal", "Add all"]) expect(action(label).props.disabled).toBe(true);
+  expect(tree.root.findByProps({ accessibilityLabel: "Remove suggestion: Trail journal" }).props.disabled).toBe(true);
+  for (const label of ["Add to Trail journal", "Add all"]) expect(action(label).props.disabled).toBe(true);
   await tick(20_001); expect(mutations()).toHaveLength(1);
 });
 

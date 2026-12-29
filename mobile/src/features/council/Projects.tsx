@@ -51,13 +51,12 @@ export function SessionDetail({ c, push, sessionId }: ScreenProps & { sessionId:
 export function NewProject({ c, back, created }: Pick<ScreenProps, "c" | "back"> & { created(id?: string): void }) {
   const s = useStyles(); const w = useWords();
   const [name, setName] = useState("");
-  const [goal, setGoal] = useState("");
   const [description, setDescription] = useState("");
   const duplicate = c.data.projects.some(p => p.name.trim().toLowerCase() === name.trim().toLowerCase());
   const disabled = !name.trim() || duplicate || !c.data.decider || c.blocked("saveProject");
   async function save() {
     if (disabled) return;
-    const receipt = await c.send({ op: "saveProject", name: name.trim(), goal: goal.trim(), description: description.trim(), brief: "", paused: false });
+    const receipt = await c.send({ op: "saveProject", name: name.trim(), goal: "", description: description.trim(), brief: "", paused: false });
     if (receipt) created(receipt.entryId);
   }
   return <Content>
@@ -65,8 +64,7 @@ export function NewProject({ c, back, created }: Pick<ScreenProps, "c" | "back">
     <Text style={s.hint}>{w("创建时不会扫描会话。保存后，在项目里点「查找相关会话」即可查看建议。", "Creating a project won’t scan history. After saving, tap Find related conversations in the project to review suggestions.")}</Text>
     <Field label={w("项目名称（必填）", "Project name (required)")} value={name} onChangeText={setName} maxLength={120} editable={!c.busy} />
     {duplicate && <Text style={s.warn}>{w("已有同名项目，请换个名称。", "That project name is already in use.")}</Text>}
-    <Disclosure label={w("目标与描述（可选）", "Goal and description (optional)")} summary={!!(goal || description) && <Text style={s.hint}>{[goal, description].filter(Boolean).join(" · ")}</Text>}>
-      <Field label={w("一句话目标", "Short goal")} value={goal} onChangeText={setGoal} maxLength={240} editable={!c.busy} />
+    <Disclosure label={w("描述（可选）", "Description (optional)")} summary={!!description && <Text style={s.hint}>{description}</Text>}>
       <Field label={w("描述", "Description")} value={description} onChangeText={setDescription} maxLength={1000} multiline editable={!c.busy} />
     </Disclosure>
     <Action testID="council-create-project" primary disabled={disabled} label={w("创建项目", "Create project")} onPress={() => void save()} />

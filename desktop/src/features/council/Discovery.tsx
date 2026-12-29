@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import type { Desk } from "./navigation";
 import type { Discovery } from "./useDiscovery";
 import { councilCreateProject, councilSessionStamp } from "@future-os/remote-protocol";
-import { ChevronDown, FolderPlus, RefreshCw } from "lucide-react";
+import { ChevronDown, FolderPlus, RefreshCw, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Confirm } from "./Shared";
@@ -164,11 +164,23 @@ function ProjectIdea({ desk, row, edit, expanded, toggle }: { desk: Desk; row: R
     : undefined;
   return (
     <article className="cc-idea">
-      <button type="button" className="cc-idea-toggle" aria-expanded={expanded} onClick={toggle}>
-        <strong className="cc-grow" dir="auto">{adding ? t("scan.existing", { name: group.name }) : group.name || idea.name}</strong>
-        <small>{t("projectList.conversations", { count: n })}</small>
-        <ChevronDown size={16} />
-      </button>
+      <div className="cc-idea-head cc-row">
+        <button type="button" className="cc-idea-toggle cc-grow" aria-expanded={expanded} onClick={toggle}>
+          <strong className="cc-grow" dir="auto">{adding ? t("scan.existing", { name: group.name }) : group.name || idea.name}</strong>
+          <small>{t("projectList.conversations", { count: n })}</small>
+          <ChevronDown size={16} />
+        </button>
+        {dismiss && (
+          <Confirm
+            key={JSON.stringify([stale, discovery?.data.stale])}
+            icon={{ title: t("scan.dismissNamed", { name: group.name || idea.name }), glyph: <Trash2 size={16} /> }}
+            label={t("scan.dismiss")}
+            detail={t("scan.dismissHint", { name: idea.name })}
+            disabled={stale || !!discovery?.data.stale || !board.writable || discovery?.loading || board.locked(dismiss)}
+            onConfirm={() => void board.mutate(dismiss)}
+          />
+        )}
+      </div>
       {stale && <small className="cc-warn">{t("scan.changed")}</small>}
       {expanded && (
         <div className="cc-idea-review cc-stack">
@@ -199,15 +211,6 @@ function ProjectIdea({ desk, row, edit, expanded, toggle }: { desk: Desk; row: R
               disabled={disabled}
               onConfirm={() => void board.mutate(change)}
             />
-            {dismiss && (
-              <Confirm
-                key={JSON.stringify([stale, discovery?.data.stale])}
-                label={t("scan.dismiss")}
-                detail={t("scan.dismissHint", { name: idea.name })}
-                disabled={stale || !!discovery?.data.stale || !board.writable || discovery?.loading || board.locked(dismiss)}
-                onConfirm={() => void board.mutate(dismiss)}
-              />
-            )}
           </div>
         </div>
       )}

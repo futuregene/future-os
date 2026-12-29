@@ -1,8 +1,9 @@
 .cc-idea-sessions { max-height: 40vh; overflow: auto; scrollbar-width: thin; }
 .cc-idea-sessions label { padding-block: .2rem; }
 .cc-create-project { margin-bottom: 1rem; }
-.cc .cc-create-project .cc-row label { flex-basis: 16rem; }
-.cc .cc-create-project input { width: 100%; }
+.cc .cc-create-project { display: grid; grid-template-columns: max-content minmax(0, 1fr); }
+.cc .cc-create-project > * { grid-column: 1 / -1; }
+.cc .cc-create-project > label { display: grid; grid-template-columns: subgrid; }
 .cc .cc-related { border-block: 1px solid var(--cc-line); padding-block: 1rem; }
 .cc .cc-related > small { flex-basis: 16rem; }
 .cc-generating { display: flex; flex-direction: column; padding-block: 2rem; }
@@ -24,6 +25,10 @@
 .cc-idea + .cc-idea { border-top: 1px solid var(--cc-line); }
 .cc .cc-idea-list .cc-idea { gap: 0; }
 .cc .cc-idea .cc-idea-toggle { align-self: stretch; min-height: 3rem; padding-block: .65rem; gap: .65rem; }
+.cc .cc-idea-head > button + button { flex: none; width: 2rem; border-radius: .5rem; color: var(--cc-mid); }
+.cc .cc-idea-head > button + button:not(:disabled):hover { color: var(--cc-vermilion); background: var(--color-surface-subtle); }
+.cc-idea-head > .cc-row { flex-basis: 100%; padding-bottom: .75rem; }
+.cc-idea-head > .cc-row > span { flex: 1 1 16rem; }
 .cc-idea-toggle strong { font-weight: 550; }
 .cc .cc-idea-toggle small { font-variant-numeric: tabular-nums; }
 .cc-idea-toggle[aria-expanded="true"] svg { transform: rotate(180deg); }
