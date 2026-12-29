@@ -12,7 +12,7 @@ export function OutcomeRow({ data, host, entry, fleet, onPress }: {
   // list the device must stay on each card, even when projects have the same name.
   const source = project || data.sessions.find(x => x.id === entry.sessionId)?.title;
   const date = new Date(entry.updatedAtMs).toLocaleDateString();
-  const meta = [entry.pinned && w("置顶", "Pinned"), entry.buildId, entry.seen && w("已阅", "Read"), date].filter(Boolean).join(" · ");
+  const meta = [entry.pinned && w("置顶", "Pinned"), entry.series && `V${entry.series.number}`, entry.buildId, entry.seen && w("已阅", "Read"), date].filter(Boolean).join(" · ");
   return <StatusCard neutral={fleet} label={fleet ? `${host} · ${entry.title}` : undefined} status={entry.status === "accepted" ? "preview" : entryStatus(entry)}
     source={<Text style={s.hint}>{[fleet && host, source].filter(Boolean).join(" · ")}</Text>} onPress={onPress}>
     <Text style={s.title} numberOfLines={3}>{entry.title}</Text>
