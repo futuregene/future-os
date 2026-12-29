@@ -25,6 +25,7 @@
 | [Desktop Agent](guide/desktop-agent.md) ([zh](guide/desktop-agent.zh-CN.md)) | Embedded/external hosting, exit scope, CLI clients, run status across the rail and the transcript, development launchers, logs and update recovery |
 | [Council](guide/council.md) ([中文](guide/council.zh-CN.md)) | Account and host selection, decisions, receipts, project memory, delivery and verification |
 | [Host mode](guide/desktop-host.md) ([中文](guide/desktop-host.zh-CN.md)) | Foreground `future host` startup, platform login QR, pairing from `future remote devices add`, Ctrl+C, GUI-free server builds and troubleshooting |
+| [Local model API](guide/model-api.md) ([中文](guide/model-api.zh-CN.md)) | Serve CLI models over OpenAI Chat Completions, restrict access and connect FutureOS as a client |
 | [Self-hosted relay](guide/self-hosted-relay.md) ([中文](guide/self-hosted-relay.zh-CN.md)) | `future relay`: an account-free NATS relay for remote control, its threat model, coexistence with the official relay, and operator notes |
 | [Hostname resolution](guide/dns-resolution.md) ([中文](guide/dns-resolution.zh-CN.md)) | How a static musl build resolves names when `/etc/resolv.conf` is absent — which clients attach the resolver, the candidate paths, `FUTURE_DNS_SERVER` / `FUTURE_RESOLV_CONF`, the NSS limits, and what is not covered (the NATS relay) |
 | [Directory layout](guide/directory-layout.md) ([中文](guide/directory-layout.zh-CN.md)) | User vs project state, credentials, apps, scheduled tasks and legacy files |

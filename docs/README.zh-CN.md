@@ -22,6 +22,7 @@
 | [Desktop Agent](guide/desktop-agent.zh-CN.md)（[en](guide/desktop-agent.md)） | 默认内置/外部服务、退出中断范围、CLI 接入、会话列表与正文页的运行状态口径、开发启动、日志与升级恢复 |
 | [军机处](guide/council.zh-CN.md)（[en](guide/council.md)） | 主机选择、待办与回执、项目记忆、交付验收 |
 | [主机模式](guide/desktop-host.zh-CN.md)（[en](guide/desktop-host.md)） | 前台 `future host` 启动、平台登录二维码、用 `future remote devices add` 配对、Ctrl+C、无 GUI 服务器构建与排障 |
+| [本地模型 API](guide/model-api.zh-CN.md)（[en](guide/model-api.md)） | 用 `future models serve` 共享 CLI 模型、限制访问并在 FutureOS 里配置本地 provider |
 | [自建中继](guide/self-hosted-relay.zh-CN.md)（[en](guide/self-hosted-relay.md)） | `future relay` 的部署、信任边界、与官方中继共存及运维 |
 | [域名解析](guide/dns-resolution.zh-CN.md)（[en](guide/dns-resolution.md)） | 静态 musl 构建在没有 `/etc/resolv.conf` 时如何解析名字——哪些客户端会挂上解析器、候选路径、`FUTURE_DNS_SERVER` / `FUTURE_RESOLV_CONF`、NSS 限制，以及不覆盖的是什么（NATS 中继） |
 | [客户端遥测](guide/telemetry.zh-CN.md)（[en](guide/telemetry.md)） | 仅登录 Future OS CN 时发送的默认开启、可关闭的使用统计：触发条件、字段、频率上限、崩溃上报与服务端契约 |
