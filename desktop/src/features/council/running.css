@@ -111,15 +111,15 @@
   }
   /* Leave room for both labels and orbs between concentric paths. */
   @container (min-width: 54rem) {
-    .cc-orbit-track:nth-child(2):not(:last-child) {
-      width: calc(min(100% - 10rem, 64rem) - 20rem);
-      height: 18rem;
-    }
     .cc-orbit-track:nth-child(3) {
       grid-row: 1;
       width: min(100% - 10rem, 64rem);
       height: 35rem;
       border-style: dashed;
+    }
+    .cc-orbit-track:nth-child(2):not(:last-child) {
+      width: calc(min(100% - 10rem, 64rem) - 20rem);
+      height: 18rem;
     }
     .cc-orbit-track:nth-child(2):not(:last-child) .cc-planet { width: 7rem; }
   }
