@@ -509,7 +509,6 @@ export function NewConversation({
               </div>
             </div>
           </div>
-          <AiDisclaimer className="mt-3" />
           <div className="mt-5 flex flex-wrap justify-center gap-x-5 gap-y-2 text-xs text-ink-soft">
             {inWorkspace && <ShortcutHint shortcut="@" label={t("newConversation.files")} />}
             <ShortcutHint shortcut="/" label={t("newConversation.skills")} />
@@ -532,6 +531,7 @@ export function NewConversation({
                 />
               )}
         </div>
+        <AiDisclaimer className="mt-6 shrink-0" />
       </div>
       {workspaceForm.mode
         ? (
