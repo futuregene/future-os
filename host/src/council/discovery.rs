@@ -7,7 +7,9 @@ mod cluster;
 mod global;
 pub(super) mod matching;
 mod reuse;
+mod workspace;
 use super::decisions::{self, JOB};
+pub(super) use cluster::catch_all;
 pub(super) mod organize;
 mod planner;
 pub(super) use planner::intake;
@@ -78,6 +80,8 @@ pub(super) fn init(db: &Connection) -> Result<()> {
         position INTEGER PRIMARY KEY, name TEXT NOT NULL, members TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS council_suggestion_members(
             session TEXT PRIMARY KEY, position INTEGER NOT NULL REFERENCES council_suggestions(position) ON DELETE CASCADE);
+        CREATE TABLE IF NOT EXISTS council_small_workspace(
+            session TEXT PRIMARY KEY NOT NULL REFERENCES council_suggestion_members(session) ON DELETE CASCADE);
         CREATE INDEX IF NOT EXISTS council_suggestion_positions ON council_suggestion_members(position);
         CREATE TABLE IF NOT EXISTS council_ignored_suggestions(session TEXT PRIMARY KEY NOT NULL);
         CREATE TRIGGER IF NOT EXISTS council_ignored_restore AFTER INSERT ON council_memberships
@@ -304,6 +308,7 @@ type Members = Vec<(String, String)>;
 struct Suggestion {
     name: String,
     members: Members,
+    small_workspace: bool,
 }
 
 #[cfg(test)]
@@ -314,7 +319,7 @@ fn publish(
     plan: planner::Plan,
     versions: HashMap<String, String>,
 ) -> Result<()> {
-    publish_review(db, generation, counts, plan, versions, None)
+    publish_review(db, generation, counts, plan, versions, HashMap::new(), None)
 }
 
 fn publish_review(
@@ -323,6 +328,7 @@ fn publish_review(
     mut counts: Counts,
     plan: planner::Plan,
     mut versions: HashMap<String, String>,
+    labels: HashMap<String, String>,
     fingerprint: Option<Vec<u8>>,
 ) -> Result<()> {
     mutate(db, |tx| {
@@ -335,20 +341,23 @@ fn publish_review(
         let mut seen = assigned(tx)?;
         versions.retain(|id, _| !seen.contains(id));
         let mut groups = plan.groups;
+        groups.retain(|g| !catch_all(&g.name));
         for group in &mut groups {
             group.ids.retain(|id| seen.insert(id.clone()));
         }
-        if min > 1 {
-            groups.sort_by_cached_key(|g| (std::cmp::Reverse(g.ids.len()), g.name.to_lowercase()));
-        }
         let projects = super::ledger::membership(tx)?;
         let projects = super::items(&projects, "projects")?;
+        let mut small = HashSet::new();
+        if min > 1 {
+            small = workspace::recover(&mut groups, projects, labels, &versions, min);
+            groups.sort_by_cached_key(|g| (std::cmp::Reverse(g.ids.len()), g.name.to_lowercase()));
+        }
         let mut insert = tx
             .prepare("INSERT INTO council_suggestions(position,name,members) VALUES(?1,?2,?3)")
             .map_err(storage)?;
         for group in groups {
             let append = destination(projects, &group.name).is_some();
-            if !append && (group.ids.len() < min || !cluster::review_label(&group.name)) {
+            if !append && !cluster::review_label(&group.name) {
                 continue;
             }
             let members: Members = group
@@ -384,6 +393,10 @@ fn publish_review(
                         params![id, counts.count as i64],
                     )
                     .map_err(storage)?;
+                    if small.contains(id) {
+                        tx.execute("INSERT INTO council_small_workspace VALUES(?)", [id])
+                            .map_err(storage)?;
+                    }
                 }
                 counts.count += 1;
             }
@@ -438,7 +451,9 @@ pub(super) fn check_suggestion(
         .ok_or("COUNCIL_STALE")?;
     // Names of new projects are editable. An append, however, is valid only
     // for the specific suggested destination the user reviewed.
-    if target.is_some_and(|t| t.trim().to_lowercase() != name.trim().to_lowercase()) {
+    if catch_all(&name)
+        || target.is_some_and(|t| t.trim().to_lowercase() != name.trim().to_lowercase())
+    {
         return Err("COUNCIL_STALE".into());
     }
     Ok(())
@@ -682,6 +697,14 @@ async fn collect(
         ))
     })
     .await?;
+    let active = if review.target.is_none() {
+        crate::runtime::run_blocking(workspace::active)
+            .await
+            .map_err(|_| STORAGE)?
+    } else {
+        HashSet::new()
+    };
+    let mut labels = HashMap::new();
     let mut inventory = Inventory::default();
     for batch in ids.chunks(BATCH) {
         progress(who, generation, &counts).await?;
@@ -698,6 +721,9 @@ async fn collect(
                     counts.messages += row.messages;
                     counts.partial += usize::from(row.partial);
                     if !owned.contains(id) {
+                        if let Some(label) = workspace::candidate(&row, &active) {
+                            labels.insert(id.clone(), label);
+                        }
                         inventory.add(id, row);
                         counts.eligible = Some(inventory.docs.len());
                     }
@@ -728,6 +754,7 @@ async fn collect(
                         counts,
                         plan,
                         inventory.versions,
+                        labels,
                         fingerprint,
                     )
                 })
@@ -752,7 +779,7 @@ async fn collect(
     };
     let generation = generation.to_owned();
     database(who, move |db| {
-        publish_review(db, &generation, counts, plan, versions, fingerprint)
+        publish_review(db, &generation, counts, plan, versions, labels, fingerprint)
     })
     .await
 }
@@ -776,14 +803,21 @@ fn page(db: &Connection, offset: usize) -> Result<(Job, Vec<Suggestion>)> {
     let job = Job::load(&tx)?;
     let mut groups = Vec::new();
     if job.state == "ready" {
-        let mut q = tx.prepare("SELECT name,members FROM council_suggestions WHERE position>=? ORDER BY position LIMIT ?").map_err(storage)?;
+        let mut q = tx.prepare("SELECT name,members,EXISTS(
+            SELECT 1 FROM council_suggestion_members s JOIN council_small_workspace w USING(session)
+            WHERE s.position=g.position) FROM council_suggestions g WHERE position>=? ORDER BY position LIMIT ?").map_err(storage)?;
         let mut rows = q
             .query(params![offset as i64, PAGE as i64])
             .map_err(storage)?;
         while let Some(row) = rows.next().map_err(storage)? {
             let members: String = row.get(1).map_err(storage)?;
+            let name: String = row.get(0).map_err(storage)?;
+            if catch_all(&name) {
+                continue;
+            }
             groups.push(Suggestion {
-                name: row.get(0).map_err(storage)?,
+                name,
+                small_workspace: row.get(2).map_err(storage)?,
                 members: serde_json::from_str(&members).map_err(|_| STORAGE)?,
             });
         }
@@ -791,7 +825,7 @@ fn page(db: &Connection, offset: usize) -> Result<(Job, Vec<Suggestion>)> {
     Ok((job, groups))
 }
 
-async fn verify(group: Suggestion) -> Option<(String, Vec<Value>)> {
+async fn verify(group: Suggestion) -> Option<(String, Vec<Value>, bool)> {
     let mut sessions = Vec::new();
     for (id, expected) in group.members {
         let (title, stamp, assign, version) = history::verify(&id).await.ok()??;
@@ -807,7 +841,7 @@ async fn verify(group: Suggestion) -> Option<(String, Vec<Value>)> {
         }
         sessions.push(row);
     }
-    Some((group.name, sessions))
+    Some((group.name, sessions, group.small_workspace))
 }
 
 pub(super) async fn request(who: Account, req: Value, local: bool) -> Result<Value> {
@@ -881,7 +915,7 @@ pub(super) async fn request(who: Account, req: Value, local: bool) -> Result<Val
                 )
                 .map_err(storage)?;
             for item in checked {
-                let Some((name, mut members)) = item else {
+                let Some((name, mut members, small_workspace)) = item else {
                     stale += 1;
                     continue;
                 };
@@ -897,6 +931,8 @@ pub(super) async fn request(who: Account, req: Value, local: bool) -> Result<Val
                 if let Some(project) = destination(projects, &name).filter(|_| has_plan) {
                     suggestion["projectId"] = project["id"].clone();
                     suggestion["projectRevision"] = project["revision"].clone();
+                } else if small_workspace {
+                    suggestion["minNewSessions"] = json!(1);
                 } else if members.len() < job.counts.min_new_sessions.unwrap_or(1) {
                     // Some sessions may have been claimed since publication.
                     stale += 1;

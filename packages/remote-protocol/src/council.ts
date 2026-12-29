@@ -264,7 +264,7 @@ export interface CouncilDiscovery {
   page: number;
   pages: number;
   stale: number;
-  groups: { name: string; sessions: CouncilSession[]; projectId?: string; projectRevision?: number; generation?: string }[];
+  groups: { name: string; sessions: CouncilSession[]; minNewSessions?: number; projectId?: string; projectRevision?: number; generation?: string }[];
 }
 export interface CouncilReviewPolicy {
   /** Optional paid advice for non-standard questions, never extra execution authority. */

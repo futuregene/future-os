@@ -139,6 +139,77 @@ fn only_clean_short_evidence_and_complete_unique_answers() {
 }
 
 #[test]
+fn generic_slots_defer_without_renumbering_or_relaxing_validation() {
+    let docs = (1..=4).map(doc).collect::<Vec<_>>();
+    let inputs = docs.iter().collect::<Vec<_>>();
+    let mut answer = json!({
+        "projects": [["其它项目", ""], ["Atlas", ""], ["Misc.", ""], ["OtherApp", ""]],
+        "by_id": {"1": 4, "2": 1, "3": 2, "4": 3}
+    });
+    let plan = decode(&answer.to_string(), &inputs).unwrap();
+    assert_eq!(plan.groups.len(), 2);
+    assert_eq!(plan.groups[0].name, "Atlas");
+    assert_eq!(plan.groups[0].ids, [docs[2].id.clone()]);
+    assert_eq!(plan.groups[1].name, "OtherApp");
+    assert_eq!(plan.groups[1].ids, [docs[0].id.clone()]);
+    answer["by_id"]["2"] = json!(5);
+    assert!(decode(&answer.to_string(), &inputs).is_none());
+    answer["by_id"]["2"] = json!(1);
+    answer["projects"][0][0] = json!("/tmp/Other");
+    assert!(decode(&answer.to_string(), &inputs).is_none());
+}
+
+#[test]
+fn workspace_recovery_needs_distinct_unclaimed_votes_and_a_new_product() {
+    let mut review = review();
+    review.reserved.insert(cluster::product_key("HarborView"));
+    review.existing.push("Cloud Atlas".into());
+    let mut docs = Vec::new();
+    for label in [
+        "Harbor-View",
+        "CloudAtlas",
+        "Orbit Desk",
+        "Shared",
+        "Misc",
+        "Northwind",
+        "MapBook",
+        "Cedar",
+        "ArchiveBox",
+    ] {
+        for i in 0..INITIAL_MINIMUM {
+            let mut d = doc(docs.len());
+            d.workspace = Some(label.into());
+            d.turns = vec!["Revise the chapter layout".into()];
+            if i == 0 {
+                match label {
+                    "MapBook" => d.turns = vec!["Project Aurora: revise the maps".into()],
+                    "Cedar" => d.turns = vec!["会话总管转达 abc".into()],
+                    "ArchiveBox" => d.turns = vec!["Fix chapterId rendering".into()],
+                    _ => (),
+                }
+            }
+            docs.push(d);
+        }
+    }
+    let assigned = docs
+        .iter()
+        .find(|d| d.workspace.as_deref() == Some("Northwind"))
+        .unwrap();
+    let mut plan = planner::Plan {
+        groups: vec![cluster::Group {
+            name: "OrbitDesk".into(),
+            ids: vec![assigned.id.clone()],
+        }],
+    };
+    let selected = docs.iter().chain(docs.iter()).collect::<Vec<_>>();
+    supplement_workspaces(&mut plan, &selected, &review);
+    assert_eq!(plan.groups.len(), 2);
+    assert_eq!(plan.groups[0].ids, [assigned.id.clone()]);
+    assert_eq!(plan.groups[1].name, "ArchiveBox");
+    assert_eq!(plan.groups[1].ids.len(), INITIAL_MINIMUM);
+}
+
+#[test]
 fn request_and_response_are_limited_to_project_assignments() {
     let docs = (1..=5).map(doc).collect::<Vec<_>>();
     let inputs = docs.iter().collect::<Vec<_>>();
@@ -183,12 +254,21 @@ async fn one_request_for_every_window_no_auto_write_or_second_paid_pass() {
     assert!(begin_scan(&mut db, "restart", "", None, Some(7))
         .unwrap()
         .is_none());
-    let mut docs: Vec<_> = (1..=36).map(doc).collect();
+    let mut docs: Vec<_> = (1..=39).map(doc).collect();
     docs[1].title = "confidential".into();
+    docs[1].workspace = Some("BlueSky".into());
+    for (doc, label) in docs[36..]
+        .iter_mut()
+        .zip(["Blue-Sky", "Blue Sky", "BlueSky"])
+    {
+        doc.workspace = Some(label.into());
+    }
     let mut votes = json!({});
-    for i in 1..=35 {
-        votes[i.to_string()] = json!(if i == 35 {
+    for i in 1..=38 {
+        votes[i.to_string()] = json!(if i == 35 || i == 38 {
             0
+        } else if i > 35 {
+            3
         } else if i > 32 {
             2
         } else {
@@ -199,7 +279,7 @@ async fn one_request_for_every_window_no_auto_write_or_second_paid_pass() {
         PATH,
         200,
         completion(
-            &json!({"projects":[["OrbitDesk","layout"],["Tiny","subtopic"]],"by_id":votes})
+            &json!({"projects":[["OrbitDesk","layout"],["Tiny","subtopic"],["其他",""]],"by_id":votes})
                 .to_string(),
         ),
     );
@@ -220,6 +300,12 @@ async fn one_request_for_every_window_no_auto_write_or_second_paid_pass() {
         plan.groups[1].ids,
         [docs[33].id.clone(), docs[34].id.clone()]
     );
+    assert_eq!(plan.groups.len(), 3);
+    assert_eq!(plan.groups[2].name, "Blue-Sky");
+    assert_eq!(
+        plan.groups[2].ids,
+        docs[36..].iter().map(|d| d.id.clone()).collect::<Vec<_>>()
+    );
     publish(
         &mut db,
         &generation,
@@ -233,8 +319,10 @@ async fn one_request_for_every_window_no_auto_write_or_second_paid_pass() {
     .unwrap();
     let (job, groups) = page(&db, 0).unwrap();
     assert_eq!(job.summary()["method"], "defaultModel");
-    assert_eq!(groups.len(), 1);
+    assert_eq!(groups.len(), 2);
     assert_eq!(groups[0].members.len(), 32);
+    assert_eq!(groups[1].name, "Blue-Sky");
+    assert_eq!(groups[1].members.len(), 3);
     assert!(assigned(&db).unwrap().is_empty());
     let calls = || {
         server
@@ -253,7 +341,7 @@ async fn one_request_for_every_window_no_auto_write_or_second_paid_pass() {
     assert!(body.get("tools").is_none());
     let rows: Vec<Value> =
         serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
-    assert_eq!(rows.len(), 35);
+    assert_eq!(rows.len(), 38);
     assert_eq!(
         rows[34],
         json!({"id":35,"w":"OrbitDesk","t":"Report 36","u":["Prepare the layout","Check the illustrations"]})
@@ -268,7 +356,7 @@ async fn one_request_for_every_window_no_auto_write_or_second_paid_pass() {
         assert!(!raw.contains(hidden));
     }
     assert!(begin_scan(&mut db, "restart", &generation, None, Some(6)).is_err());
-    assert_eq!(page(&db, 0).unwrap().1.len(), 1);
+    assert_eq!(page(&db, 0).unwrap().1.len(), 2);
     let next = begin_scan(&mut db, "restart", &generation, None, Some(7))
         .unwrap()
         .unwrap();
@@ -302,10 +390,18 @@ async fn one_request_for_every_window_no_auto_write_or_second_paid_pass() {
     );
     assert_eq!(calls().len(), 1);
     for changed in [Some("future/previous"), None] {
-        let (_, method) = discover(&who, &next, 7, changed, &docs, review())
+        let mut protected = review();
+        protected
+            .reserved
+            .insert(cluster::product_key("Orbit Desk"));
+        let (fallback, method) = discover(&who, &next, 7, changed, &docs, protected)
             .await
             .unwrap();
         assert_eq!(method, "localFallback");
+        assert!(fallback
+            .groups
+            .iter()
+            .all(|g| cluster::product_key(&g.name) != "orbitdesk"));
     }
     assert_eq!(calls().len(), 1);
     server.push(PATH, 200, completion(r#"{"projects":[],"by_id":{}}"#));

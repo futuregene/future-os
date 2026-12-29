@@ -146,6 +146,14 @@ test("one large project also uses one atomic mutation, including the final page"
     groups: [{ name: "FutureOS", sessions: Array.from({ length: 93 }, (_, i) => ({ id: `FutureOS-${i + 1}`, stamp: `sample-FutureOS-${i + 1}` })) }] }]);
 });
 
+test("a reviewed single-chat workspace can be added under the usual three-chat policy", async () => {
+  response.discovery = scan("ready", { count: 1, pages: 1, minNewSessions: 3,
+    groups: [{ name: "Cedar", sessions: [group("Cedar").sessions[0]!], generation: "g1", minNewSessions: 1 }] });
+  response.addSuggestedProjects = true;
+  await mount(screen()); await tab(1); await flush();
+  expect(action("Add all").props.disabled).toBe(false);
+});
+
 const batch = () => scan("ready", { count: 2, minNewSessions: 3, groups: [
   { name: "Book", sessions: [...group("Book").sessions, group("Cover").sessions[0]!, group("Pages").sessions[0]!], generation: "g1" },
   { ...group("Spring"), generation: "g1", projectId: "atlas", projectRevision: 1 },

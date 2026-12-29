@@ -111,15 +111,16 @@ pub(super) fn selection(req: &Value) -> Result<Selection<'_>> {
 // A displayed name is editable. Derive the original subject independently:
 // every selected ID must occur exactly once under one stored name, regardless
 // of the page it came from. Never let two renames split that subject in a request.
-fn original(tx: &Transaction<'_>, group: &Group<'_>) -> Result<String> {
+fn original(tx: &Transaction<'_>, group: &Group<'_>) -> Result<(String, bool)> {
     let ids = group.members.iter().map(|(id, _)| *id).collect::<Vec<_>>();
     tx.query_row(
-        "SELECT g.name FROM council_suggestion_members s
+        "SELECT g.name, count(w.session)=count(*) FROM council_suggestion_members s
          JOIN council_suggestions g ON g.position=s.position
+         LEFT JOIN council_small_workspace w ON w.session=s.session
          WHERE s.session IN (SELECT value FROM json_each(?1))
          GROUP BY g.name HAVING count(*)=?2",
         rusqlite::params![json!(ids).to_string(), ids.len() as i64],
-        |r| r.get(0),
+        |r| Ok((r.get(0)?, r.get(1)?)),
     )
     .optional()
     .map_err(storage)?
@@ -191,10 +192,14 @@ pub(super) fn apply(tx: &Transaction<'_>, req: &Value, probed: &[Value]) -> Resu
             {
                 return Err(CONFLICT.into());
             }
-            if !append && group.members.len() < minimum {
+            let (source, small_workspace) = original(tx, &group)?;
+            if discovery::catch_all(group.name)
+                || discovery::catch_all(&source)
+                || (!append && !small_workspace && group.members.len() < minimum)
+            {
                 return Err(INVALID.into());
             }
-            if !subjects.insert(original(tx, &group)?.trim().to_lowercase()) {
+            if !subjects.insert(source.trim().to_lowercase()) {
                 return Err(CONFLICT.into());
             }
         }

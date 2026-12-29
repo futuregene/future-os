@@ -49,7 +49,7 @@ export function IdeaList({ c, groups, generation, minNewSessions, stale, toolbar
     const versioned = !!generation && group.generation === generation && c.data.addSuggestedProjects === true;
     const large = sessions.length > 32 && versioned;
     const unsupported = !versioned && selected.length > 32;
-    const minimum = adding ? 1 : Math.max(1, minNewSessions ?? 1);
+    const minimum = adding ? 1 : Math.max(1, group.minNewSessions ?? minNewSessions ?? 1);
     const invalid = changed || duplicate || !name || selected.length < minimum || (group.generation !== undefined && group.generation !== generation);
     const input = { name, ...(adding && { projectId, projectRevision }), sessions: councilCreateProject(name, selected).sessions };
     return { group, edit, title, adding, changed, duplicate, minimum, selected, versioned, large, unsupported, invalid, input };
