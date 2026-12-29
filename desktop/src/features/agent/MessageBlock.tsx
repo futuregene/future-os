@@ -21,6 +21,8 @@ import { ChoiceAnswerTags } from "./messages/ChoiceAnswerTags";
 import { splitCouncilPrompt } from "./messages/councilPrompt";
 import { MessageFrame } from "./messages/MessageFrame";
 import { CompactionDivider, StatusDivider } from "./messages/MessageStatus";
+import { parseWorkerReports } from "./messages/parseWorkerReports";
+import { WorkerAuthor, WorkerReports } from "./messages/WorkerReports";
 import { PreviewSyncBadge } from "./PreviewSyncBadge";
 import { buildReplyBlocks, replyCopyText, splitFinalAnswer } from "./replyBlocks";
 import { ReplyProcess } from "./ReplyProcess";
@@ -275,10 +277,11 @@ function MessageBlockImpl({
   // writes the pill at the caret, so an answer picked mid-sentence lands inside
   // the words. The text is only classified, never rewritten — the copy button
   // still yields the sentence that was sent.
-  const promptEcho = isUser && message.content ? splitChoiceAnswerEcho(message.content) : null;
+  const reports = isUser && message.content ? parseWorkerReports(message.content) : null;
+  const promptEcho = !reports && isUser && message.content ? splitChoiceAnswerEcho(message.content) : null;
   const promptProse = promptEcho?.echoes.length ? promptEcho.rest : message.content;
-  const council = isUser && promptProse ? splitCouncilPrompt(promptProse) : null;
-  const userPrompt = isUser && (
+  const council = !reports && isUser && promptProse ? splitCouncilPrompt(promptProse) : null;
+  const userPrompt = isUser && !reports && (
     <>
       {promptEcho && promptEcho.echoes.length > 0 && (
         <ChoiceAnswerTags className={promptProse ? "mb-2" : undefined} echoes={promptEcho.echoes} />
@@ -321,14 +324,14 @@ function MessageBlockImpl({
 
   const block = (
     <MessageFrame
-      author={t(message.authorKey)}
+      author={reports ? <WorkerAuthor /> : t(message.authorKey)}
       bodyClassName={streaming ? `**:data-[streamed-block]:${STREAMED_BLOCK_CONTAINMENT}` : undefined}
       createdAt={message.createdAt}
       dataMessageId={dataMessageId}
       footer={isUser ? copyControl : undefined}
       onEnter={() => onHover(message.id)}
       onLeave={() => onLeave(message.id)}
-      role={isUser ? "user" : "assistant"}
+      role={isUser && !reports ? "user" : "assistant"}
     >
       {segments && visibleBlocks
         ? (
@@ -355,7 +358,7 @@ function MessageBlockImpl({
           )
         : message.content
           ? isUser
-            ? userPrompt
+            ? reports ? <WorkerReports content={message.content} reports={reports} workspaceId={workspaceId} /> : userPrompt
             : (
                 <StreamingMarkdownContent
                   choiceAnswer={choiceAnswer}
