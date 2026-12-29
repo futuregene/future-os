@@ -19,6 +19,8 @@
 .cc-generating progress::-moz-progress-bar { background: var(--cc-jade); }
 .cc .cc-discovery { gap: .35rem; margin-block: 1.2rem .75rem; }
 .cc-discovery h2 { flex: 1 1 auto; }
+.cc-idea-head > .cc-row { flex-basis: 100%; padding-bottom: .75rem; }
+.cc-idea-head > .cc-row > span { flex: 1 1 16rem; }
 .cc-discovery .cc-row > .cc-row { flex-basis: 100%; }
 .cc-discovery .cc-row > .cc-row > span { flex: 1 1 18rem; }
 .cc-idea-list { padding-inline: 1rem; }
@@ -27,8 +29,6 @@
 .cc .cc-idea .cc-idea-toggle { align-self: stretch; min-height: 3rem; padding-block: .65rem; gap: .65rem; }
 .cc .cc-idea-head > button + button { flex: none; width: 2rem; border-radius: .5rem; color: var(--cc-mid); }
 .cc .cc-idea-head > button + button:not(:disabled):hover { color: var(--cc-vermilion); background: var(--color-surface-subtle); }
-.cc-idea-head > .cc-row { flex-basis: 100%; padding-bottom: .75rem; }
-.cc-idea-head > .cc-row > span { flex: 1 1 16rem; }
 .cc-idea-toggle strong { font-weight: 550; }
 .cc .cc-idea-toggle small { font-variant-numeric: tabular-nums; }
 .cc-idea-toggle[aria-expanded="true"] svg { transform: rotate(180deg); }
