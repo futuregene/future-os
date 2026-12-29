@@ -1,18 +1,27 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RAIL_NAV_STORAGE_KEY } from "../../components/layout/hooks/useRailNav";
 import i18n from "../../i18n";
 import { AppearancePage } from "./AppearancePage";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
+const mocks = vi.hoisted(() => ({
+  buildInfo: { version: "0.0.2-130+nightly", isRelease: false } as { version: string; isRelease: boolean } | null,
+}));
+
+vi.mock("../../integrations/tauri/useBuildInfo", () => ({
+  useBuildInfo: () => ({ data: mocks.buildInfo }),
+}));
+
 let root: ReturnType<typeof createRoot>;
 let container: HTMLDivElement;
 
 beforeEach(async () => {
   localStorage.clear();
+  mocks.buildInfo = { version: "0.0.2-130+nightly", isRelease: false };
   await i18n.changeLanguage("en");
   container = document.createElement("div");
   document.body.append(container);
@@ -77,6 +86,40 @@ describe("sidebar navigation settings", () => {
     expect(buttonByLabel("Show Council")!.getAttribute("aria-checked")).toBe("false");
     act(() => buttonByLabel("Move Council up")!.click());
     expect(buttonByLabel("Move Council up")!.disabled).toBe(true);
+  });
+
+  it("hides the Council row on a release build and moves only among the rows shown", () => {
+    localStorage.setItem(RAIL_NAV_STORAGE_KEY, JSON.stringify([
+      { id: "models", visible: true },
+      { id: "council", visible: true },
+      { id: "skills", visible: true },
+      { id: "tasks", visible: true },
+      { id: "apps", visible: true },
+      { id: "remote", visible: true },
+    ]));
+    mocks.buildInfo = { version: "2.3.0", isRelease: true };
+    render();
+    expect(switches().map(entry => entry.getAttribute("aria-label"))).toEqual([
+      "Show Models",
+      "Show Skills",
+      "Show Scheduled tasks",
+      "Show Apps",
+      "Show Remote",
+    ]);
+    expect(buttonByLabel("Show Council")).toBeNull();
+    expect(buttonByLabel("Move Council up")).toBeNull();
+    expect(buttonByLabel("Move Models up")!.disabled).toBe(true);
+    // Skills moves past the hidden Council slot to swap with Models visually.
+    act(() => buttonByLabel("Move Skills up")!.click());
+    expect(JSON.parse(localStorage.getItem(RAIL_NAV_STORAGE_KEY)!).map((entry: { id: string }) => entry.id))
+      .toEqual(["skills", "council", "models", "tasks", "apps", "remote"]);
+  });
+
+  it("hides the Council row until the build info resolves", () => {
+    mocks.buildInfo = null;
+    render();
+    expect(buttonByLabel("Show Council")).toBeNull();
+    expect(buttonByLabel("Show Models")).not.toBeNull();
   });
 
   it("toggles an entry off and stores it", () => {

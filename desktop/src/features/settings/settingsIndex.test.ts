@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { searchSettings, SETTINGS_ENTRIES, SETTINGS_SEARCH_LIMIT, settingsTabTitleKey } from "./settingsIndex";
+import { searchSettings, SETTINGS_ENTRIES, SETTINGS_SEARCH_LIMIT, settingsEntriesForBuild, settingsTabTitleKey } from "./settingsIndex";
 
 const LOCALES: Record<string, Record<string, unknown>> = {
   en: JSON.parse(readFileSync(new URL("../../i18n/locales/en/settings.json", import.meta.url), "utf-8")),
@@ -83,6 +83,15 @@ describe("settingsIndex", () => {
       expect(label.length).toBeGreaterThan(0);
       expect(searchSettings(translate, label).map(hit => hit.tab)).toContain("computerUse");
     }
+  });
+
+  it("drops the test-build-only Council page from a release build's search", () => {
+    const translate = (key: string) => String(lookup(LOCALES.zh!, key));
+    const label = translate("dialog.tabs.council");
+    expect(label.length).toBeGreaterThan(0);
+    expect(searchSettings(translate, label, settingsEntriesForBuild(true)).map(hit => hit.tab)).toContain("council");
+    expect(searchSettings(translate, label, settingsEntriesForBuild(false)).map(hit => hit.tab)).not.toContain("council");
+    expect(settingsEntriesForBuild(false).some(entry => entry.tab === "council")).toBe(false);
   });
 
   it("caps the list at what the rail can show", () => {

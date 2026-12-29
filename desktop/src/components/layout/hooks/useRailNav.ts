@@ -94,6 +94,33 @@ export function moveRailNavEntry(entries: readonly RailNavEntry[], id: RailNavEn
   return next;
 }
 
+/**
+ * Swap one entry with its next neighbour among the entries a page is showing.
+ * Entries the page hides keep their slots, so a visible move never lands on a
+ * row the reader cannot see.
+ */
+export function moveVisibleRailNavEntry(
+  entries: readonly RailNavEntry[],
+  visible: readonly RailNavEntryId[],
+  id: RailNavEntryId,
+  delta: -1 | 1,
+): RailNavEntry[] {
+  const order = entries.filter(entry => visible.includes(entry.id)).map(entry => entry.id);
+  const index = order.indexOf(id);
+  const target = index + delta;
+  if (index === -1 || target < 0 || target >= order.length)
+    return [...entries];
+  [order[index], order[target]] = [order[target]!, order[index]!];
+  let next = 0;
+  return entries.map((entry) => {
+    if (!visible.includes(entry.id))
+      return { ...entry };
+    const nextId = order[next++]!;
+    const moved = entries.find(item => item.id === nextId)!;
+    return { ...moved };
+  });
+}
+
 function parseRailNav(raw: string | null): RailNavEntry[] {
   if (!raw)
     return defaultEntries();
@@ -174,8 +201,9 @@ export function useRailNav() {
     commit(setRailNavVisibility(getSnapshot(), id, visible));
   }, []);
 
-  const move = useCallback((id: RailNavEntryId, delta: -1 | 1) => {
-    commit(moveRailNavEntry(getSnapshot(), id, delta));
+  const move = useCallback((id: RailNavEntryId, delta: -1 | 1, visible?: readonly RailNavEntryId[]) => {
+    const entries = getSnapshot();
+    commit(visible ? moveVisibleRailNavEntry(entries, visible, id, delta) : moveRailNavEntry(entries, id, delta));
   }, []);
 
   const reset = useCallback(() => {

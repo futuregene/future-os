@@ -27,7 +27,7 @@ import { PermissionPage } from "./PermissionPage";
 import { ProvidersPage } from "./ProvidersPage";
 import { ReplyPage } from "./ReplyPage";
 import { ResetPage } from "./ResetPage";
-import { searchSettings, settingsTabTitleKey } from "./settingsIndex";
+import { searchSettings, settingsEntriesForBuild, settingsTabTitleKey } from "./settingsIndex";
 import { ShortcutsPage } from "./ShortcutsPage";
 import { SkillsPage } from "./SkillsPage";
 import { StoragePage } from "./StoragePage";
@@ -36,7 +36,7 @@ import { UpdatePage } from "./UpdatePage";
 
 export type SettingsTab = "appearance" | "shortcuts" | "permission" | "reply" | "storage" | "providers" | "models" | "fusion" | "skills" | "apps" | "council" | "computerUse" | "account" | "update" | "about" | "reset" | "environment";
 
-// `devOnly` items are only shown on non-release builds.
+// `devOnly` items are only shown on non-release (test) builds.
 const NAV_GROUPS = [
   {
     items: [
@@ -59,7 +59,7 @@ const NAV_GROUPS = [
       { icon: Sparkles, labelKey: "dialog.tabs.models", value: "models" as const },
       { icon: Puzzle, labelKey: "dialog.tabs.skills", value: "skills" as const },
       { icon: PanelsTopLeft, labelKey: "dialog.tabs.apps", value: "apps" as const },
-      { icon: CouncilIcon, labelKey: "dialog.tabs.council", value: "council" as const },
+      { icon: CouncilIcon, labelKey: "dialog.tabs.council", value: "council" as const, devOnly: true },
       { icon: MousePointer2, labelKey: "dialog.tabs.computerUse", value: "computerUse" as const },
       { icon: UserRoundGroup, labelKey: "dialog.tabs.fusion", value: "fusion" as const },
     ],
@@ -174,7 +174,9 @@ export function SettingsDialog({
   // What the rail's search field holds. Kept beside the tab rather than inside
   // the field so that choosing a result can clear it in the same update.
   const [query, setQuery] = useState("");
-  const results = searchSettings(t, query);
+  const build = useBuildInfo();
+  const isTestBuild = build.data?.isRelease === false;
+  const results = searchSettings(t, query, settingsEntriesForBuild(isTestBuild));
   const openResult = (entry: SettingsEntry) => {
     guard.api.confirm(() => {
       setTab(entry.tab);
@@ -183,8 +185,6 @@ export function SettingsDialog({
         onUpdateSeen?.();
     });
   };
-  const build = useBuildInfo();
-  const isTestBuild = build.data?.isRelease === false;
 
   // Reset to the requested tab each time the dialog opens, and drop any search
   // the reader left behind in it.
@@ -196,8 +196,9 @@ export function SettingsDialog({
   }, [open, initialTab]);
 
   // Never strand on a hidden tab, including when opened through initialTab.
+  // Release builds hide the test-only pages: Environment and Council.
   useEffect(() => {
-    if (!isTestBuild && tab === "environment") {
+    if (!isTestBuild && (tab === "environment" || tab === "council")) {
       setTab("appearance");
     }
   }, [isTestBuild, tab]);

@@ -20,6 +20,7 @@ import { CustomProviderPage } from "./CustomProviderPage";
 import { FollowAccountPage } from "./FollowAccountPage";
 import { CouncilIcon } from "../council/CouncilIcon";
 import { CouncilSettings } from "../council/Gate";
+import { COUNCIL_VISIBLE, councilSupported } from "../council/availability";
 import { FusionSettingsPage } from "./FusionSettingsPage";
 import { ModelsSettingsPage } from "./ModelsSettingsPage";
 import { ProviderKeyPage } from "./ProviderKeyPage";
@@ -145,7 +146,7 @@ export function SettingsScreen({ deviceId, initialPage, onClose, onCheckUpdate, 
   const phoneTarget = !deviceMode && phonePair && remote.activeDesktopId === phonePair.desktopId
     && remote.credentials?.pairId === phonePair.pairId && remote.credentials.expectedDesktopId === phonePair.desktopId
     ? remote.desktops.find(item => item.desktopId === phonePair.desktopId && item.pairId === phonePair.pairId) : undefined;
-  const phoneCouncil = phoneTarget && remote.capabilities?.has("council_v1");
+  const phoneCouncil = phoneTarget && councilSupported(remote.capabilities);
   // This phone's own reminder preference, read from the store the delivery path
   // reads: no desktop is written, and the row is reachable with none paired.
   const taskFinishedReminders = useTaskFinishedReminders();
@@ -217,7 +218,7 @@ export function SettingsScreen({ deviceId, initialPage, onClose, onCheckUpdate, 
       case "tasks":
         return tasksSupported;
       case "council":
-        return remote.capabilities?.has("council_v1") === true;
+        return councilSupported(remote.capabilities);
       case "fusion":
         return remote.capabilities?.has("fusion_settings_v1") === true;
       default:
@@ -310,6 +311,8 @@ export function SettingsScreen({ deviceId, initialPage, onClose, onCheckUpdate, 
       case "providerForm":
         return <CustomProviderPage key={page.provider?.id ?? "new"} onDone={goBackFromEditor} provider={page.provider} />;
       case "council": {
+        if (!COUNCIL_VISIBLE)
+          return null;
         const target = deviceId ?? phoneTarget?.desktopId;
         return target ? <CouncilSettings desktopId={target} targetInHeader={deviceMode} key={target} /> : <Text style={styles.notice}>{t("desktopSettings.offline")}</Text>;
       }
@@ -542,7 +545,7 @@ export function SettingsScreen({ deviceId, initialPage, onClose, onCheckUpdate, 
                 <SettingsGroup>
                   {entry("reply", MessageSquare)}
                   {entry("storage", Archive, archive ? t("desktopSettings.archiveAfter", { days: resource.data?.autoArchiveIdleDays ?? 30 }) : undefined)}
-                  {entry("council", CouncilIcon)}
+                  {COUNCIL_VISIBLE && entry("council", CouncilIcon)}
                   {entry("tasks", CalendarClock)}
                 </SettingsGroup>
               </SettingsSection>
