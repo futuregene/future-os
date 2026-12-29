@@ -204,7 +204,7 @@ fn workspace_recovery_needs_distinct_unclaimed_votes_and_a_new_product() {
     let selected = docs.iter().chain(docs.iter()).collect::<Vec<_>>();
     supplement_workspaces(&mut plan, &selected, &review);
     assert_eq!(plan.groups.len(), 2);
-    assert_eq!(plan.groups[0].ids, [assigned.id.clone()]);
+    assert_eq!(plan.groups[0].ids, std::slice::from_ref(&assigned.id));
     assert_eq!(plan.groups[1].name, "ArchiveBox");
     assert_eq!(plan.groups[1].ids.len(), INITIAL_MINIMUM);
 }
