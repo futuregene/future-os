@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import type { CouncilEntry, CouncilSnapshot, CouncilVersion } from '../src/council';
 import { councilOutcomes } from '../src/councilBrief';
-import { councilAnchor, councilDocument, councilReviewHtml, councilReviewText, councilVersionEntry } from '../src/councilReview';
+import { councilAnchor, councilDocument, councilEntirePage, councilGeneralNote, councilReviewHtml, councilReviewText, councilVersionEntry } from '../src/councilReview';
 
 const first: CouncilVersion = { number: 1, workId: 'a', revision: 3, runId: 'run-a', artifactId: 'a'.repeat(64), title: 'First', digest: 'b'.repeat(64), atMs: 1 };
 const next = { ...first, number: 2, workId: 'b', runId: 'run-b', artifactId: 'c'.repeat(64), digest: 'd'.repeat(64), atMs: 2 };
@@ -34,6 +34,18 @@ describe('Council review', () => {
     }
     expect(councilVersionEntry(b, first, { ...response, entries: [a, a] })).toBeUndefined();
     expect(councilVersionEntry(b, { ...first, digest: next.digest }, response)).toBeUndefined();
+  });
+  it('keeps overall comments unpinned and out of the report while numbering the other marks in batch order', () => {
+    const general = councilGeneralNote(1, '  Keep it concise  ');
+    const point = { ...general, x: 0.1, y: 0.2, width: 0, height: 0, comment: 'Clarify' };
+    expect(councilEntirePage(general)).toBe(true);
+    expect(councilEntirePage(point)).toBe(false);
+    const text = councilReviewText([general, point], 'ask', false);
+    expect(text).toContain('1. Page 1 · Keep it concise\n2. Page 1 (10%, 20%) · Clarify');
+    const frame = councilReviewHtml('<h1>Header</h1>', [general, point]);
+    expect(frame).toContain('[null,[0.1,0.2]]');
+    expect(frame).not.toContain('Keep it concise');
+    expect(frame).not.toContain('Clarify');
   });
   it('accepts only a selection, never a frame-supplied action, target or comment', () => {
     const a = { page: 1, x: 0.1, y: 0.2, width: 0.8, height: 0.2, selector: 'body>p:nth-child(1)', quote: '42' };
