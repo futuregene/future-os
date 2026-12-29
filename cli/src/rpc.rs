@@ -86,6 +86,31 @@ fn default_local_recovery(addr: &str) -> Result<(), String> {
     ))
 }
 
+/// A failed Agent call. `connection` is present only when reaching the Agent
+/// failed, so a caller can tell a missing local Agent from a command-level or
+/// readiness failure without parsing prose.
+#[derive(Debug, Clone)]
+pub struct AgentCallError {
+    pub message: String,
+    pub connection: Option<future_rpc::connection::ConnectionError>,
+}
+
+impl AgentCallError {
+    fn message(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            connection: None,
+        }
+    }
+
+    fn connection(error: future_rpc::connection::ConnectionError) -> Self {
+        Self {
+            message: error.to_string(),
+            connection: Some(error),
+        }
+    }
+}
+
 /// Port of `RunClient` — fire-and-forget one-shot gRPC calls.
 pub struct RunClient {
     addr: String,
@@ -170,7 +195,7 @@ impl RunClient {
         &self,
         connect_timeout: Duration,
         handshake_timeout: Duration,
-    ) -> Result<future_rpc::connection::VerifiedAgentClient, String> {
+    ) -> Result<future_rpc::connection::VerifiedAgentClient, AgentCallError> {
         let connect = || {
             Box::pin(async {
                 future_rpc::connection::connect_verified_with(
@@ -193,17 +218,19 @@ impl RunClient {
                 let recovered = match tokio::task::spawn_blocking(move || recovery(&addr)).await {
                     Ok(result) => result,
                     Err(join_error) => {
-                        return Err(format!("{error}\nagent recovery task failed: {join_error}"))
+                        return Err(AgentCallError::message(format!(
+                            "{error}\nagent recovery task failed: {join_error}"
+                        )))
                     }
                 };
                 match recovered {
-                    Ok(()) => connect().await.map_err(|retry| retry.to_string()),
-                    Err(recovery_error) => Err(format!(
+                    Ok(()) => connect().await.map_err(AgentCallError::connection),
+                    Err(recovery_error) => Err(AgentCallError::message(format!(
                         "{error}\nRestarting the local Agent failed: {recovery_error}"
-                    )),
+                    ))),
                 }
             }
-            Err(error) => Err(error.to_string()),
+            Err(error) => Err(AgentCallError::connection(error)),
         }
     }
 
@@ -215,10 +242,22 @@ impl RunClient {
     async fn execute_command(
         &self,
         r#type: &str,
-        mut cmd: RpcCommand,
+        cmd: RpcCommand,
         session_id: Option<&str>,
         timeout_secs: u64,
     ) -> Result<Value, String> {
+        self.execute_command_detailed(r#type, cmd, session_id, timeout_secs)
+            .await
+            .map_err(|error| error.message)
+    }
+
+    async fn execute_command_detailed(
+        &self,
+        r#type: &str,
+        mut cmd: RpcCommand,
+        session_id: Option<&str>,
+        timeout_secs: u64,
+    ) -> Result<Value, AgentCallError> {
         if cmd.id.is_empty() {
             cmd.id = now_id();
         }
@@ -227,7 +266,9 @@ impl RunClient {
             cmd.session_id = sid.to_string();
         }
 
-        crate::dns::preflight(&self.addr).await?;
+        crate::dns::preflight(&self.addr)
+            .await
+            .map_err(AgentCallError::message)?;
         let mut client = self
             .connect_verified_or_recover(
                 Duration::from_secs(timeout_secs.min(5)),
@@ -248,15 +289,16 @@ impl RunClient {
                     } else {
                         msg.to_string()
                     }
-                })?
+                })
+                .map_err(AgentCallError::message)?
                 .into_inner();
 
         if !response.success {
-            return Err(if response.error.is_empty() {
+            return Err(AgentCallError::message(if response.error.is_empty() {
                 "unknown error".to_string()
             } else {
                 response.error
-            });
+            }));
         }
 
         // Typed-first decode, shared with the TUI/GUI clients: the typed
@@ -527,6 +569,13 @@ impl RunClient {
     /// `listSessions()` — `list_sessions` → `{sessions: [...]}`.
     pub async fn list_sessions(&self) -> Result<Value, String> {
         self.execute_command("list_sessions", RpcCommand::default(), None, 5)
+            .await
+    }
+
+    /// [`Self::list_sessions`] with the connection failure preserved, so a
+    /// command can distinguish an absent local Agent from a genuine error.
+    pub async fn list_sessions_detailed(&self) -> Result<Value, AgentCallError> {
+        self.execute_command_detailed("list_sessions", RpcCommand::default(), None, 5)
             .await
     }
 
@@ -1184,7 +1233,8 @@ impl RunClient {
         crate::dns::preflight(&self.addr).await?;
         let mut client = self
             .connect_verified_or_recover(Duration::from_secs(5), Duration::from_secs(5))
-            .await?;
+            .await
+            .map_err(|error| error.message)?;
         let request = StreamRequest {
             session_id: session_id.to_string(),
             ..Default::default()

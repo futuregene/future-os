@@ -42,7 +42,7 @@ test("a running control is not a result, preview or brief; unknown/offline is ne
   data.sessions.push({ ...data.sessions[1]!, status: "unknown", id: "uncertain", title: "Check status" },
     { ...data.sessions[1]!, status: "unknown", id: "uncertain-2", title: "Also uncertain" });
   setResponse(data); await mount(screen());
-  expect(messages()).toContain("Check status"); await press("All items");
+  expect(messages()).toContain("Check status"); await press("All to-dos");
   expect(messages()).not.toContain(work.title); expect(messages()).not.toContain("Still uploading");
   await tab(2); expect(messages()).not.toContain(work.title); expect(messages()).not.toContain("Still uploading");
   await tab(3); expect(count()).toBe("Loaded: 1");

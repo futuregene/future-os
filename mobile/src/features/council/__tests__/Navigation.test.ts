@@ -120,7 +120,7 @@ test("Chinese guide uses no animation and supports hardware dismissal even after
   jest.spyOn(AsyncStorage, "setItem").mockRejectedValueOnce(new Error("full"));
   await act(async () => { back.mock.calls.at(-1)![1]({ type: "hardwareBackPress", timeStamp: 10 }); });
   expect(messages()).not.toContain(councilTour(true, true)[0].title);
-  expect(messages()).toContain("今日奏折");
+  expect(messages()).toContain("今日待办");
   expect(mutations()).toEqual([]);
 });
 
@@ -153,7 +153,7 @@ test("only the same run contributes background and acceptance; returning from ch
   expect(props.onOpenSession).toHaveBeenCalledWith("cover");
   expect(chat).toHaveBeenCalled();
   act(() => original.props.onScroll({ nativeEvent: { contentOffset: { y: 0 } } }));
-  await press("Back to brief");
+  await press("Back to question");
   expect(brief()).toBe(original);
   expect(original.instance.scrollTo).toHaveBeenCalledWith({ y: 187.75, animated: false });
   expect(mockRemote.closeConversation).toHaveBeenCalledTimes(1);
@@ -181,7 +181,7 @@ test("an answer on another device during a visit invalidates old controls withou
   setResponse({ ...response, sessions: [{ ...old, question: { ...old.question!, id: "replacement", title: "New" } }] });
   mockRemote.selectedSessionId = ""; // Chat's own back arrow or Android back.
   await update();
-  expect(action("Back to brief")).toBeUndefined();
+  expect(action("Back to question")).toBeUndefined();
   expect(action("Submit answer").props.disabled).toBeTruthy();
   expect(messages()).toContain("Your draft stays here");
   await act(async () => submit());
@@ -377,13 +377,13 @@ test("the board keeps approvals separate, filters by project and background, and
   expect(props.onOpenSession).toHaveBeenCalledWith("native"); await press("Back to Council"); await press("Back");
   await press("All"); await press("Grid"); await press("List");
   await pick("Project · All projects", "atlas");
-  await input("Search goals, decisions, results or projects", "COSTS LESS");
+  await input("Search items or projects", "COSTS LESS");
   expect(messages()).toContain(q.question!.title); expect(messages()).not.toContain("Read proof");
-  await input("Search goals, decisions, results or projects", ""); await press("Read");
+  await input("Search items or projects", ""); await press("Read records");
   expect(messages()).toContain("Read proof"); expect(messages()).not.toContain("Earlier proof");
   await pick("Folded 1", "old"); await press("Manage record"); expect(action("Unfold")).toBeDefined(); await press("Back");
   await press("Today"); await press("1 invitation ›"); expect(messages()).toContain(q.question!.title);
-  await press("Today"); await press("2 results ›"); expect(messages()).not.toContain(q.question!.title);
+  await press("Today"); expect(action("2 results ›")).toBeUndefined(); await tab(2); expect(messages()).not.toContain(q.question!.title);
   expect(mutations()).toEqual([]);
 });
 
@@ -392,7 +392,7 @@ test("long lists reveal more items and activity avoids duplicating a running wor
   response.sessions.push(...Array.from({ length: 32 }, (_, i) => ({ ...session, status: i < 4 ? "waiting" as const : "idle" as const, id: `s${i}`, title: `Page ${i}`, question: i < 4 ? { ...session.question!, id: `q${i}` } : undefined })));
   response.sessions[1]!.runId = "work-run";
   response.entries.push(...Array.from({ length: 32 }, (_, i) => ({ ...response.entries[0]!, status: "accepted" as const, title: `Task ${i}`, id: `work${i}`, runId: i ? `run${i}` : "work-run", sourceId: "old" })));
-  await mount(screen()); await press("2 more items"); await press("Show more");
+  await mount(screen()); await press("2 more items"); await press("History"); await press("Show more");
   expect(messages()).toContain("Task 31"); await tab(1);
   await press("Unassigned conversations · 32");
   expect(messages()).not.toContain("Page 31"); await press("Show more"); expect(messages()).toContain("Page 31");
@@ -401,10 +401,10 @@ test("long lists reveal more items and activity avoids duplicating a running wor
   await press("Receipts"); expect(messages()).toContain("No receipts");
 });
 
-test("home speaks only about confirmed events, inactive duties and the selected project", async () => {
+test("home speaks only about confirmed events, snoozes and the selected project", async () => {
   setResponse({ ...response, sessions: [] });
-  await mount(screen()); expect(messages()).toContain("1 result ›");
-  setResponse({ ...response, entries: [] }); await more("refresh"); expect(messages()).toContain("1 duty · check 1");
+  await mount(screen()); expect(messages()).not.toContain("Latest results"); expect(messages()).toContain("Nothing needs your decision right now."); expect(messages()).not.toContain("duty");
+  setResponse({ ...response, entries: [] }); await more("refresh"); expect(messages()).toContain("Nothing needs your decision right now."); expect(messages()).not.toContain("duty");
   const { sessions } = councilScene(false);
   setResponse({ ...response, sessions, attention: [{ sessionId: "cover", questionId: "cover-1", untilMs: Date.now() + 1000 }] });
   await more("refresh"); expect(messages()).toContain("Snoozed 1 ›");
@@ -423,14 +423,14 @@ test("a cancelled source visit cannot close a later visit, even when the first o
   let fail!: (error: Error) => void;
   props.onOpenSession.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
   await mount(screen()); await press("Review →"); await press("Open conversation");
-  const oldBack = action("Back to brief").props.onPress;
-  await press("Back to brief");
+  const oldBack = action("Back to question").props.onPress;
+  await press("Back to question");
   mockRemote.selectedSessionId = "cover";
   await press("Open conversation");
   await act(async () => { oldBack(); fail(new Error("late")); });
   expect(mockRemote.closeConversation).not.toHaveBeenCalled();
   expect(messages()).not.toContain("Could not open");
-  await press("Back to brief"); expect(mockRemote.closeConversation).toHaveBeenCalledTimes(1);
+  await press("Back to question"); expect(mockRemote.closeConversation).toHaveBeenCalledTimes(1);
 });
 
 test("status probes discard late responses and settings do not attribute a confirmed change to a different account", async () => {
@@ -448,17 +448,13 @@ test("status probes discard late responses and settings do not attribute a confi
   expect(messages()).toContain("Cannot verify host");
 });
 
-test("hardware back leaves the current route once; a paused project with a missing source cannot restart a duty", async () => {
+test("hardware back leaves the current route once and then exits the paused workspace", async () => {
   const back = jest.spyOn(BackHandler, "addEventListener");
   const go = () => act(() => { back.mock.calls.at(-1)![1]({ type: "hardwareBackPress", timeStamp: 10 }); });
   response.agentAvailable = false;
   response.projects[0]!.paused = true;
-  const duty = response.duties[0]!;
-  Object.assign(duty, { lastCheckMs: 1234, sourceId: "gone", coverage: "fresh", health: "healthy" });
-  response.duties.push({ ...duty, id: "paused", title: "Paused duty", state: "paused" });
-  await mount(screen()); expect(messages()).toContain("The assistant is offline. New work and replies are paused."); await more("duties");
-  await openCard("Preflight check"); expect(messages()).toContain("gone"); go();
-  await openCard("Paused duty"); expect(action("Resume").props.disabled).toBe(true); go(); go();
+  await mount(screen()); expect(messages()).toContain("The assistant is offline. New work and replies are paused.");
+  await tab(1); await openCard("Trail journal"); go();
   expect(props.onBack).not.toHaveBeenCalled(); go(); expect(props.onBack).toHaveBeenCalledTimes(1);
   expect(mutations()).toEqual([]);
 });
@@ -506,7 +502,7 @@ test("a deadline becoming urgent blocks snooze without a refresh, even in a mixe
 
 test("a stale tray option and unknown navigation keys never open a different record or trigger a write", async () => {
   response.entries[0]!.folded = true;
-  await mount(screen()); await press("All items"); await pick("Folded 1", "vanished");
+  await mount(screen()); await press("All to-dos"); await pick("Folded 1", "vanished");
   expect(action("Unfold")).toBeUndefined();
   await more("expired");
   expect(tree.root.findAllByType(SelectionSheet)).toHaveLength(0);
@@ -530,7 +526,7 @@ test("Android uses the measured keyboard inset once, while large lists offer sea
     await press("Work computer · Studio"); const sheet = tree.root.findByType(SelectionSheet);
     expect(sheet.props.options.at(-1)).toMatchObject({ label: "tablet" }); act(() => sheet.props.onClose());
     await pick("Choose intent", "expired"); expect(action("Send")).toBeUndefined();
-    await press("All items"); await press("Project · All projects");
+    await press("All to-dos"); await press("Project · All projects");
     expect(tree.root.findByType(SelectionSheet).props.searchPlaceholder).toBe("Search");
   } finally { Platform.OS = platform; mockRemote.desktops.pop(); }
 });

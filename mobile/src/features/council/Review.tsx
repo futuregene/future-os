@@ -150,7 +150,7 @@ export function ReviewSettings({ c, policy, confirm }: SettingsProps) {
     {history}
   </View>;
   return <View testID="council-review-settings" style={s.panel}>
-    <Disclosure label={`${w("AI 审阅奏折", "AI brief review")} · ${modes(w)[mode]}`} summary={mode !== "off" && <>
+    <Disclosure label={`${w("AI 代答", "AI replies")} · ${modes(w)[mode]}`} summary={mode !== "off" && <>
       <Text style={s.hint}>{projectName(c, projectId)} · {w(`今日付费审阅 ${today}/${dailyLimit} 次`, `${today}/${dailyLimit} paid reviews today`)}</Text>
       {mode === "execute" && <Text style={s.warn}>{toolUse(w)}</Text>}
     </>}>
@@ -159,7 +159,7 @@ export function ReviewSettings({ c, policy, confirm }: SettingsProps) {
         <Text style={s.hint}>{w(`今日 ${today}/${dailyLimit} 次`, `${today}/${dailyLimit} today`)} · {learning(w, learn)}{learn && w(` · ${examples} 条`, ` · ${examples} examples`)}</Text>
         {mode === "execute" && <Text style={s.warn}>{toolUse(w)}</Text>}
         {learn && <Text style={s.hint}>{clearCounts(w)}</Text>}
-        <Action danger label={w("关闭 AI 审阅", "Turn off AI review")} disabled={c.blocked("setReviewPolicy")}
+        <Action danger label={w("关闭 AI 代答", "Turn off AI replies")} disabled={c.blocked("setReviewPolicy")}
           onPress={turnOff} />
       </View>}
       {history}
@@ -192,10 +192,10 @@ function ReviewForm({ c, policy, confirm, allProjects, turnOff, draft: current, 
   const blocked = c.blocked("setReviewPolicy");
   const invalid = blocked || (!global && !project) || !models.includes(model) || !validLimit;
   const disabled = invalid || !changed;
-  const scope = global ? w("适用于这台电脑上本账号的所有项目（含未来项目）。仅审阅开启后由军机处派工产生的新单选奏折，跳过你主导和一起探索的工作，不处理工具授权。",
-    "All current and future projects for this account on this computer. Only new single-choice briefs from work dispatched by Council after enabling. Skips work you lead or explore together. Never handles tool approvals.")
-    : w("一次只审阅一个项目。仅限开启后由军机处派工产生的新单选奏折，不处理工具授权。",
-    "One project at a time. Only new single-choice briefs from work dispatched by Council after enabling. Never handles tool approvals.");
+  const scope = global ? w("适用于这台电脑上本账号的所有项目（含未来项目）。仅审阅开启后由军机处派工产生的新单选题，跳过你主导和一起探索的工作，不处理工具授权。",
+    "All current and future projects for this account on this computer. Only new single-choice questions from work dispatched by Council after enabling. Skips work you lead or explore together. Never handles tool approvals.")
+    : w("一次只审阅一个项目。仅限开启后由军机处派工产生的新单选题，不处理工具授权。",
+    "One project at a time. Only new single-choice questions from work dispatched by Council after enabling. Never handles tool approvals.");
   const sharing = (next: ReviewMode) => w("清理后的题目、背景和选项会发给所选的 Future 平台模型，与 Decider 无关。",
     "The selected Future platform model receives the cleaned title, context and options, separately from Decider.")
     + (next === "execute" ? w("仅在此模式下，审阅模型还会收到原任务和验收标准的片段。",
@@ -273,7 +273,7 @@ function ReviewForm({ c, policy, confirm, allProjects, turnOff, draft: current, 
         if (enabled) requestConsent("execute");
         else turnOff();
       }} />;
-    const stop = active && !execute && <Action danger label={w("关闭 AI 审阅", "Turn off AI review")} disabled={blocked} onPress={turnOff} />;
+    const stop = active && !execute && <Action danger label={w("关闭 AI 代答", "Turn off AI replies")} disabled={blocked} onPress={turnOff} />;
     if (simple) return <View testID="council-review-permission" style={s.group}>
       {permission}
       {!model && <Text style={s.warn}>{w("没有可用的审阅模型，请检查电脑上的 Future 平台模型。", "No eligible reviewer. Check Future models on this computer.")}</Text>}

@@ -54,6 +54,19 @@ fn validate(db: &Connection, work: &str, key: &str) -> Result<()> {
     dispatch::check_confirmed(db, &session, key)
 }
 
+/// Link in the same transaction that creates the forwarded work. A manual
+/// note or a forgotten chat has no surviving pointer; never recreate it.
+pub(in crate::council) fn link(tx: &Transaction<'_>, work: &str, key: &str) -> Result<()> {
+    validate(tx, work, key)?;
+    tx.execute(
+        "INSERT INTO council_chat_delegations(message,request)
+         SELECT message,request FROM council_chat_supplements WHERE work=? AND request=?",
+        params![work, key],
+    )
+    .map_err(storage)?;
+    Ok(())
+}
+
 /// Only the internal dispatch plan carries this origin. No wire field can
 /// claim a note, bypass the ordinary ledger, or opt the next run into review.
 pub(in crate::council) fn authorize(tx: &Transaction<'_>, work: &str, key: &str) -> Result<()> {

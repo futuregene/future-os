@@ -12,11 +12,12 @@ import { hasNewBriefs, readerKey, readStartup, saveStartup } from "./reader";
 import { Policy } from "./Policy";
 import { deciderHistory, DeciderSwitch } from "./Decider";
 import { useCouncil } from "./useCouncil";
-import { Action, Brand, useInk, useStyles, useWords } from "./ui";
+import { routesWork, routingNotice } from "./chatWork";
+import { Action, Brand, Pick, useInk, useStyles, useWords } from "./ui";
 
 // The lightweight probe is the only passive request. Never persist a signed-in
 // bit or infer access from a pairing, the agent, or a successful past mutation.
-type Status = Pick<CouncilSnapshot, "scopeId" | "enabled" | "signedIn" | "briefKeys" | "automationDefaults">;
+type Status = Pick<CouncilSnapshot, "scopeId" | "enabled" | "signedIn" | "briefKeys" | "automationDefaults" | "chatHome">;
 export function useGate(desktopId: string) {
   const remote = useRemoteControls();
   const { councilRequest, desktopReadable, desktopOnline, desktopSettingsRevision } = remote;
@@ -37,9 +38,9 @@ export function useGate(desktopId: string) {
     const seq = ++generation.current;
     setChecking(true);
     try {
-      const { signedIn, enabled, scopeId, briefKeys, automationDefaults } = await councilRequest(desktopId, { op: "status" });
+      const { signedIn, enabled, scopeId, briefKeys, automationDefaults, chatHome } = await councilRequest(desktopId, { op: "status" });
       if (seq !== generation.current) return;
-      setProbe({ status: { signedIn, enabled, scopeId, briefKeys, automationDefaults }, binding });
+      setProbe({ status: { signedIn, enabled, scopeId, briefKeys, automationDefaults, chatHome }, binding });
       setFailed(false);
     } catch {
       if (seq === generation.current) setFailed(true);
@@ -98,7 +99,7 @@ export function CouncilEntryPoint({ desktopId, onOpen, onStartup, shortcut, comp
   const dot = unread === status;
   const count = keys.length;
   const pending = count ? w(`${count} 待答`, `${count} waiting`) : undefined;
-  const label = [dot ? w("军机处，有新奏折", "Council, new briefs") : w("军机处", "Council"), pending, target].filter(Boolean).join(" · ");
+  const label = [dot ? w("军机处，有新待办", "Council, new to-dos") : w("军机处", "Council"), pending, target].filter(Boolean).join(" · ");
   return <View testID="council-home-entry" style={[s.row, { gap: 0, marginHorizontal: 16, borderRadius: 14, backgroundColor: c.wash }]}>
     <Pressable accessibilityRole="button" testID="open-council" onPress={() => onOpen(desktopId)} accessibilityLabel={label}
       style={({ pressed }) => [s.row, s.fill, { minHeight: 48, gap: 6, paddingLeft: 10, paddingRight: 5 }, pressed && s.pressed]}>
@@ -182,6 +183,7 @@ export function CouncilSettings({ desktopId, targetInHeader }: { desktopId: stri
 function DevicePolicy({ desktopId, scopeId, gate, reader }: { desktopId: string; scopeId: string; gate: ReturnType<typeof useGate>; reader: string }) {
   const w = useWords(); const s = useStyles();
   const c = useCouncil(desktopId, scopeId, gate.desktopOnline, gate.remote.councilRequest, undefined, gate.refresh);
+  const chat = c.data?.chat;
   const [startup, setStartup] = useState<boolean>();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(false);
@@ -197,6 +199,16 @@ function DevicePolicy({ desktopId, scopeId, gate, reader }: { desktopId: string;
       description={w("仅在这部手机连接这台电脑时生效。", "Only on this phone with this computer selected.")}
       onChange={value => void changeStartup(value)} />
     {error && <Text accessibilityRole="alert" style={s.warn}>{w("无法读写手机上的启动设置，请稍后再试。", "Couldn’t access startup settings on this phone. Try again later.")}</Text>}
+    {chat && <View style={s.group}>
+      <Pick title={w("主模型", "Main model")} value={chat.model} disabled={gate.checking || c.blocked("setChatModel")}
+        options={[{ value: "", label: w("跟随电脑默认模型", "Computer default") }, ...Array.from(new Set((chat.models ?? c.data?.models)?.filter(Boolean)), value => ({ value, label: value }))]}
+        onSelect={model => { if (chat.model !== model && (!model || c.data?.models.includes(model))) void c.send({ op: "setChatModel", model, revision: chat.revision }); }} />
+      <Text style={s.hint}>{routesWork(chat)
+        ? w(`在「${gate.target}」上，主模型可以回答问题、新建或继续任务、转达补充要求。${routingNotice(w)}执行工作的模型不变。`,
+          `On ${gate.target}, this model can answer questions, start or continue tasks, and pass along instructions. ${routingNotice(w)} The worker model stays the same.`)
+        : w(`只用于「${gate.target}」的军机处对话，不改变执行工作的模型。`, `Only for Council chat on ${gate.target}. The model for delegated work stays the same.`)}</Text>
+      {c.journal?.pending.some(p => p.slot === "setChatModel") && <Text style={s.warn}>{w("尚未确认保存，请刷新核对。", "Save unconfirmed. Refresh to check.")}</Text>}
+    </View>}
     {c.data?.autoOrganize && c.data.organizeLocalOnly && !c.data.autoIntent && <Text style={s.hint}>{w("自动整理仅在电脑本地进行，不调用模型。可在高级设置中关闭。", "Automatic filing runs locally without models. Turn it off in Advanced settings.")}</Text>}
     {c.data && <Policy c={{ ...c, data: c.data, host: gate.target, blocked: key => gate.checking || c.blocked(key) }}>
       {c.data.autoOrganize !== undefined && <Filing c={c} host={gate.target} checking={gate.checking} enabled={c.data.autoOrganize} />}
@@ -219,8 +231,8 @@ function Filing({ c, host, checking, enabled }: {
   const disabled = checking || c.blocked("setAutoOrganize");
   const consent = useRef(0);
   useLayoutEffect(() => () => { consent.current++; }, [disabled, c.data, host]);
-  const effect = w("首次整理后，电脑约每 15 分钟在后台检查一批会话，可新建项目或加入已有项目。已归属的会话只更新工作方向，不换项目。",
-    "After the first scan, your computer checks conversations in the background about every 15 minutes. It can create projects or file conversations, but only updates workstreams for conversations already in a project.");
+  const effect = w("首次整理后，电脑约每 15 分钟在后台检查一批会话，可新建项目或加入已有项目。不会移动已归入项目的会话。",
+    "After the first scan, your computer checks conversations in the background about every 15 minutes. It can create projects or file conversations, but won’t move conversations between projects.");
   const models = w("自动整理可使用电脑已配置的本机模型。只有另行开启 Decider 后，才会使用平台模型。",
     "Automatic filing may use a local model configured on this computer. Platform use requires separately enabling Decider.");
   function change(next: boolean) {

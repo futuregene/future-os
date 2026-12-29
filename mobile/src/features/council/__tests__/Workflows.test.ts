@@ -114,43 +114,16 @@ test("project memory corrections keep the original source and revision and never
   expect(mutations()[1]).toMatchObject({ op: "forgetMemory", id: "rule", projectId: "atlas", revision: 5 });
 });
 
-test("an ambiguous resume locks just this duty until the exact expiry rejection, even after reopening", async () => {
-  const confirm = dialogs();
-  const old = { ...response.duties[0]!, id: "old", state: "paused" as const, title: "Archive" };
-  response.duties.push(old);
-  await mount(screen()); await more("duties"); await openCard("Archive");
-  api.mockResolvedValueOnce({ ...response, receipt: { requestId: "other", status: "rejected", detail: "COUNCIL_EXPIRED" } });
-  await press("Resume"); await confirm();
-  const id = mutations()[0]!.requestId;
-  expect(action("End duty").props.disabled).toBeTruthy();
-  expect(messages()).not.toContain("This duty has expired");
-  await act(async () => tree.unmount());
-  old.revision++;
-  response.receipts = [{ requestId: id, status: "unknown", detail: "COUNCIL_EXPIRED" }];
-  await mount(screen()); await more("duties"); await openCard("Preflight check");
-  expect(action("Pause").props.disabled).toBeFalsy();
-  await press("Pause"); await confirm();
-  await press("Back"); await openCard("Archive");
-  expect(action("End duty").props.disabled).toBeTruthy();
-  response.receipts = [{ requestId: id, status: "rejected", detail: "COUNCIL_EXPIRED" }];
-  await more("refresh"); await flush();
-  expect(messages()).toContain("This duty has expired");
-  expect(action("End duty").props.disabled).toBeFalsy();
-  await press("End duty"); await confirm();
-  await more("receipts");
-  expect(messages()).toContain("This duty has expired");
-  expect(mutations()).toMatchObject([{ id: "old", action: "resume" }, { id: "watch", action: "pause" }, { id: "old", action: "end" }]);
-});
-
 test("a legacy duty control retains its unknown scope until a matching terminal receipt", async () => {
   const key = storageKey("mac", "shot");
   await writeJournal(key, { drafts: {}, pending: [{ requestId: "legacy", slot: "controlDuty" }] });
   response.receipts = [{ requestId: "another", status: "rejected", detail: "COUNCIL_EXPIRED" }, { requestId: "legacy", status: "accepted" }];
-  await mount(screen()); await more("duties"); await openCard("Preflight check");
-  expect(action("Pause").props.disabled).toBeTruthy();
+  await mount(screen()); await tab(1); await openCard("Trail journal"); await press("Project settings");
+  const unlink = "Unlink legacy check · Preflight check";
+  expect(action(unlink).props.disabled).toBeTruthy();
   response.receipts = [{ requestId: "legacy", status: "saved" }];
   await more("refresh"); await flush();
-  expect(action("Pause").props.disabled).toBeFalsy();
+  expect(action(unlink).props.disabled).toBeFalsy();
   expect(mutations()).toEqual([]);
 });
 
@@ -175,7 +148,7 @@ test("a question replaces all outcome controls only on its own work and keeps fe
   const work = response.entries[0]!;
   work.sessionId = "cover";
   response.sessions[0]!.runId = work.runId;
-  await mount(screen()); await openCard("Spring page proofs");
+  await mount(screen()); await tab(2); await openCard("Spring page proofs");
   expect(action("Record outcome")).toBeUndefined();
   expect(action("Rework")).toBeUndefined();
   expect(action("Open source conversation and files").props.disabled).toBeFalsy();
@@ -201,7 +174,7 @@ test.each(["project", "run", "session", "unassigned", "ambiguous"])("an unrelate
   if (reason === "session") entry.sessionId = "press";
   if (reason === "unassigned") { delete entry.projectId; response.projects[0]!.sessionIds = []; }
   if (reason === "ambiguous") response.projects.push({ ...response.projects[0]!, id: "duplicate" });
-  await mount(screen()); await openCard("Spring page proofs");
+  await mount(screen()); await tab(2); await openCard("Spring page proofs");
   await press("Record delivery and verification (optional)"); expect(action("Record outcome")).toBeDefined();
   expect(action("Open question")).toBeUndefined();
 });
@@ -219,22 +192,7 @@ test("existing dispatch carries the viewed stamp, never falls back to a new conv
   expect(mutations()).toHaveLength(1);
 });
 
-test("duty drafts need a source, exact build, criteria and renewed expiry; revisions never turn monitoring on", async () => {
-  response.incidents = [{ id: "gap", dutyId: "watch", openedAtMs: 1, evidence: "Late report" }, { id: "closed", dutyId: "watch", openedAtMs: 1, closedAtMs: 2, evidence: "Restored" }];
-  response.duties.push({ ...response.duties[0]!, id: "old", state: "paused", title: "Archive" });
-  await mount(screen()); await press("2 duties · check 1 ›"); await openCard("Preflight check");
-  expect(messages()).toContain("Restored"); expect(messages()).toContain("Late report");
-  await press("Revise as draft"); expect(action("Save draft").props.disabled).toBe(true);
-  await input("What to protect", "Press"); await pick("Evidence conversation · Print proof", "cover");
-  await input("Version to watch (exact build ID)", "v4"); await input("Check criteria", "Test bleed");
-  await input("Report valid for (hours)", "2"); await input("Days until expiry from save", "7");
-  await press("Save draft");
-  expect(mutations()).toEqual([expect.objectContaining({ op: "saveDuty", duty: { id: "watch", revision: 1, title: "Press", projectId: "atlas", sourceId: "cover", check: "Test bleed", target: "v4", freshnessMs: 7200000, expiresAtMs: Date.now() + 7 * 86400000 } })]);
-  await press("Back"); await press("Back"); await tab(1); await openCard("Trail journal"); await press("+ Draft ongoing duty");
-  expect(field("What to protect").props.value).toBe(""); expect(action("Save draft").props.disabled).toBeTruthy();
-});
-
-test("local drafts recover the correct editor, version, selections and duty; only explicit deletion removes one", async () => {
+test("local drafts recover the correct editor and version; only explicit deletion removes one", async () => {
   const confirm = dialogs();
   const key = storageKey("mac", "shot");
   const slotA = answerKey(questions(response)[0]!);
@@ -242,7 +200,6 @@ test("local drafts recover the correct editor, version, selections and duty; onl
     [slotA]: { text: "Note", selected: ["pine"] },
     [slot("answer", "other", "vanished", "old")]: { text: "Stale", selected: ["old-option"] },
     [composeKey({})]: { text: "Idea", intent: "idea" as const },
-    [slot("duty", "atlas")]: { text: "Margin check", target: "v2" },
     [slot("feedback", "atlas", "proof", "r3")]: { text: "Adjust" },
   };
   await writeJournal(key, { drafts, pending: [] });
@@ -250,24 +207,11 @@ test("local drafts recover the correct editor, version, selections and duty; onl
   expect(messages()).toContain("old-option"); expect(messages()).toContain("Pine mist");
   await press("Resume question"); expect(field("Add a note (optional)").props.value).toBe("Note"); await press("Back");
   await press("Continue editing"); expect(field("What do you need?").props.value).toBe("Idea"); await press("Back");
-  await press("Continue duty"); expect(field("What to protect").props.value).toBe("Margin check"); await press("Back");
   await press("View record"); expect(field("Feedback · r3").props.value).toBe("Adjust"); await press("Back");
   await press("Delete draft"); await confirm();
   const saved = await readJournal(key);
-  expect(saved.drafts[slotA]).toBeUndefined(); expect(Object.keys(saved.drafts)).toHaveLength(4);
+  expect(saved.drafts[slotA]).toBeUndefined(); expect(Object.keys(saved.drafts)).toHaveLength(3);
   expect(mutations()).toEqual([]);
-});
-
-test("drafting a duty from the intent menu never starts it; occupied slots are not overwritten", async () => {
-  await mount(screen()); await pick("Choose intent", "duty");
-  await input("What do you need?", "Preflight"); await press("More options"); await pick("Project · Unassigned", "atlas"); await press("Continue");
-  expect(field("What to protect").props.value).toBe("Preflight");
-  await press("Back"); await press("More options"); await pick("How to help · Auto", "duty"); await input("What do you need?", "Different check"); await pick("Project · Unassigned", "atlas"); await press("Continue");
-  expect(messages()).toContain("already has a draft");
-  const drafts = (await readJournal(storageKey("mac", "shot"))).drafts;
-  expect(drafts[slot("duty", "atlas")]?.text).toBe("Preflight");
-  expect(drafts[composeKey({ projectId: "atlas" })]?.text).toBe("Different check");
-  expect(mutations()).toHaveLength(0);
 });
 
 test("explicit workspace and model are scoped to new work; notes, references and idea-only saves stay distinct", async () => {
@@ -300,7 +244,7 @@ test("changed references and unknown models invalidate suggestions without repla
 });
 
 test("marking and forgetting records never verify the result; manual delivery does not bind a preview", async () => {
-  const confirm = dialogs(); setupProof(false); await mount(screen()); await press("All items"); await openCard("Spring page proofs");
+  const confirm = dialogs(); setupProof(false); await mount(screen()); await tab(2); await openCard("Spring page proofs");
   await press("View project"); await press("Back");
   await press("Record delivery and verification (optional)"); await press("Rework"); await press("Delivered"); await press("Manual delivery without a preview");
   await input("Build ID", "r4"); await input("Evidence and environment", "Saw the proof");
@@ -334,7 +278,7 @@ test("JPEG parsing stops at malformed markers, incomplete headers and oversized 
 test("image delivery waits for the native decoder, discards failing images and ignores late load events", async () => {
   setupProof(false);
   const png = rasterProof(Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=", "base64"), "image/png");
-  await mount(screen()); await press("All items"); await openCard("Spring page proofs");
+  await mount(screen()); await tab(2); await openCard("Spring page proofs");
   api.mockResolvedValueOnce({ ...response, preview: png }).mockResolvedValueOnce({ ...response, preview: b }).mockResolvedValueOnce({ ...response, preview: png });
   await press("Preview 1 · First");
   expect(checkedPreview({ ...response, preview: png }, "shot", response.entries[0]!, a.id)).toEqual(png);
@@ -415,24 +359,22 @@ test("project details keep origin and restrictions visible without exposing tech
   expect(mutations()).toEqual([]);
 });
 
-test("a duty without project membership stays a draft; removal is blocked by a live duty even with no conversations", async () => {
+test("a live legacy binding blocks removing an otherwise empty project", async () => {
+  const confirm = dialogs();
   response.projects[0]!.sessionIds = [];
   response.projects[0]!.goal = ""; response.projects[0]!.description = "Print a journal";
   response.entries = [];
   await mount(screen()); await tab(1); await openCard("Trail journal");
   await press("Project settings"); expect(action("Remove empty project").props.disabled).toBe(true);
-  await press("+ Draft ongoing duty"); expect(messages()).toContain("Assign a source");
-  expect(action("Save draft").props.disabled).toBeTruthy();
-  setResponse({ ...response, projects: [], duties: [] }); await more("refresh");
-  expect(action("Save draft").props.disabled).toBeTruthy(); await more("duties");
-  expect(messages()).toContain("Nothing starts");
+  await press("Unlink legacy check · Preflight check"); await confirm();
+  expect(mutations()).toEqual([expect.objectContaining({ op: "controlDuty", id: "watch", revision: 1, action: "end" })]);
 });
 
 test("disabled checks and previews cannot act during a refresh or authorize a changed record", async () => {
   const entry = setupProof(false);
   const blank = proof(a.id, a.title, " ");
   expect(checkedPreview({ ...response, preview: blank }, "shot", entry, a.id)).toBeUndefined();
-  await mount(screen()); await press("All items"); await openCard("Spring page proofs");
+  await mount(screen()); await tab(2); await openCard("Spring page proofs");
   await press("Record delivery and verification (optional)"); await press("Record outcome"); expect(mutations()).toEqual([]);
   let resolve!: (value: CouncilSnapshot) => void;
   api.mockImplementationOnce(async () => response).mockImplementationOnce(() => new Promise(done => { resolve = done; }));
@@ -461,7 +403,7 @@ test("reference changes during an inspection are blocked, and an old receiver co
   expect(action("References · 1")).toBeDefined(); expect(mutations()).toHaveLength(0);
 });
 
-test("failed project, memory and duty edits keep forms intact for review; phase and build restrictions can be cleared", async () => {
+test("failed project and memory edits keep forms intact for review; phase and build restrictions can be cleared", async () => {
   const refuse = () => api.mockRejectedValueOnce(new Error("COUNCIL_INVALID"));
   const until = Date.now() + 30 * 86400000;
   response.projects[0]!.sessionIds.push("unlisted");
@@ -477,10 +419,6 @@ test("failed project, memory and duty edits keep forms intact for review; phase 
   await pick(validity, String(until)); await pick(validity, "");
   refuse(); await press("Save shareable memory"); expect(field("Content").props.value).toBe("No prints");
   expect(mutations()[1]).toMatchObject({ op: "saveMemory", memory: { topic: undefined, build: undefined, validUntil: undefined, workId: undefined } });
-  await press("Back"); await flush(); await press("+ Draft ongoing duty");
-  await input("What to protect", "Layout"); await pick("Evidence conversation · Choose", "press");
-  await input("Version to watch (exact build ID)", "v4"); await input("Check criteria", "Bleed");
-  refuse(); await press("Save draft"); expect(field("What to protect").props.value).toBe("Layout");
 });
 
 test("session and project controls keep an unavailable session distinct from another session in the same folder", async () => {
@@ -531,7 +469,7 @@ test("exploration defaults to planning and changing destinations never forwards 
 test("a rejected delivery or deletion cannot clear evidence, and reselecting a preview request never overwrites edits", async () => {
   const confirm = dialogs(); const entry = setupProof(true);
   Object.assign(entry, { accept: "Match dimensions", seen: true, pinned: true });
-  await mount(screen()); await openCard(entry.title);
+  await mount(screen()); await tab(2); await openCard(entry.title);
   await press("Manage record"); expect(messages()).toContain("Match dimensions"); expect(action("Unpin")).toBeDefined(); expect(action("Mark unread")).toBeDefined();
   await press("Draft a preview request"); await input("What do you need?", "my request"); await press("Back");
   await press("Draft a preview request"); expect(field("What do you need?").props.value).toBe("my request"); await press("Back");
@@ -549,7 +487,7 @@ test("unassigned results and an empty project remain visible after rejected dele
   const confirm = dialogs();
   response.entries[0] = { ...response.entries[0]!, kind: "result", projectId: undefined };
   response.projects.push({ ...response.projects[0]!, id: "empty", name: "Empty", sessionIds: [] });
-  await mount(screen()); await openCard("Spring page proofs");
+  await mount(screen()); await tab(2); await openCard("Spring page proofs");
   expect(action("Draft a preview request").props.disabled).toBe(true);
   await press("Manage record"); await press("Forget record"); api.mockRejectedValueOnce(new Error("COUNCIL_INVALID")); await confirm();
   expect(mutations()[0]).toMatchObject({ op: "forgetEntry", projectId: "" });
@@ -560,7 +498,7 @@ test("unassigned results and an empty project remain visible after rejected dele
 
 test("an unbound delivered version cannot silently acquire an unrelated preview on a second record", async () => {
   const entry = setupProof(false); entry.status = "delivered"; entry.buildId = "v3";
-  await mount(screen()); await openCard(entry.title); await press("Record delivery and verification (optional)"); await press("Delivered");
+  await mount(screen()); await tab(2); await openCard(entry.title); await press("Record delivery and verification (optional)"); await press("Delivered");
   expect(action("Manual delivery without a preview")).toBeUndefined();
   expect(messages()).toContain("Manual evidence only");
 });

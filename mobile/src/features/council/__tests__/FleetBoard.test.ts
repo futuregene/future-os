@@ -58,7 +58,7 @@ test("deadline order crosses hosts but exact tickets, auto-replies, invitations,
   await mount(board([lab, studio]));
   expect(messages()).toContain("Before the press closes"); expect(messages()).not.toContain("Recent auto-replies");
   expect(messages()).not.toContain("First edition"); expect(messages()).not.toContain("Old edition");
-  for (const label of ["Decisions", "Invitations", "Auto-reply pending", "Permissions", "Due", "Snoozed until", "Duties to check"]) expect(messages()).toContain(label);
+  for (const label of ["Decisions", "Invitations", "Auto-reply pending", "Permissions", "Due", "Snoozed until"]) expect(messages()).toContain(label);
   await press("Review →");
   const ticket = (feed: Feed, session: CouncilSession) => ({ feed, item: expect.objectContaining({ session, projectId: "atlas" }) });
   expect(review).toHaveBeenLastCalledWith([ticket(studio, first), ticket(lab, choice), ticket(lab, lab.data.sessions[0]!)]);
@@ -66,11 +66,14 @@ test("deadline order crosses hosts but exact tickets, auto-replies, invitations,
   await press("Studio · auto"); expect(review).toHaveBeenLastCalledWith([ticket(studio, queued)]);
   await press("Lab · Later"); expect(review).toHaveBeenLastCalledWith([ticket(lab, later)]);
   await press("Lab · Print proof"); expect(open).toHaveBeenLastCalledWith(lab, { page: "session", sessionId: "press" });
-  await press("Studio · Preflight check"); expect(open).toHaveBeenLastCalledWith(studio, { page: "duty", dutyId: "watch" });
-  await press("Lab · Spring page proofs"); expect(open).toHaveBeenLastCalledWith(lab, { page: "entry", entry: lab.data.entries[0] });
+  expect(titles()).not.toContain("Lab · Spring page proofs");
+  expect(messages()).toContain("Today’s to-dos · 4");
   await act(async () => { jest.advanceTimersByTime(1600); });
   expect(messages()).not.toContain("Snoozed"); await press("Review →");
   expect(review.mock.calls.at(-1)![0]).toHaveLength(4);
+  expect(messages()).toContain("Today’s to-dos · 5");
+  await update([lab, studio], "results");
+  await press("Lab · Spring page proofs"); expect(open).toHaveBeenLastCalledWith(lab, { page: "entry", entry: lab.data.entries[0] });
 });
 
 test("fleet project sorting is global but computes activity and sizes on the original device", async () => {
@@ -107,7 +110,7 @@ test("identical project names and ids remain separate; counts and navigation com
   const a = feed("Desk"), b = feed("Laptop");
   const project = b.data.projects[0]!;
   project.paused = true; project.goal = ""; project.description = "Description";
-  project.portrait = { recent: [], focus: [], delivered: 9, workCount: 12 };
+  project.portrait = { recent: [], delivered: 9, workCount: 12 };
   b.data.duties[0]!.state = "ended"; b.data.moreHistory = true;
   b.data.sessions.push({ ...b.data.sessions[0]!, id: "unfiled", title: "Unfiled", status: "idle" });
   await mount(board([a, b], "projects"));
@@ -139,8 +142,6 @@ test("activity attributes overlapping runs, superseded work, receipts, duties an
   desk.data.sessions[0]!.status = "approval";
   desk.data.receipts = [{ requestId: "same", status: "accepted", entryId: "proof" }, { requestId: "unconfirmed", status: "unknown" }];
   lab.data.receipts = [{ requestId: "same", status: "rejected", sessionId: "press" }];
-  desk.data.duties[0]!.state = "paused";
-  lab.data.duties[0]!.lastCheckMs = 100;
   await mount(board([desk, lab], "activity"));
   expect(tree.root.findByProps({ testID: "council-running-count" }).props.accessibilityValue.text).toBe("2");
   expect(titles()).toHaveLength(0);
@@ -149,13 +150,12 @@ test("activity attributes overlapping runs, superseded work, receipts, duties an
   expect(titles()).toEqual(expect.arrayContaining(["Desk · Cover design", "Lab · Failed job", "Lab · Cover design", "Desk · Retouch", "Lab · Separate", "Desk · Receipt"]));
   expect(titles().filter(title => title === "Lab · Print proof")).toHaveLength(2); // Live and receipt, not hidden by Desk's work
   expect(titles()).not.toContain("Desk · Print proof"); expect(messages()).not.toContain("Superseded"); expect(messages()).not.toContain("Retouch v2");
-  expect(titles().slice(-2)).toEqual(["Lab · Preflight check", "Desk · Preflight check"]);
-  for (const label of ["Paused", "Check needed", "Rejected", "Unconfirmed", "Received"]) expect(messages()).toContain(label);
+  for (const label of ["Rejected", "Unconfirmed", "Received"]) expect(messages()).toContain(label);
   await press("Receipts · Lab"); expect(open).toHaveBeenLastCalledWith(lab, { page: "receipts" });
   await press("Desk · Receipt"); expect(open).toHaveBeenLastCalledWith(desk, { page: "receipts" });
   await press("Desk · Retouch"); expect(open).toHaveBeenLastCalledWith(desk, { page: "entry", entry: work });
   await update([desk, lab], "results"); expect(titles()).toEqual(["Desk · Spring page proofs", "Desk · Pinned", "Lab · Spring page proofs"]); expect(messages()).toContain("Read");
-  await update([desk, lab]); expect(messages()).not.toContain("Paused"); expect(messages()).not.toContain("Only an excerpt");
+  await update([desk, lab]); expect(messages()).not.toContain("Only an excerpt");
 });
 
 test("no feeds is left to the parent; empty and partial snapshots never claim a global all clear", async () => {
@@ -180,6 +180,17 @@ test("no feeds is left to the parent; empty and partial snapshots never claim a 
 });
 
 const scrollView = () => tree.root.findByType(ScrollView);
+test("combined Results reveals the rest of the loaded deliveries on scroll", async () => {
+  const a = feed("Desk");
+  const proof = a.data.entries[0]!;
+  a.data.entries = Array.from({ length: 14 }, (_, i) => ({ ...proof, id: `proof-${i}`, title: `Proof ${i}` }));
+  await mount(board([a], "results"));
+  expect(titles()).toHaveLength(12);
+  expect(action("Show more · Results")).toBeUndefined();
+  act(() => scrollView().props.onScroll({ nativeEvent: { contentOffset: { y: 900 }, layoutMeasurement: { height: 500 }, contentSize: { height: 1500 } } }));
+  expect(titles()).toHaveLength(14);
+});
+
 const cards = () => tree.root.findAllByType(View).filter(n => n.props.testID === "council-fleet-brief-card");
 const event = (y: number, height: number) => ({ nativeEvent: { layout: { y, height } } });
 const scroll = (y: number, height = 200) => act(() => scrollView().props.onScroll({ nativeEvent: { contentOffset: { y }, layoutMeasurement: { height } } }));
@@ -264,7 +275,7 @@ test.each(["light", "dark"])("the %s fleet uses transparent cards on the app sur
   studio.data.sessions[1]!.status = "approval";
   await mount(board([studio]));
   const cards = tree.root.findAllByType(StatusCard);
-  expect(cards.map(row => row.props.status)).toEqual(expect.arrayContaining(["decision", "invitation", "approval", "check", "delivered"]));
+  expect(cards.map(row => row.props.status)).toEqual(["approval", "decision", "invitation"]);
   const surfaces = cards.map(row => row.findByType(Card).props.surface);
   const colors = (scheme === "dark" ? darkTheme : lightTheme).colors;
   expect(new Set(surfaces.map(s => s?.backgroundColor))).toEqual(new Set(["transparent"]));
@@ -276,11 +287,12 @@ test.each(["light", "dark"])("the %s fleet uses transparent cards on the app sur
   const ink = (status: string) => StyleSheet.flatten(marker(status).findByType(Text).props.style).color;
   expect(fill("decision")).not.toBe(fill("invitation"));
   expect(ink("approval")).not.toBe(ink("invitation"));
-  expect(ink("delivered")).toBe(ink("invitation"));
+  const invitationInk = ink("invitation");
   expect(marker("decision").findByType(Text).props.children).toBe("Decision");
   expect(marker("approval").findByType(Text).props.children).toBe("Needs permission");
-  for (const tab of ["projects", "activity"] as const) {
+  for (const tab of ["results", "projects", "activity"] as const) {
     await update([studio], tab);
+    if (tab === "results") expect(ink("delivered")).toBe(invitationInk);
     if (tab === "activity") await press("Details and receipts");
     const rows = tree.root.findAllByType(Card);
     expect(rows.length).toBeGreaterThan(0);

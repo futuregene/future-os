@@ -34,6 +34,44 @@ fn job(db: &mut Connection) -> Job {
     mutate(db, |tx| due(tx, now())).unwrap().pop().unwrap()
 }
 #[test]
+fn a_missing_turn_rolls_back_queueing_and_a_later_deletion_does_not_recreate_it() {
+    let mut db = fixture();
+    let req = input("supplement", 1);
+    let queue = |db: &mut Connection| mutate(db, |tx| supplement(tx, &req, "env", "chat:origin"));
+    assert!(queue(&mut db).is_err());
+    assert!(view(&db)["pending"].is_null());
+    assert!(ledger::lookup(&db, "supplement-1").unwrap().is_none());
+    db.execute_batch(
+        "INSERT INTO council_chat_messages(id,role,body,created_ms,project_id,revision,state)
+        VALUES('chat:origin','user','Add a chart',1,'p',1,'pending');",
+    )
+    .unwrap();
+    queue(&mut db).unwrap();
+    assert!(queue(&mut db).is_err());
+    db.execute(
+        "DELETE FROM council_chat_messages WHERE id='chat:origin'",
+        [],
+    )
+    .unwrap();
+    let j = job(&mut db);
+    mutate(&mut db, |tx| {
+        let submitted = prepare(tx, &j, &terminal())?.unwrap();
+        ledger::reserve(tx, &submitted)?;
+        link(tx, "w", &j.key)?;
+        authorize(tx, "w", &j.key)
+    })
+    .unwrap();
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM council_chat_delegations", [], |r| r
+            .get::<_, i64>(
+            0
+        ))
+        .unwrap(),
+        0
+    );
+}
+
+#[test]
 fn old_handoff_controls_are_versioned_and_pausing_never_resends() {
     let mut db = fixture();
     db.execute("DELETE FROM council_memberships", []).unwrap();

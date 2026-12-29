@@ -376,6 +376,30 @@ pub fn is_local_endpoint(configured: &str) -> bool {
     }
 }
 
+/// Whether a failed connection means the local Agent is not running: the
+/// configured endpoint is on this machine and nothing is listening on it.
+///
+/// This reuses [`nothing_answers`]'s rule — a missing socket or named pipe, or
+/// a refused (or, for an explicit loopback TCP address, timed-out) port. A
+/// readiness timeout, a version mismatch, a held instance lock or a remote
+/// endpoint is a different failure and stays `false`, so callers do not report
+/// it as "the local Agent is not running".
+pub fn local_agent_not_running(configured: &str, error: &ConnectionError) -> bool {
+    let ConnectionError::Transport(error) = error else {
+        return false;
+    };
+    let endpoint = match transport::explicit_tcp_addr(Some(configured)) {
+        None => PermitEndpoint::Local(transport::local_endpoint_label()),
+        Some(addr) => {
+            match transport::parse_bind_addr(addr.strip_prefix("http://").unwrap_or(addr)) {
+                Ok(bound) if bound.ip().is_loopback() => PermitEndpoint::Tcp(bound),
+                _ => return false,
+            }
+        }
+    };
+    nothing_answers(error, &endpoint)
+}
+
 pub async fn connect_verified(
     configured: &str,
     version: &str,

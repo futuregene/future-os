@@ -24,7 +24,7 @@ test("on a narrow phone, manual choices precede queued work; quiet reminders ret
   expect(messages()).toContain("Context for manual"); expect(messages()).not.toContain("Context for auto");
   expect(messages()).not.toContain("Context for later");
   await press("Review →"); expect(messages().replace(/\s+/g, " ")).toContain("1 / 2"); await press("Back");
-  await press("All items");
+  await press("All to-dos");
   await press("Review →"); expect(messages().replace(/\s+/g, " ")).toContain("1 / 2"); await press("Back");
   expect(messages()).not.toContain("Grid"); expect(messages()).toContain("Context for later");
   expect(messages().match(/Due /g)).toHaveLength(2);
@@ -40,7 +40,7 @@ test("dark cards distinguish receipts, deliveries, verified results and complete
   const proof = response.entries[0]!;
   response.entries.push({ ...proof, id: "sent", status: "accepted" }, { ...proof, id: "done", status: "verified" },
     { ...proof, id: "incomplete", evidence: "", status: "verified" });
-  await mount(screen()); await press("全部奏折");
+  await mount(screen()); await press("全部待办"); expect(messages()).not.toContain("已交付"); await press("历史记录");
   for (const text of ["已送达 · 未确认完成", "已交付", "已验收", "运行已完成", "待核对"]) expect(messages()).toContain(text);
   expect(surface("verified")).toBe(surface("completed"));
   expect(new Set([surface("accepted"), surface("verified"), surface("delivered"), surface("check")]).size).toBe(4);
@@ -50,7 +50,7 @@ test("dark cards distinguish receipts, deliveries, verified results and complete
 test("an unfamiliar state from a newer host is not a success and does not hide sibling cards", async () => {
   const first = response.entries[0]!;
   response.entries.push({ ...first, id: "extra", status: "from-a-newer-host" as typeof first.status });
-  await mount(screen()); await press("All items");
+  await mount(screen()); await press("All to-dos"); await press("History");
   expect(messages()).toContain("Unconfirmed");
   expect(messages()).toContain("Delivered"); expect(messages()).not.toContain("awaiting review");
   expect(mutations()).toEqual([]);

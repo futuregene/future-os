@@ -99,8 +99,6 @@ pub(super) fn local(docs: Vec<cluster::Document>, target: &str) -> planner::Plan
         if cluster::mentions(&text, &target.to_lowercase())
             || label.is_some_and(|name| cluster::product_key(&name) == key)
         {
-            plan.streams
-                .insert(doc.id.clone(), cluster::local_streams(&doc, target));
             ids.push(doc.id);
         }
     }
@@ -162,11 +160,6 @@ pub(super) fn add_new(
             .iter()
             .any(|p| cluster::product_key(&p.name) == cluster::product_key(&g.name))
     });
-    for id in discovered.groups.iter().flat_map(|g| &g.ids) {
-        if let Some(tags) = discovered.streams.remove(id) {
-            plan.streams.insert(id.clone(), tags);
-        }
-    }
     planner::merge(&mut plan.groups, discovered.groups);
 }
 

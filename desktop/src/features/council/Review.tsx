@@ -1,6 +1,6 @@
 import type { Desk, Question } from "./navigation";
 import { councilPick } from "@future-os/remote-protocol";
-import { ArrowRight, Check } from "lucide-react";
+import { ArrowRight, Check, Quote } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { formatDateTime } from "../../lib/date";
@@ -26,6 +26,7 @@ function Decision({ desk, item, position, total, advance }: { desk: Desk; item: 
   const current = board.snapshot.sessions.find(session => session.id === item.id);
   const fresh = current && questionFor(board, current);
   const stale = !fresh || questionKey(fresh) !== key || fresh.runId !== item.runId || board.snapshot.sessions.filter(s => s.id === item.id).length !== 1;
+  const source = board.snapshot.chat?.messages.find(message => message.cards?.some(card => card.kind === "brief" && card.id === question.id && card.sessionId === item.id && (!card.runId || card.runId === item.runId)));
   const execution = board.snapshot.briefReviews?.find(r => r.execute && r.sessionId === item.id && r.questionId === question.id && r.projectId === item.project?.id);
   const queued = !stale && execution?.status === "queued";
   const handedOff = execution?.status === "sent";
@@ -76,6 +77,12 @@ function Decision({ desk, item, position, total, advance }: { desk: Desk; item: 
           <div className="cc-row cc-byline">
             <BriefState tone={questionTone(board, fresh ?? item)} />
             <small className="cc-grow">{[projectName || sourceTitle, phase && t(phase), total > 1 && t("position", { position, total })].filter(Boolean).join(" · ")}</small>
+            {desk.quote && source && !stale && (
+              <button type="button" className="cc-link" onClick={() => desk.quote?.(source)}>
+                <Quote size={15} />
+                {t("chat.discuss")}
+              </button>
+            )}
             <SourceLink desk={desk} sessionId={item.id} />
           </div>
           <div>

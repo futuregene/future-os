@@ -132,7 +132,7 @@ describe("activity rail navigation", () => {
     const view = mount(<ActivityRail {...p} />);
     const selector = "[data-testid=council-new-briefs]";
     const dot = view.container.querySelector(selector)!;
-    expect(dot.getAttribute("aria-label")).toBe("New briefs");
+    expect(dot.getAttribute("aria-label")).toBe("New to-dos");
     expect(dot.classList.contains("bg-success")).toBe(true);
     const mark = dot.closest("button")!.querySelector("svg")!;
     expect(mark.getAttribute("aria-hidden")).toBe("true");

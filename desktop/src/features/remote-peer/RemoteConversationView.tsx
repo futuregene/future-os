@@ -14,6 +14,7 @@ import { WorkspaceBadge } from "../../components/layout/WorkspaceBadge";
 import { Button } from "../../components/ui/Button";
 import { IconButton } from "../../components/ui/IconButton";
 import { startWindowDrag } from "../../lib/windowDrag";
+import { AiDisclaimer } from "../agent/composer/AiDisclaimer";
 import { MessageBlock } from "../agent/MessageBlock";
 import { QuestionNavControl } from "../agent/QuestionNavControl";
 import { useComposerInset } from "../agent/useComposerInset";
@@ -737,6 +738,7 @@ The same two layers this app's own conversation uses (`AgentThread`):
                           </div>
 
                           {composer}
+                          {composer ? <AiDisclaimer /> : null}
                         </>
                       )}
                 </div>

@@ -26,6 +26,7 @@ import { installRecommendedSkill } from "../skills/installRecommendedSkill";
 import { SkillGuideBanner } from "../skills/SkillGuideBanner";
 import { fetchCoachPrompt } from "../skills/skillGuidePrompt";
 import { Composer } from "./Composer";
+import { AiDisclaimer } from "./composer/AiDisclaimer";
 import { WorkspaceModal } from "./NewConversationWorkspaceForm";
 import { useSkillRecommendation } from "./useSkillRecommendation";
 import { useWorkspaceForm } from "./useWorkspaceForm";
@@ -42,6 +43,7 @@ export interface NewConversationStart {
    * this first message creates. Absent leaves that session on its default (off).
    */
   computerUseEnabled?: boolean;
+  multiAgentEnabled?: boolean;
   mode: ConversationMode;
   modelId: string;
   thinkingLevel: string;
@@ -169,6 +171,7 @@ export function NewConversation({
   // has no agent session yet, so the composer's switch edits this draft and the
   // first send carries it (`NewConversationStart.computerUseEnabled`). A fresh
   // screen starts opted out, like a new session does.
+  const [multiAgentEnabled, setMultiAgentEnabled] = useState(false);
   const [computerUseEnabled, setComputerUseEnabled] = useState(false);
   const workspaceForm = useWorkspaceForm({
     initialWorkspaceForm,
@@ -308,12 +311,15 @@ export function NewConversation({
       return;
     // Return onStart's promise so the composer clears only after the thread is
     // actually created (see ComposerProps.onSend).
-    const computerUse = computerUseEnabled ? { computerUseEnabled: true } : {};
+    const modes = {
+      ...(multiAgentEnabled ? { multiAgentEnabled: true } : {}),
+      ...(computerUseEnabled ? { computerUseEnabled: true } : {}),
+    };
     if (mode === "workspace" && activeWorkspace) {
       return onStart({
         attachments,
         content,
-        ...computerUse,
+        ...modes,
         mode,
         modelId: modelId || defaultAgentModelId,
         thinkingLevel,
@@ -324,7 +330,7 @@ export function NewConversation({
     return onStart({
       attachments,
       content,
-      ...computerUse,
+      ...modes,
       mode: "chat",
       modelId: modelId || defaultAgentModelId,
       thinkingLevel,
@@ -361,6 +367,7 @@ export function NewConversation({
             )}
           >
             <Composer
+              portalModelMenu
               className="w-full rounded-t-xl rounded-b-none border-0 bg-surface shadow-none"
               onDragStateChange={setDragState}
               modelId={modelId}
@@ -378,6 +385,8 @@ export function NewConversation({
               subscriptionActive={subscriptionActive}
               onChangeApprovalTier={onChangeApprovalTier}
               draftComputerUse={{
+                multiAgentEnabled,
+                onMultiAgentChange: setMultiAgentEnabled,
                 enabled: computerUseEnabled,
                 onChange: setComputerUseEnabled,
               }}
@@ -500,6 +509,7 @@ export function NewConversation({
               </div>
             </div>
           </div>
+          <AiDisclaimer className="mt-3" />
           <div className="mt-5 flex flex-wrap justify-center gap-x-5 gap-y-2 text-xs text-ink-soft">
             {inWorkspace && <ShortcutHint shortcut="@" label={t("newConversation.files")} />}
             <ShortcutHint shortcut="/" label={t("newConversation.skills")} />

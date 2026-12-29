@@ -126,6 +126,8 @@ pub struct AgentPromptRequest {
     /// overwritten by a stale client.
     #[serde(default)]
     pub computer_use_enabled: Option<bool>,
+    #[serde(default)]
+    pub multi_agent_enabled: Option<bool>,
 }
 #[cfg(any(test, feature = "test-support"))]
 pub async fn agent_prompt(
@@ -149,6 +151,7 @@ pub async fn agent_prompt(
         busy_policy: String::new(),
         choice: None,
         computer_use_enabled: None,
+        multi_agent_enabled: None,
     })
     .await
 }
@@ -313,6 +316,7 @@ pub(super) async fn agent_prompt_inner(
         busy_policy,
         choice,
         computer_use_enabled,
+        multi_agent_enabled,
     } = request;
     // The persisted thread binding is the identity authority. The webview's
     // session id is only an optimistic assertion and may be stale for one
@@ -423,6 +427,9 @@ pub(super) async fn agent_prompt_inner(
         // it to the session now, before the run builds its tool gate and system
         // prompt. Required, not best-effort — the reader explicitly asked for
         // Computer Use, and a refusal must not silently run without it.
+        if let Some(enabled) = multi_agent_enabled {
+            crate::multi_agent::session_mode(&session_id, Some(enabled)).await?;
+        }
         if let Some(enabled) = computer_use_enabled {
             set_agent_computer_use(&mut command_client, &session_id, enabled).await?;
             seg.step("computer_use");

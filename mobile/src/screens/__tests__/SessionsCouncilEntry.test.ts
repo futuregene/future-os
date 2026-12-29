@@ -31,7 +31,7 @@ test("320pt home row names the host, distinguishes new from waiting and never re
   expect(messages()).toContain("军机处");
   expect(get("council-waiting")!.props.children).toBe("2 待答");
   expect(get("council-new-briefs")).toBeDefined();
-  expect(row.props.accessibilityLabel).toBe("军机处，有新奏折 · 2 待答 · Studio");
+  expect(row.props.accessibilityLabel).toBe("军机处，有新待办 · 2 待答 · Studio");
   expect(get("council-home-host")!.props).toMatchObject({ numberOfLines: 1, children: "Studio" });
   expect(StyleSheet.flatten(get("council-home-host")!.props.style)).toMatchObject({ minWidth: 0, flex: 1 });
   expect(row.findAllByType(ChevronRight)).toHaveLength(0);

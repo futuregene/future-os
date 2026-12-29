@@ -208,7 +208,7 @@ async fn request_read_of_secret_asks_and_is_rejected() {
     let sandbox = enabled(&ws);
     let gate = ApprovalGate::default();
     let broadcaster = SseBroadcaster::new();
-    let secret = dirs::home_dir().unwrap().join(".ssh/id_rsa");
+    let secret = crate::utils::home_dir().join(".ssh/id_rsa");
     // Secrets are Ask (never auto-allowed); the user rejects.
     let decider = spawn_decider(
         &gate,
@@ -241,7 +241,7 @@ async fn request_view_image_of_secret_asks_and_is_rejected() {
     let sandbox = enabled(&ws);
     let gate = ApprovalGate::default();
     let broadcaster = SseBroadcaster::new();
-    let secret = dirs::home_dir().unwrap().join(".ssh/id_rsa");
+    let secret = crate::utils::home_dir().join(".ssh/id_rsa");
     let decider = spawn_decider(
         &gate,
         "s1",

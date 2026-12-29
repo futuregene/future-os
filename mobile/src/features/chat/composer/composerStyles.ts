@@ -80,6 +80,13 @@ export const useStyles = createThemedStyles(theme => StyleSheet.create({
     paddingBottom: spacing.sm,
     backgroundColor: "transparent",
   },
+  aiDisclaimer: {
+    marginTop: spacing.xs,
+    color: theme.colors.inkMuted,
+    fontSize: theme.font(11),
+    lineHeight: theme.font(16),
+    textAlign: "center",
+  },
   /**
    * A row left the queue without running: muted, above the panel it used to be
    * in, and outside it so it is still there when the panel is empty.

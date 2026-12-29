@@ -172,11 +172,14 @@ message: the agent lists a session from the moment it is created, before its
 first prompt, and one opened and never spoken in has no name and no prompt to be
 called by — only an id, whose first eight characters read as a date
 (`20261019`). The desktop's rail leaves those out of its list as well, so the
-rail here does too, and the row appears once the first message lands. A
-conversation whose run is still in flight leads it under a 活跃 heading, with a
-spinner in its state slot; the rest follow under
-更早, captioned with how many each stretch holds (the desktop's recent view, in
-the rail's shape). The two headings are only drawn while there is a split: with
+rail here does too, and the row appears once the first message lands.
+
+Child sessions start collapsed, even across workspaces. Click `+3` to show three
+children or `−3` to hide them. Clicking a title still opens the conversation.
+From the keyboard, select the parent with `shift+↑/↓` and press `enter` with an
+empty draft. A running child keeps its parent under 活跃 (Active) and the spinner
+visible when collapsed. The rest follow under 更早 (Earlier). Each heading counts
+top-level conversations only. The two headings are only drawn while there is a split: with
 nothing running the list is simply the list. A row names its workspace by *name*
 (`future-os`), not by path: the rail is 36 columns wide and a clipped path says
 less than the word. The name is measured on its own row, so a short one hands
@@ -196,8 +199,10 @@ key that acts on it carries `shift` (`shift+↕` steps, `shift+pageUp/Down` page
 unmodified keys stay where they were: `↕` and the page keys scroll the
 conversation, `←`/`→` move the draft caret.
 
-Both tabs list the same conversations; a fold (`enter` on a workspace heading, or
-a click on one) is remembered in `~/.future/tui/settings.json`
+The Workspaces tab nests children only within the same group, so pinning and
+workspace membership take precedence. Child expansions last until the TUI exits.
+Folding a workspace itself (`enter` on its heading or a click) is remembered in
+`~/.future/tui/settings.json`
 (`foldedWorkspaces`) and is already in force on the next start. Searching
 sessions is the history picker's job: `ctrl+r` lists them with its own filter
 line, so the rail paints no search line of its own — `/` from the rail opens the
@@ -433,7 +438,7 @@ click on the rail's tab strip are the doors to the same places.
 | Conversation that fits | A conversation no taller than the band does not scroll at all — up asks the app for an older page and otherwise leaves the frame alone, because moving it would paint blank rows above the transcript and hide rows the terminal was tall enough to show. `↑ 更早` appears once the oldest loaded row is *above* the band, and the ceiling is that row reaching the top of it. The marker takes the window's **oldest** row, never the newest: a scrolled window used to pay for that extra row by dropping the last message off the bottom, which is the one row a reader following the tail cannot do without |
 
 | Reading above the tail | A reader parked above the newest row keeps their place while the transcript changes height on its own: rows streaming in at the tail, a reply settling into its `▸ 4 tool calls · 2 thoughts` summary, a burst of calls collapsing into one row, a page of older rows arrived above — the band stays on the rows it was showing, and `↓ 新输出` (then `esc`) is how the tail is reached again. The window is a place in the conversation, not a distance from its end; a resize is the one change that rewraps every row, so it is left to keep that distance |
-| `enter` | Send the draft. With an **empty** draft there is nothing to send, so it opens the rail's selected row instead: a workspace heading folds or unfolds, a conversation opens. That is the one key the rail shares with the composer, and the empty draft is what tells the two apart |
+| `enter` | Send the draft. With an **empty** draft there is nothing to send, so it opens the rail's selected row instead: a workspace heading or parent folds or unfolds, and a leaf conversation opens. That is the one key the rail shares with the composer, and the empty draft is what tells the two apart |
 | `/queue` | List queued prompts — the ones sent while a run was in flight, also listed one row at a time in the band above the composer; `x` cancels, `r` / `enter` cancels and recalls into the draft (`ctrl+c` stops the active run, not the queue) |
 | `ctrl+g` or `[ctrl+g] git` in the header | The repository browser: 提交 / 引用 / 改动 / 暂存 tabs, a log across every branch with each row's date-time and committer in columns beside a lane-coloured graph, and the selected row's patch. `1`–`4` pick a tab, `tab` switches list/detail, `PgUp`/`PgDn` page the patch, `y` copies the row. The repository is read beside the surface, not in front of it: opening the panel, changing tab or narrowing its filter keeps the rail, a streaming reply and the keyboard live, and the panel paints its previous rows until the new ones arrive |
 | `ctrl+o` | Model picker (`/model`): every model the agent offers, grouped by provider, with the reasoning slider on its first row |

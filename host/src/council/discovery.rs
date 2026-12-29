@@ -1,12 +1,16 @@
 //! First visit builds a review list, never memberships. All history and analysis
-//! stay local unless the user opts into Future Decider. Only suggested labels and version fences
-//! survive a run. Verify visibility again for every page, even after a restart.
+//! stay local unless the user authorizes model assistance. Only project names,
+//! proposed member IDs and version fences survive a run. Verify visibility
+//! again for every page, even after a restart.
 mod classify;
 mod cluster;
+mod global;
 pub(super) mod matching;
+mod reuse;
 use super::decisions::{self, JOB};
 pub(super) mod organize;
 mod planner;
+pub(super) use planner::intake;
 #[cfg(test)]
 mod tests;
 
@@ -72,21 +76,27 @@ pub(super) fn init(db: &Connection) -> Result<()> {
         INSERT OR IGNORE INTO council_discovery VALUES(1,'','new',0,'{}');
         CREATE TABLE IF NOT EXISTS council_suggestions(
         position INTEGER PRIMARY KEY, name TEXT NOT NULL, members TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS council_suggested_streams(
-            session TEXT PRIMARY KEY, position INTEGER NOT NULL REFERENCES council_suggestions(position) ON DELETE CASCADE,
-            names TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS council_suggestion_members(
+            session TEXT PRIMARY KEY, position INTEGER NOT NULL REFERENCES council_suggestions(position) ON DELETE CASCADE);
+        CREATE INDEX IF NOT EXISTS council_suggestion_positions ON council_suggestion_members(position);
+        CREATE TABLE IF NOT EXISTS council_ignored_suggestions(session TEXT PRIMARY KEY NOT NULL);
+        CREATE TRIGGER IF NOT EXISTS council_ignored_restore AFTER INSERT ON council_memberships
+          BEGIN DELETE FROM council_ignored_suggestions WHERE session=NEW.session_id; END;
         CREATE TRIGGER IF NOT EXISTS council_discovery_off AFTER UPDATE OF enabled ON council_settings
         WHEN NEW.enabled=0 BEGIN
           DELETE FROM council_suggestions;
           UPDATE council_discovery SET generation='', state='new', updated=0, counters='{}';
         END;")
         .map_err(storage)?;
-    matching::init(db)
+    matching::init(db)?;
+    reuse::init(db)
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Counts {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    method: Option<String>,
     total: usize,
     processed: usize,
     messages: usize,
@@ -142,6 +152,15 @@ impl Job {
     }
 }
 
+pub(super) fn chat_home(db: &Connection) -> Result<bool> {
+    db.query_row(
+        "SELECT state IN ('ready','skipped') FROM council_discovery WHERE singleton=1",
+        [],
+        |row| row.get(0),
+    )
+    .map_err(storage)
+}
+
 pub(super) fn summary(db: &Connection) -> Result<Value> {
     Ok(Job::load(db)?.summary())
 }
@@ -160,14 +179,33 @@ pub(super) fn minimum(db: &Connection, generation: &str) -> Result<usize> {
 fn begin(db: &mut Connection, action: &str, expected: &str) -> Result<Option<String>> {
     begin_for(db, action, expected, None)
 }
+#[cfg(test)]
 fn begin_for(
     db: &mut Connection,
     action: &str,
     expected: &str,
     target: Option<(String, i64)>,
 ) -> Result<Option<String>> {
+    begin_scan(db, action, expected, target, None)
+}
+
+fn begin_scan(
+    db: &mut Connection,
+    action: &str,
+    expected: &str,
+    target: Option<(String, i64)>,
+    grant: Option<i64>,
+) -> Result<Option<String>> {
     mutate(db, |tx| {
         require_enabled(tx)?;
+        if let Some(revision) = grant {
+            if target.is_some()
+                || !matches!(action, "start" | "restart")
+                || super::consent(tx)? != Some(revision)
+            {
+                return Err(super::CONFLICT.into());
+            }
+        }
         let current = Job::load(tx)?;
         // A delayed click from another device cannot cancel or restart a newer scan.
         if current.generation != expected
@@ -186,8 +224,18 @@ fn begin_for(
         } else {
             "running"
         };
-        tx.execute("DELETE FROM council_suggestions", [])
-            .map_err(storage)?;
+        // A new generation immediately fences old confirmations. Keep only
+        // a validated global review for a possible exact-input replay.
+        if grant.is_none()
+            || current.state != "ready"
+            || !matches!(
+                current.counts.method.as_deref(),
+                Some("defaultModel" | "reused")
+            )
+        {
+            tx.execute("DELETE FROM council_suggestions", [])
+                .map_err(storage)?;
+        }
         // A retry must not lose the startup policy. Refreshing the general
         // review replaces old suggestions, including those from pre-upgrade
         // scans. An explicit search for one project is always an append.
@@ -196,7 +244,7 @@ fn begin_for(
                 || (action == "restart"
                     && current.target.is_none()
                     && (current.state == "ready" || current.counts.min_new_sessions.is_some())));
-        let counters = if initial {
+        let counters = if initial || grant.is_some() {
             json!({"minNewSessions":INITIAL_MINIMUM})
         } else {
             json!({})
@@ -246,7 +294,7 @@ async fn progress(who: &Account, generation: &str, counts: &Counts) -> Result<()
 
 fn assigned(db: &Connection) -> Result<HashSet<String>> {
     let mut q = db
-        .prepare("SELECT session_id FROM council_memberships")
+        .prepare("SELECT session_id FROM council_memberships UNION ALL SELECT session FROM council_ignored_suggestions WHERE NOT EXISTS(SELECT 1 FROM council_find)")
         .map_err(storage)?;
     let rows = q.query_map([], |r| r.get(0)).map_err(storage)?;
     rows.collect::<rusqlite::Result<_>>().map_err(storage)
@@ -258,17 +306,31 @@ struct Suggestion {
     members: Members,
 }
 
-type Streams = HashMap<String, Vec<String>>;
-
+#[cfg(test)]
 fn publish(
+    db: &mut Connection,
+    generation: &str,
+    counts: Counts,
+    plan: planner::Plan,
+    versions: HashMap<String, String>,
+) -> Result<()> {
+    publish_review(db, generation, counts, plan, versions, None)
+}
+
+fn publish_review(
     db: &mut Connection,
     generation: &str,
     mut counts: Counts,
     plan: planner::Plan,
     mut versions: HashMap<String, String>,
+    fingerprint: Option<Vec<u8>>,
 ) -> Result<()> {
     mutate(db, |tx| {
         matching::name(tx)?;
+        tx.execute("DELETE FROM council_suggestions", [])
+            .map_err(storage)?;
+        tx.execute("DELETE FROM council_discovery_key", [])
+            .map_err(storage)?;
         let min = minimum(tx, generation)?;
         let mut seen = assigned(tx)?;
         versions.retain(|id, _| !seen.contains(id));
@@ -317,10 +379,9 @@ fn publish(
                     ])
                     .map_err(storage)?;
                 for (id, _) in chunk {
-                    let tags = plan.streams.get(id).map(Vec::as_slice).unwrap_or_default();
                     tx.execute(
-                        "INSERT INTO council_suggested_streams VALUES(?,?,?)",
-                        params![id, counts.count as i64, json!(tags).to_string()],
+                        "INSERT INTO council_suggestion_members VALUES(?,?)",
+                        params![id, counts.count as i64],
                     )
                     .map_err(storage)?;
                 }
@@ -332,6 +393,14 @@ fn publish(
             for (id, version) in versions {
                 organize::defer(tx, &id, &version)?;
             }
+        }
+        if let Some(key) = fingerprint.filter(|_| {
+            counts.count > 0
+                && counts.failed == 0
+                && matches!(counts.method.as_deref(), Some("defaultModel" | "reused"))
+        }) {
+            tx.execute("INSERT INTO council_discovery_key VALUES(1,?)", [key])
+                .map_err(storage)?;
         }
         checkpoint(tx, generation, &counts, "ready")
     })
@@ -348,22 +417,21 @@ fn destination<'a>(projects: &'a [Value], name: &str) -> Option<&'a Value> {
     (matching.next().is_none() && project["paused"] == false).then_some(project)
 }
 
-// Never accept suggested labels from the client. Verify that this session
-// was in the generation the user reviewed; stamps protect the actual turn.
-pub(super) fn suggested(
+// Verify the generation and destination the user reviewed; stamps protect the actual turn.
+pub(super) fn check_suggestion(
     db: &Connection,
     generation: &str,
     id: &str,
     target: Option<&str>,
-) -> Result<Vec<String>> {
-    let (raw, name): (String, String) = db
+) -> Result<()> {
+    let name: String = db
         .query_row(
-            "SELECT s.names, g.name FROM council_suggested_streams s
+            "SELECT g.name FROM council_suggestion_members s
          JOIN council_suggestions g ON g.position=s.position
          JOIN council_discovery d ON d.singleton=1
          WHERE d.state='ready' AND d.generation=? AND s.session=?",
             params![generation, id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| r.get(0),
         )
         .optional()
         .map_err(storage)?
@@ -373,7 +441,7 @@ pub(super) fn suggested(
     if target.is_some_and(|t| t.trim().to_lowercase() != name.trim().to_lowercase()) {
         return Err("COUNCIL_STALE".into());
     }
-    serde_json::from_str(&raw).map_err(|_| STORAGE.into())
+    Ok(())
 }
 
 fn local_document(id: String, row: &history::Read, revisit: bool) -> cluster::Document {
@@ -405,31 +473,19 @@ fn reuse_names(groups: &mut [cluster::Group], existing: &[planner::Target]) {
 }
 
 fn local_plan(docs: Vec<cluster::Document>, known: &HashSet<String>) -> planner::Plan {
-    let mut streams = Streams::new();
-    let features = docs
-        .into_iter()
-        .map(|doc| {
-            let product = cluster::workspace(&doc.cwd).unwrap_or_default();
-            streams.insert(doc.id.clone(), cluster::local_streams(&doc, &product));
-            cluster::extract(doc)
-        })
-        .collect();
-    let groups = cluster::overview(features, known);
-    for group in &groups {
-        let key = cluster::product_key(&group.name);
-        for id in &group.ids {
-            if let Some(tags) = streams.get_mut(id) {
-                tags.retain(|tag| {
-                    cluster::review_label(tag) && !key.contains(&cluster::product_key(tag))
-                });
-            }
-        }
+    let features = docs.into_iter().map(cluster::extract).collect();
+    planner::Plan {
+        groups: cluster::overview(features, known),
     }
-    planner::Plan { groups, streams }
 }
 
-async fn scan(who: &Account, generation: &str) -> Result<()> {
-    scan_with(who, generation, planner::Planner::configured()?).await
+async fn scan(who: &Account, generation: &str, grant: Option<i64>) -> Result<()> {
+    let model = if grant.is_none() {
+        planner::Planner::configured()?
+    } else {
+        None
+    };
+    collect(who, generation, model, grant).await
 }
 
 struct Review {
@@ -448,7 +504,9 @@ struct Inventory {
 
 impl Inventory {
     fn add(&mut self, id: &str, row: history::Read) {
-        if row.stamp.is_none() {
+        // An assignment revision is fenced to an idle, complete row even when
+        // no new prompt may be sent (e.g. unrestricted historical sessions).
+        if row.assign.is_none() {
             return;
         }
         let (doc, more) = planner::Input::overview(id.to_owned(), &row);
@@ -538,7 +596,7 @@ impl Inventory {
                             .await
                             .map_err(|_| STORAGE)??
                             .ok_or("COUNCIL_STALE")?;
-                        if row.stamp.is_none() || versions.get(&doc.id) != Some(&row.version) {
+                        if row.assign.is_none() || versions.get(&doc.id) != Some(&row.version) {
                             return Err("COUNCIL_STALE".into());
                         }
                         doc.turns = row.turns;
@@ -553,7 +611,6 @@ impl Inventory {
                     }
                 }
                 planner::merge(&mut plan.groups, selected.groups);
-                plan.streams.extend(selected.streams);
             }
             if (model.is_none() || offline) && target.is_none() {
                 // Weak votes may fall back to a *new* review group. Keep the
@@ -576,7 +633,24 @@ impl Inventory {
     }
 }
 
+#[cfg(test)]
 async fn scan_with(who: &Account, generation: &str, model: Option<planner::Planner>) -> Result<()> {
+    collect(who, generation, model, None).await
+}
+
+async fn collect(
+    who: &Account,
+    generation: &str,
+    model: Option<planner::Planner>,
+    grant: Option<i64>,
+) -> Result<()> {
+    // Capture the effective default before reading history. Never change the
+    // recipient mid-scan, even when the user edits Settings on another device.
+    let selected = if grant.is_some() {
+        global::selected_model().await
+    } else {
+        None
+    };
     let ids = timeout(Duration::from_secs(30), history::ids())
         .await
         .map_err(|_| STORAGE)??;
@@ -637,18 +711,54 @@ async fn scan_with(who: &Account, generation: &str, model: Option<planner::Plann
     if counts.failed > 0 && counts.failed + counts.excluded == counts.total {
         return Err(STORAGE.into());
     }
-    let (plan, versions) = inventory
-        .plan(who, generation, &counts, model, review)
+    let mut fingerprint = None;
+    let (plan, versions) = if let Some(revision) = grant {
+        if let Some(model) = selected.as_deref().filter(|_| counts.failed == 0) {
+            let key = reuse::key(&who.scope, revision, model, &inventory, &review);
+            global::check(who, generation, revision).await?;
+            let cached = reuse::lookup(who, generation, key.clone()).await?;
+            fingerprint = Some(key);
+            if let Some(plan) = cached {
+                counts.method = Some("reused".into());
+                let generation = generation.to_owned();
+                return database(who, move |db| {
+                    publish_review(
+                        db,
+                        &generation,
+                        counts,
+                        plan,
+                        inventory.versions,
+                        fingerprint,
+                    )
+                })
+                .await;
+            }
+        }
+        let (plan, method) = global::discover(
+            who,
+            generation,
+            revision,
+            selected.as_deref(),
+            &inventory.docs,
+            review,
+        )
         .await?;
+        counts.method = Some(method.into());
+        (plan, inventory.versions)
+    } else {
+        inventory
+            .plan(who, generation, &counts, model, review)
+            .await?
+    };
     let generation = generation.to_owned();
     database(who, move |db| {
-        publish(db, &generation, counts, plan, versions)
+        publish_review(db, &generation, counts, plan, versions, fingerprint)
     })
     .await
 }
 
-async fn run(who: Account, generation: String) {
-    if scan(&who, &generation).await.is_err() {
+async fn run(who: Account, generation: String, grant: Option<i64>) {
+    if scan(&who, &generation, grant).await.is_err() {
         let _ = database(&who, move |db| {
             db.execute(
                 "UPDATE council_discovery SET state='error' WHERE generation=? AND state='running'",
@@ -684,13 +794,16 @@ fn page(db: &Connection, offset: usize) -> Result<(Job, Vec<Suggestion>)> {
 async fn verify(group: Suggestion) -> Option<(String, Vec<Value>)> {
     let mut sessions = Vec::new();
     for (id, expected) in group.members {
-        let (title, stamp, version) = history::verify(&id).await.ok()??;
+        let (title, stamp, assign, version) = history::verify(&id).await.ok()??;
         if version != expected {
             return None;
         }
         let mut row = json!({"id":id,"title":title,"cwd":"","updatedAtMs":0,"status":"unknown"});
         if let Some(stamp) = stamp {
             row["submitStamp"] = stamp.into();
+        }
+        if let Some(stamp) = assign {
+            row["assignStamp"] = stamp.into();
         }
         sessions.push(row);
     }
@@ -708,11 +821,31 @@ pub(super) async fn request(who: Account, req: Value, local: bool) -> Result<Val
             .filter(|i| *i <= u32::MAX as u64)
             .ok_or(INVALID)? as usize,
     };
+    // Older clients confirmed a particular vendor and model. That is not a
+    // grant to send excerpts to the current default provider.
+    if req.get("flashRevision").is_some() {
+        return Err(INVALID.into());
+    }
+    let grant = req
+        .get("discoveryRevision")
+        .map(|v| {
+            v.as_i64()
+                .filter(|r| {
+                    *r > 0
+                        && matches!(action.as_str(), "start" | "restart")
+                        && target.is_none()
+                        && index == 0
+                })
+                .ok_or(INVALID)
+        })
+        .transpose()?;
     if action != "poll" {
-        if let Some(generation) =
-            database(&who, move |db| begin_for(db, &action, &expected, target)).await?
+        if let Some(generation) = database(&who, move |db| {
+            begin_scan(db, &action, &expected, target, grant)
+        })
+        .await?
         {
-            crate::runtime::spawn(run(who.clone(), generation));
+            crate::runtime::spawn(run(who.clone(), generation, grant));
         }
     }
     let (job, groups) = database(&who, move |db| page(db, index * PAGE)).await?;
@@ -742,7 +875,7 @@ pub(super) async fn request(who: Account, req: Value, local: bool) -> Result<Val
             let projects = super::items(&projects, "projects")?;
             let has_plan: bool = tx
                 .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM council_suggested_streams)",
+                    "SELECT EXISTS(SELECT 1 FROM council_suggestion_members)",
                     [],
                     |r| r.get(0),
                 )
@@ -753,32 +886,14 @@ pub(super) async fn request(who: Account, req: Value, local: bool) -> Result<Val
                     continue;
                 };
                 members.retain(|s| {
-                    s["submitStamp"].is_string()
+                    (s["submitStamp"].is_string() || s["assignStamp"].is_string())
                         && !owned.contains(s["id"].as_str().unwrap_or_default())
                 });
                 if members.is_empty() {
                     continue;
                 }
                 binding::project(&tx, &mut members)?;
-                let mut tags = std::collections::BTreeSet::new();
-                for member in &members {
-                    // Legacy suggestions may predate direction metadata.
-                    let id = super::field(member, "id")?;
-                    if let Some(raw) = tx
-                        .query_row(
-                            "SELECT names FROM council_suggested_streams WHERE session=?",
-                            [id],
-                            |r| r.get::<_, String>(0),
-                        )
-                        .optional()
-                        .map_err(storage)?
-                    {
-                        tags.extend(
-                            serde_json::from_str::<Vec<String>>(&raw).map_err(|_| STORAGE)?,
-                        );
-                    }
-                }
-                let mut suggestion = json!({"name":name,"sessions":members,"workstreams":tags});
+                let mut suggestion = json!({"name":name,"sessions":members});
                 if let Some(project) = destination(projects, &name).filter(|_| has_plan) {
                     suggestion["projectId"] = project["id"].clone();
                     suggestion["projectRevision"] = project["revision"].clone();

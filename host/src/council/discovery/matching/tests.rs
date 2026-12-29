@@ -54,7 +54,6 @@ fn only_relevant_existing_chats_are_reviewed_and_unknowns_never_force_an_append(
             name.into(),
         ],
         incremental: true,
-        fixed: None,
     };
     let docs = vec![
         doc("a", "Atlas cover"),
@@ -76,11 +75,10 @@ fn only_relevant_existing_chats_are_reviewed_and_unknowns_never_force_an_append(
                 ids: vec!["b".into()],
             },
         ],
-        streams: std::collections::HashMap::from([("b".to_string(), vec!["Print".to_string()])]),
     };
     add_new(&mut output, next, &["Atlas".into()]);
     assert_eq!(output.groups.len(), 2);
-    assert_eq!(output.streams["b"], ["Print"]);
+    assert_eq!(output.groups[1].ids, ["b"]);
     restrict(&mut output, Some("Atlas"));
     assert_eq!(output.groups.len(), 1);
     assert_eq!(output.groups[0].ids, ["a"]);

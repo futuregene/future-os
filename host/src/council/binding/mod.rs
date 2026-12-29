@@ -171,10 +171,12 @@ pub(super) fn project(db: &Connection, sessions: &mut [Value]) -> Result<()> {
     let at = now();
     let mut cache = HashMap::new();
     for row in sessions {
-        if let Some(raw) = row["submitStamp"].as_str() {
-            let session = field(row, "id")?;
-            let scope = current(db, session)?;
-            row["submitStamp"] = scope.encode(session, raw, &Memory::default()).into();
+        for key in ["submitStamp", "assignStamp"] {
+            if let Some(raw) = row[key].as_str() {
+                let session = field(row, "id")?;
+                let scope = current(db, session)?;
+                row[key] = scope.encode(session, raw, &Memory::default()).into();
+            }
         }
         if row["question"].is_null() {
             continue;

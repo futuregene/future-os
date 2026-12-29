@@ -187,7 +187,9 @@ export function useDesktopManagement(
     councilRequest: (targetId: string, councilRequest: CouncilRequest) => {
       if (targetId !== desktopId) return Promise.reject(new Error("stale_desktop"));
       const command = { type: "council_request", councilRequest };
-      return request<CouncilSnapshot>(command, "requestId" in councilRequest);
+      // A model-assisted scan can spend credits even if the reply never arrives.
+      const paidScan = councilRequest.op === "discoverProjects" && councilRequest.discoveryRevision !== undefined;
+      return request<CouncilSnapshot>(command, paidScan || "requestId" in councilRequest);
     },
     getFusionSettings: () => request<FusionSettings>({ type: "get_fusion_settings" }),
     updateFusionSettings: (settings: FusionSettingsPatch) => request<FusionSettings>({ type: "update_fusion_settings", fusionSettings: { ...settings } }, true),

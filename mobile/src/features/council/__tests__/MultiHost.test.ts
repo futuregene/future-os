@@ -123,7 +123,7 @@ test("five independent hosts with colliding IDs: sequential decisions go to the 
     expect(writes()[i]).toEqual([id, expect.objectContaining({ op: "answer", sessionId: "cover", questionId: "cover-1", scopeId: `account-${id}`, selectedIds: ["dusk"], text: `only-${id}` })]);
   }
   expect(messages()).toContain("5 replies delivered");
-  await jump("Back to overview"); expect(messages()).toContain("5 waiting");
+  await jump("Back to overview"); expect(messages()).toContain("Today’s to-dos · 5");
   expect(props.onSwitch).not.toHaveBeenCalled();
 });
 
@@ -135,7 +135,7 @@ test("opening B's chat and returning keeps its draft, selected option, estimate 
   });
   await press("Open conversation");
   expect(props.onOpenSession).toHaveBeenCalledWith("cover", { desktopId: "B", pairId: "pair-B" }, expect.any(Function));
-  expect(props.renderChat).toHaveBeenCalled(); await jump("Back to brief");
+  expect(props.renderChat).toHaveBeenCalled(); await jump("Back to question");
   expect(field("Add a note (optional)").props.value).toBe("only B");expect(messages()).toContain("2,400 CNY");
   await jump("Submit & next →");
   expect(writes()).toEqual([["B", expect.objectContaining({ text: "only B", selectedIds: ["dusk"] })]]);
@@ -352,7 +352,7 @@ test("a missing receipt keeps the draft open without claiming delivery", async (
 
 test("a single question also has a clear next step and a shortcut to the activity list", async () => {
   host("A").desktops = devices.slice(0, 1);
-  await enter(); expect(messages()).toContain("1 waiting");
+  await enter(); expect(messages()).toContain("Today’s to-dos · 1");
   await jump("Review →"); await press("Dusk. Warmer and more saturated."); await jump("Submit answer");
   expect(messages()).toContain("1 reply delivered");
   expect(messages()).not.toMatch(/Skipped|Unconfirmed|Snoozed/);
