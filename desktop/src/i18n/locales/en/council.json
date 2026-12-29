@@ -54,7 +54,15 @@
     "confirm": "Confirm delegation",
     "started": "Already delegated",
     "pending": "Processing your message…",
-    "failed": "Couldn’t process this message.",
+    "elapsed": " {{seconds}}s elapsed",
+    "failed": "Couldn’t process this message. Check the receipts first.",
+    "failure": {
+      "model": "The model request failed. Check your connection and Council’s main model setting.",
+      "response": "The main model didn’t return a usable reply. Try rephrasing your message.",
+      "changed": "Settings or referenced content changed while processing. Refresh and review the message.",
+      "lookup": "The lookup didn’t return an answer. Try again later.",
+      "handoff": "Couldn’t start the task. Check the receipts first."
+    },
     "unknown": "Outcome unknown. Check the receipts before sending again.",
     "cards": {
       "brief": "Brief",

@@ -316,6 +316,8 @@ export interface CouncilChatMessage {
   cards?: CouncilChatCard[];
   projectId?: string;
   state?: 'pending' | 'failed' | 'unknown' | 'sent';
+  /** A host-defined category for failed chat turns, never raw model output. */
+  failure?: 'model' | 'response' | 'changed' | 'lookup' | 'handoff';
 }
 export interface CouncilChat {
   /** Last allocated timeline key. Only hosts supporting chat removal advertise it. */

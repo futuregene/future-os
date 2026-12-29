@@ -216,6 +216,8 @@ pub(super) fn launch(who: Account, mut turn: Turn, view: Option<&Value>) {
     }
     let turn = std::sync::Arc::new(turn);
     crate::runtime::spawn(async move {
+        let started = std::time::Instant::now();
+        let mut stage = "model";
         let mut result = tokio::time::timeout(
             Duration::from_secs(120),
             Box::pin(bot::reply(&who, &turn.model, turn.input.clone(), || {
@@ -224,6 +226,7 @@ pub(super) fn launch(who: Account, mut turn: Turn, view: Option<&Value>) {
         )
         .await;
         if matches!(result, Ok(Ok(bot::Outcome::Start(_, bot::Mode::Quick)))) {
+            stage = "lookup";
             result = tokio::time::timeout(
                 Duration::from_secs(55),
                 Box::pin(quick::answer(&who, turn.clone())),
@@ -232,8 +235,10 @@ pub(super) fn launch(who: Account, mut turn: Turn, view: Option<&Value>) {
         } else if let Ok(Ok(bot::Outcome::Start(index, mode))) = &result {
             // Admission links the worker atomically. Never retry an unknown
             // dispatch or turn an admission failure into an ordinary reply.
-            if guard(&who, turn.clone()).await.is_ok() {
-                match Box::pin(dispatch::from_chat(
+            stage = "handoff";
+            match guard(&who, turn.clone()).await {
+                Err(reason) => result = Ok(Err(reason)),
+                Ok(()) => match Box::pin(dispatch::from_chat(
                     &who,
                     Handoff::new(turn.clone(), *index, *mode),
                 ))
@@ -250,25 +255,64 @@ pub(super) fn launch(who: Account, mut turn: Turn, view: Option<&Value>) {
                         };
                         result = Ok(Ok(bot::Outcome::Reply(question.into(), vec![])));
                     }
-                    Err(_) => (),
-                }
+                    Err(reason) => result = Ok(Err(reason)),
+                },
             }
         }
-        let _ = database(&who, move |db| mutate(db, |tx| {
-            let state = match result {
-                Ok(Ok(bot::Outcome::Reply(body,cards))) if turn.check(tx).is_ok() && (!body.trim().is_empty() || !cards.is_empty()) && body.len() <= 65536 => {
-                    let id = format!("chat:{}",Uuid::new_v4());
-                    tx.execute("INSERT INTO council_chat_messages(id,role,body,created_ms,project_id,revision,reply_to,quotes,cards,state)
-                    VALUES(?,'assistant',?,max(?,(SELECT created_ms FROM council_chat_messages WHERE id=?)),?,1,?,'[]',?,'sent')",
-                    params![id,body,now(),turn.id,turn.project,turn.id,json!(cards).to_string()]).map_err(storage)?;
-                    "sent"
+        let saved = database(&who, move |db| {
+            mutate(db, |tx| {
+                let (state, failure) = match result {
+                    Err(_) => ("unknown", None),
+                    Ok(Err(reason)) => {
+                        let category = match reason.as_str() {
+                            EXPIRED | SCOPE | DISABLED | CONFLICT => "changed",
+                            bot::RESPONSE => "response",
+                            _ => stage,
+                        };
+                        ("failed", Some(category))
+                    }
+                    Ok(Ok(bot::Outcome::Reply(_, _))) if turn.check(tx).is_err() => {
+                        ("failed", Some("changed"))
+                    }
+                    Ok(Ok(bot::Outcome::Reply(body, cards)))
+                        if (!body.trim().is_empty() || !cards.is_empty()) && body.len() <= 65536 =>
+                    {
+                        let id = format!("chat:{}", Uuid::new_v4());
+                        tx.execute(
+                            "INSERT INTO council_chat_messages(id,role,body,created_ms,project_id,revision,reply_to,quotes,cards,state)
+                             VALUES(?,'assistant',?,max(?,(SELECT created_ms FROM council_chat_messages WHERE id=?)),?,1,?,'[]',?,'sent')",
+                            params![id, body, now(), turn.id, turn.project, turn.id, json!(cards).to_string()],
+                        ).map_err(storage)?;
+                        ("sent", None)
+                    }
+                    _ => ("failed", Some("response")),
+                };
+                let updated = tx.execute(
+                    "UPDATE council_chat_messages SET state=? WHERE id=? AND state='pending'",
+                    params![state, turn.id],
+                ).map_err(storage)?;
+                if updated == 1 && state != "sent" {
+                    // The receipt still acknowledges storage, not delivery. Persist only
+                    // a fixed category, never a provider error, user text or model output.
+                    if let Some(category) = failure {
+                        tx.execute(
+                            "UPDATE council_receipts SET detail=? WHERE request_id=(
+                                SELECT request_id FROM council_chat_messages WHERE id=?
+                             ) AND operation='chat' AND status='saved'",
+                            params![category, turn.id],
+                        ).map_err(storage)?;
+                    }
+                    tracing::warn!(
+                        event = "council_chat_incomplete", stage, state, failure,
+                        elapsed_ms = started.elapsed().as_millis() as u64,
+                    );
                 }
-                Err(_) => "unknown",
-                _ => "failed",
-            };
-            tx.execute("UPDATE council_chat_messages SET state=? WHERE id=? AND state='pending'",params![state,turn.id]).map_err(storage)?;
-            Ok(())
-        })).await;
+                Ok(())
+            })
+        }).await;
+        if saved.is_err() {
+            tracing::warn!(event = "council_chat_save_failed", stage);
+        }
     });
 }
 
@@ -287,6 +331,21 @@ fn page(db: &Connection, req: &Value, view: &Value) -> Result<Value> {
     let mut page = store::page(db, req, view)?;
     page["automatic"] = true.into();
     for message in page["messages"].as_array_mut().ok_or(STORAGE)? {
+        if message["state"] == "failed" && message["role"] == "user" {
+            let category: Option<String> = db
+                .prepare_cached(
+                    "SELECT r.detail FROM council_chat_messages m JOIN council_receipts r ON r.request_id=m.request_id
+                     WHERE m.id=? AND r.operation='chat' AND r.status='saved'
+                       AND r.detail IN ('model','response','changed','lookup','handoff')",
+                )
+                .map_err(storage)?
+                .query_row([field(message, "id")?], |row| row.get(0))
+                .optional()
+                .map_err(storage)?;
+            if let Some(category) = category {
+                message["failure"] = category.into();
+            }
+        }
         handoff::project(db, message)?;
         if let Some(cards) = message.get_mut("cards").and_then(Value::as_array_mut) {
             for card in cards.iter_mut().filter(|card| card["kind"] == "delegate") {

@@ -5322,6 +5322,24 @@ describe("council chat", () => {
     find(text).dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
   });
 
+  it("shows elapsed wait and a specific failure on the right message without resending", async () => {
+    vi.useFakeTimers();
+    const sent = Date.now();
+    local.chat!.messages = [
+      { ...user, id: "chat:old", atMs: sent - 30000, state: "failed" },
+      { ...user, atMs: sent, state: "pending" },
+    ];
+    const status = (id: string) => find(`[data-message="${id}"] [role=status]`).textContent;
+    await render();
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(status(user.id)).toContain("5s");
+    expect(status("chat:old")).toBe(chat.failed);
+    local.chat!.messages[1] = { ...user, atMs: sent, state: "failed", failure: "response" };
+    await click(en.refresh);
+    expect(status(user.id)).toBe(chat.failure.response);
+    expect(mutations()).toEqual([]);
+  });
+
   it("confirms individual deletion and clearing all pages, retaining the unquoted draft", async () => {
     local.chat!.through = 87;
     send = async (view, input) => {
