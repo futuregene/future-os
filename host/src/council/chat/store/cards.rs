@@ -192,9 +192,7 @@ pub(super) fn project(db: &Connection, view: &Value, message: &Message) -> Resul
     // Automatic sends already have a user turn. Return just the deliverable
     // on its reply; preserve any pending decision and explicit history links.
     if kind == "result"
-        && message
-            .reply
-            .as_deref()
+        && super::super::returns::root(db, message.source.as_deref().ok_or(STORAGE)?)?
             .is_some_and(|id| id.starts_with("chat:"))
     {
         cards.retain(|card| card["kind"] != "session");

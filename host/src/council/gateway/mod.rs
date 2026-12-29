@@ -318,7 +318,8 @@ async fn project_with_template(
         if let Some(text) = reply_text(&entry) {
             // A choice too large for Council to render still blocks a plain
             // continuation or project import, just as it does at admission.
-            if future_agent::prompt::reply_offers_choice(&text) {
+            let waiting = super::requires_answer(&text);
+            if waiting {
                 value.as_object_mut().unwrap().remove("submitStamp");
                 value.as_object_mut().unwrap().remove("assignStamp");
             }
@@ -326,6 +327,8 @@ async fn project_with_template(
                 *format = super::reviewer::template(&text);
                 value["summary"] = json!(q.title.chars().take(320).collect::<String>());
                 value["question"] = json!(q);
+                value["status"] = json!("waiting");
+            } else if waiting && current.created_by == "council" {
                 value["status"] = json!("waiting");
             } else {
                 value["summary"] = json!(text.trim().chars().take(320).collect::<String>());
@@ -449,7 +452,14 @@ pub(super) async fn submit_checked<F, Fut>(
     check: F,
 ) -> Result<String>
 where
-    F: FnOnce((Option<String>, Option<&'static str>, Option<String>)) -> Fut,
+    F: FnOnce(
+        (
+            Option<String>,
+            Option<&'static str>,
+            Option<String>,
+            Option<future_rpc::payloads::QueuedRunChoice>,
+        ),
+    ) -> Fut,
     Fut: std::future::Future<Output = Result<Batch>>,
 {
     if !key_ok(session_id)
@@ -546,7 +556,7 @@ where
                     .await?
                     .as_ref()
                     .and_then(reply_text)
-                    .is_some_and(|text| future_agent::prompt::reply_offers_choice(&text))
+                    .is_some_and(|text| super::requires_answer(&text))
             {
                 return Err(STALE.into());
             }
@@ -554,7 +564,13 @@ where
         (text.into(), None, SUBMIT_V2, expected)
     };
     let run = run_key(&source, session_id, request_id);
-    let files = check((parent, template, environment(&source, &current, read_only))).await?;
+    let files = check((
+        parent,
+        template,
+        environment(&source, &current, read_only),
+        choice.clone(),
+    ))
+    .await?;
     if answer.is_some() && !files.inputs.is_empty() {
         return Err(INVALID.into());
     }

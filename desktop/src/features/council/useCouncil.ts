@@ -123,7 +123,9 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
     }
   }, [active, project, page, reload]);
 
-  const awaitingReply = snapshot?.chat?.messages.some(m => m.state === "pending" && !m.id.startsWith("entry:"));
+  const chatActive = snapshot?.chat?.messages.some(m => m.workReturn
+    ? m.workReturn.phase === "queued" || m.workReturn.phase === "running"
+    : m.state === "pending" && !m.id.startsWith("entry:"));
   usePolling(async () => {
     if (readingRef.current || sendingRef.current)
       return;
@@ -193,7 +195,7 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
         setChecking(false);
       }
     }
-  }, active ? (awaitingReply ? 2500 : 15_000) : 60_000, {
+  }, active ? (chatActive ? 2500 : 15_000) : 60_000, {
     enabled: signedIn && !issue && !!(preference || preferenceError),
     deps: [account, target, peer?.bridgeInstanceId, project, page, active, reload],
   });

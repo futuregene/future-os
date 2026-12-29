@@ -3,6 +3,11 @@
 use super::*;
 use std::sync::Arc;
 
+#[cfg(test)]
+mod tests;
+mod worker;
+mod workspace;
+
 pub(super) const UNCLEAR: &str = "COUNCIL_CHAT_UNCLEAR";
 
 // This can only narrow a turn, never authorize one. Match explicit requests
@@ -17,6 +22,11 @@ pub(super) fn discussion_only(text: &str) -> bool {
         "不要修改",
         "别执行",
         "不要执行",
+        "不执行",
+        "不要派发",
+        "别派发",
+        "只核对工作状态",
+        "只看进度",
         "先别动",
         "只分析",
         "只记录",
@@ -31,6 +41,10 @@ pub(super) fn discussion_only(text: &str) -> bool {
         "don't edit",
         "do not execute",
         "don't execute",
+        "don't act",
+        "do not act",
+        "do not dispatch",
+        "don't dispatch",
         "just remember",
         "note to self:",
     ]
@@ -42,11 +56,82 @@ pub(in crate::council) struct Handoff {
     turn: Arc<Turn>,
     index: usize,
     mode: bot::Mode,
+    destination: Destination,
+}
+
+enum Destination {
+    Legacy,
+    Create {
+        workspace: Option<String>,
+        title: String,
+    },
+    Continue(Box<worker::Worker>),
+}
+
+/// Only an authenticated live turn can reach this entry point. The scheduler
+/// does not supply a submit/control payload, grant, or replacement prompt.
+pub(super) async fn route(who: &Account, turn: Arc<Turn>, route: Route) -> Result<()> {
+    if turn.scope != who.scope || turn.input["routing"] != true || turn.input["automatic"] != true {
+        return Err(SCOPE.into());
+    }
+    let mut origin = Handoff::new(turn, 0, bot::Mode::Once);
+    match route {
+        Route::Create {
+            project,
+            workspace,
+            title,
+        } => {
+            if title.is_empty()
+                || title.chars().any(char::is_control)
+                || gateway::history::clean_label(&title) != title
+            {
+                return Err(INVALID.into());
+            }
+            origin.index = project;
+            origin.destination = Destination::Create { workspace, title };
+        }
+        Route::Continue { work, session } => {
+            let worker = worker::Worker::verify(&mut origin, work, session, false).await?;
+            origin.destination = Destination::Continue(Box::new(worker));
+        }
+        Route::FollowUp { work, session } => {
+            let worker = worker::Worker::verify(&mut origin, work, session, true).await?;
+            database(who, move |db| mutate(db, |tx| worker.queue(tx, &origin))).await?;
+            watch::terminal_event();
+            return Ok(());
+        }
+    }
+    Box::pin(dispatch::from_chat(who, origin)).await.map(|_| ())
 }
 
 impl Handoff {
     pub(super) fn new(turn: Arc<Turn>, index: usize, mode: bot::Mode) -> Self {
-        Self { turn, index, mode }
+        Self {
+            turn,
+            index,
+            mode,
+            destination: Destination::Legacy,
+        }
+    }
+
+    pub(in crate::council) fn title(&self) -> Option<&str> {
+        match &self.destination {
+            Destination::Create { title, .. } => Some(title),
+            _ => None,
+        }
+    }
+
+    fn instruction(&self) -> Result<String> {
+        let text = self.turn.input["text"].as_str().ok_or(INVALID)?;
+        let Some(prior) = &self.turn.prior else {
+            return Ok(text.to_owned());
+        };
+        if prior.trim().is_empty() || discussion_only(prior) {
+            return Err(INVALID.into());
+        }
+        // Neither the clarification question nor a generated task summary
+        // is user input. Keep both user bodies verbatim, including whitespace.
+        Ok(format!("{prior}\n\n{text}"))
     }
 
     pub(in crate::council) fn standalone(&self) -> bool {
@@ -59,7 +144,15 @@ impl Handoff {
             return Err(INVALID.into());
         }
         let mut req = json!({"op":"submit","requestId":Uuid::new_v4().to_string(),"nowMs":now(),
-            "intent":"delegate","phase":"implement","accept":"","text":turn.input["text"]});
+            "intent":"delegate","phase":"implement","accept":"","text":self.instruction()?});
+        match &self.destination {
+            Destination::Create {
+                workspace: Some(cwd),
+                ..
+            } => req["cwd"] = json!(cwd),
+            Destination::Continue(worker) => worker.submit(&mut req)?,
+            _ => (),
+        }
         if let Some(pid) = &turn.project {
             req["projectId"] = json!(pid);
         }
@@ -88,7 +181,7 @@ impl Handoff {
                     .ok_or(EXPIRED)
             })
             .transpose()?;
-        let text = turn.input["text"].as_str().ok_or(INVALID)?;
+        let text = self.instruction()?;
         let project = if let Some(pid) = &turn.project {
             Some(pid.as_str())
         } else {
@@ -125,7 +218,36 @@ impl Handoff {
             }
             req["projectId"] = pid.into();
         }
-        Ok(())
+        self.check_target(tx, req)
+    }
+
+    // Admission already marked the message sent. Recheck the live grant and
+    // its link, rather than treating a sent row as a new pending turn.
+    pub(in crate::council) fn recheck(&self, tx: &Transaction<'_>, req: &Value) -> Result<()> {
+        if matches!(self.destination, Destination::Legacy) {
+            return Ok(());
+        }
+        let turn = &self.turn;
+        bound(tx, &turn.scope)?;
+        let linked:bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM council_chat_delegations WHERE message=? AND request=?)",
+            params![turn.id, field(req,"requestId")?], |r| r.get(0),
+        ).map_err(storage)?;
+        if !linked || settings(tx)?.1 != turn.revision || page_epoch(tx)? != turn.epoch {
+            return Err(EXPIRED.into());
+        }
+        self.check_target(tx, req)
+    }
+
+    fn check_target(&self, tx: &Transaction<'_>, req: &Value) -> Result<()> {
+        match &self.destination {
+            Destination::Create {
+                workspace: Some(cwd),
+                ..
+            } => workspace::validate(cwd, &self.instruction()?),
+            Destination::Continue(worker) => worker.check(tx, req),
+            _ => Ok(()),
+        }
     }
 
     pub(in crate::council) fn link(&self, tx: &Transaction<'_>, request: &str) -> Result<()> {
@@ -141,6 +263,10 @@ impl Handoff {
         {
             return Err(CONFLICT.into());
         }
+        self.mark_sent(tx)
+    }
+
+    fn mark_sent(&self, tx: &Transaction<'_>) -> Result<()> {
         if tx
             .execute(
                 "UPDATE council_chat_messages SET state='sent' WHERE id=? AND state='pending'",

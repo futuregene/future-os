@@ -4,6 +4,7 @@
     "model": "Main model",
     "modelHint": "Used for Council chat on {{host}}. Does not change the model for delegated work.",
     "automaticModelHint": "On {{host}}, this model answers questions and decides when to start a task. The worker model is set separately.",
+    "routingModelHint": "On {{host}}, this model may read work records and reply excerpts within the current scope. It can answer questions, start or continue work, or pass along new instructions. The worker model is set separately.",
     "user": "You",
     "assistant": "Council",
     "search": "Search chat",
@@ -35,6 +36,8 @@
     "input": "Message Council…",
     "send": "Send",
     "automatic": "Ask a question for a reply. Clear requests start work and may use credits.",
+    "routing": "Ask about recent work, start or continue a task, or add instructions. Work may use credits.",
+    "routingTour": "Ask “How’s the report going?” or “Add a chart to that report.” Council can look up recent work, start a task or continue one. Clear instructions may start work immediately and use credits. Use + to choose a project.",
     "legacy": "Ask Council… You’ll confirm any suggested task before it starts.",
     "options": "Attach files or choose a project",
     "chooseProject": "Choose a project",
@@ -64,6 +67,19 @@
       "handoff": "Couldn’t start the task. Check the receipts first."
     },
     "unknown": "Outcome unknown. Check the receipts before sending again.",
+    "work": {
+      "queued": "Task queued",
+      "waiting": "Decision needed",
+      "approval": "Approval needed in the conversation",
+      "ended": "Run ended · Not verified",
+      "failed": "Task failed",
+      "blocked": "Task blocked",
+      "cancelled": "Cancelled",
+      "unknown": "Task status unknown",
+      "selected": "Confirmed: {{choices}}",
+      "files": "Files written: {{names}}",
+      "records": "Confirmed decisions: {{choices}} · File records: {{files}}"
+    },
     "cards": {
       "brief": "To-do",
       "result": "Result",

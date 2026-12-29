@@ -5,10 +5,13 @@ import { ClipboardList, Layers, ListChecks, PenLine, ShieldCheck, Sprout } from 
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Switch } from "../../components/ui/Switch";
+import { chatMode } from "./chat";
 import { ReviewSettings } from "./ReviewSettings";
 import { Confirm, HostPicker, Phases, Status } from "./Shared";
 import "./council.css";
 import "./council-settings.css";
+
+const modelHint = { legacy: "chat.modelHint", automatic: "chat.automaticModelHint", routing: "chat.routingModelHint" } as const;
 
 const actions = {
   candidate: ["shadow", "reject"],
@@ -454,7 +457,7 @@ export function CouncilSettings({ council }: { council: Council }) {
         <label className="cc-coordinator">
           <span className="cc-grow">
             <strong>{t("chat.model")}</strong>
-            <small>{t(snapshot.chat.automatic === true ? "chat.automaticModelHint" : "chat.modelHint", { host: council.host })}</small>
+            <small>{t(modelHint[chatMode(snapshot.chat)], { host: council.host })}</small>
           </span>
           <select
             aria-label={t("chat.model")}

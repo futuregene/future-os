@@ -18,6 +18,7 @@ struct Plan {
     project_rev: Option<i64>,
     new_workspace: Option<PathBuf>,
     forwarded_from: Option<String>,
+    handoff: Option<Box<chat::Handoff>>,
 }
 
 enum Admission {
@@ -257,6 +258,7 @@ fn admit_request(
         project_rev,
         new_workspace,
         forwarded_from: None,
+        handoff: None,
     }))
 }
 
@@ -309,12 +311,15 @@ fn context(db: &Connection, pid: &str, req: &Value, work: &str) -> Result<String
 
 // An outcome brief is part of the original dispatch, not another planning,
 // reviewing or grading call. Keep it independent of the optional paid reviewer.
-const OUTCOME: &str = "\nLead with the result the user can use, not a process log. Give the actual output or where to find it, meaningful evidence and any unresolved limitation. Never claim a check, delivery or acceptance that did not happen. No new authority is granted.";
+const OUTCOME: &str = "\nLead with the result the user can use, not a process log. Make the first line consistent with the actual deliverable; check key figures against it. If incomplete, put the blocker and needed input first. Give the actual output or where to find it, meaningful evidence and any unresolved limitation. For a blocking choice, use a final futureos-choice fence with 2–6 option rows and unique [a-z0-9-] IDs of 1–24 characters, never underscores. Do not turn a permission request into a choice. Never claim a check, delivery or acceptance that did not happen. No new authority is granted.";
 const AUTONOMY: &str = "\nResolve routine, reversible details within the user's goal, existing permissions and budget. Use available evidence or a safe check to settle uncertainty; fix and recheck in scope when useful. Do not seek sign-off for implementation details or settled choices. Respect decisions the user reserved. Ask only for a genuinely blocking choice, a consequential change or required authorization; explain the trade-off and recommend a path. Never infer consent from silence.";
 const REPORT: &str = "\nWhen you deliver something the user will read (a report, analysis, plan, sample or other document), put the whole deliverable in one fenced ```html block at the end of your final reply: a single self-contained HTML page with its styles inline and no external files or network requests. The Council results view shows exactly that page as the deliverable, so keep the prose before it to one short line. A plain conversational answer needs no block.";
 
 fn prepare(tx: &Transaction<'_>, plan: &Plan, sid: &str, req: &Value) -> Result<String> {
     require_enabled(tx)?;
+    if let Some(origin) = &plan.handoff {
+        origin.recheck(tx, req)?;
+    }
     let mut message = req["text"].as_str().ok_or(INVALID)?.to_owned();
     let state = ledger::membership(tx)?;
     if policy::revision(tx)? != plan.policy_revision
@@ -430,17 +435,27 @@ async fn send(
         who.check()?;
         if req["cwd"].as_str().unwrap_or_default().is_empty() {
             std::fs::create_dir_all(path).map_err(|_| STORAGE)?;
+        } else if plan.handoff.is_some() && workspace(req)? != path {
+            // Selection can await an adviser after admission. Never create
+            // a session in a workspace removed or redirected meanwhile.
+            return Err(SCOPE.into());
         }
-        let title = req["text"]
-            .as_str()
-            .ok_or(INVALID)?
-            .trim()
-            .lines()
-            .next()
-            .ok_or(INVALID)?
-            .chars()
-            .take(64)
-            .collect::<String>();
+        let title = if let Some(proposed) = plan.handoff.as_ref().and_then(|h| h.title()) {
+            // Presentation only: never include the coordinator's title in the
+            // instruction, acceptance criteria, or model selection input.
+            proposed.to_owned()
+        } else {
+            req["text"]
+                .as_str()
+                .ok_or(INVALID)?
+                .trim()
+                .lines()
+                .next()
+                .ok_or(INVALID)?
+                .chars()
+                .take(64)
+                .collect::<String>()
+        };
         gateway::create(raw, &title, plan.model.as_deref(), plan.read_only).await?
     };
     let target = sid.clone();
@@ -475,7 +490,7 @@ async fn send(
         (req["op"] == "answer").then_some(&decoded),
         stamp.as_deref(),
         plan.read_only || plan.automatic==Some(reviewer::Reply::Display),
-        move |(parent,template,environment)| async move {
+        move |(parent,template,environment,choice)| async move {
             database(who, move |db| {
                 mutate(db, |tx| {
                     let session = plan.session.as_deref().ok_or(SCOPE)?;
@@ -512,6 +527,9 @@ async fn send(
                             tx.execute("INSERT INTO council_turn_limits(request,phase,read_only) VALUES(?,'review',?)",rusqlite::params![key,no_tools]).map_err(storage)?;
                         }
                         continuation(tx, &input, &run)?;
+                        if plan.automatic.is_none() {
+                            chat::record_choice(tx, key, choice.as_ref().ok_or(INVALID)?)?;
+                        }
                     } else {
                         tx.execute("INSERT INTO council_turn_limits(request,phase,read_only) VALUES(?,?,?)",rusqlite::params![key,field(&input,"phase")?,plan.read_only]).map_err(storage)?;
                     }
@@ -582,7 +600,7 @@ async fn execute_inner(
                 origin.resolve(tx, &mut input)?;
             }
             binding::submit_stamp(tx, &input)?;
-            let admission = admit_request(
+            let mut admission = admit_request(
                 tx,
                 &input,
                 &models,
@@ -590,10 +608,17 @@ async fn execute_inner(
                 handoff.as_ref().is_some_and(chat::Handoff::standalone),
             )?;
             if let Some(origin) = handoff {
-                if !matches!(admission, Admission::New(_)) {
+                let Admission::New(plan) = &mut admission else {
                     return Err(CONFLICT.into());
-                }
+                };
                 origin.link(tx, field(&input, "requestId")?)?;
+                plan.handoff = Some(Box::new(origin));
+            }
+            if let Admission::New(plan) = &mut admission {
+                if let Some(work) = forwarded_from {
+                    control::link(tx, &work, field(&input, "requestId")?)?;
+                    plan.forwarded_from = Some(work);
+                }
             }
             Ok((admission, input))
         })
@@ -607,7 +632,6 @@ async fn execute_inner(
     // adviser and prompt text builder have no need for names or paths.
     req.as_object_mut().ok_or(INVALID)?.remove("attachments");
     plan.automatic = automatic;
-    plan.forwarded_from = forwarded_from;
     // The reservation above deduplicates simultaneous submissions before any
     // paid selection. Never reroute an explicit model, a reply or a continuation.
     let result = async {

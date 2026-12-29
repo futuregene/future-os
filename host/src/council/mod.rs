@@ -47,6 +47,28 @@ const CONFLICT: &str = "COUNCIL_CONFLICT";
 const DISABLED: &str = "COUNCIL_DISABLED";
 type Result<T> = std::result::Result<T, String>;
 
+// A damaged choice is not a successful output. Never invent option IDs or
+// answer it on behalf of the user; keep the original conversation reachable.
+fn requires_answer(text: &str) -> bool {
+    if future_agent::prompt::reply_offers_choice(text) {
+        return true;
+    }
+    let mut lines = text.trim_end().lines().rev().map(str::trim);
+    if lines.next() != Some("```") {
+        return false;
+    }
+    let mut options = 0;
+    for line in lines {
+        if let Some(fence) = line.strip_prefix("```") {
+            return options > 0 && fence.trim().eq_ignore_ascii_case("futureos-choice");
+        }
+        if line.starts_with("option:") {
+            options += 1;
+        }
+    }
+    false
+}
+
 fn now() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }

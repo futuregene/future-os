@@ -295,6 +295,19 @@ export interface CouncilChatCard {
   buildId?: string;
   artifactId?: string;
 }
+export interface CouncilWorkReturn {
+  workId: string;
+  sessionId?: string;
+  runId?: string;
+  phase: 'queued' | 'running' | 'waiting' | 'approval' | 'ended' | 'delivered' | 'verified' | 'rework' | 'failed' | 'cancelled' | 'unknown' | 'blocked';
+  /** True only for an exact, versioned delivery / acceptance, never a run acknowledgement. */
+  deliveryRegistered: boolean;
+  verified: boolean;
+  /** Answer labels from committed choices, not inferred from assistant prose. */
+  decisions?: { title: string; selected: string[] }[];
+  /** Names of recorded writes only; never file access grants. */
+  files?: { name: string; bytes?: number; digest?: string }[];
+}
 export interface CouncilChatMessage {
   id: string;
   revision: number;
@@ -306,12 +319,16 @@ export interface CouncilChatMessage {
   cards?: CouncilChatCard[];
   projectId?: string;
   state?: 'pending' | 'failed' | 'unknown' | 'sent';
+  /** Populated on the original user turn. Independent of any reply excerpt. */
+  workReturn?: CouncilWorkReturn;
   /** A host-defined category for failed chat turns, never raw model output. */
   failure?: 'model' | 'response' | 'changed' | 'lookup' | 'handoff';
 }
 export interface CouncilChat {
   /** Last allocated timeline key. Only hosts supporting chat removal advertise it. */
   through?: number;
+  /** Explicit opt-in for this host’s scoped work lookup and session routing. */
+  routing?: true;
   /** This host can route clear work requests from a unified message. */
   automatic?: true;
   /** Only models that can run without tools. Never changes the worker pool. */
@@ -390,7 +407,7 @@ export interface CouncilSnapshot {
 export type CouncilMutation =
   | { op: 'dismissSuggestion'; generation: string; name: string }
   | { op: 'removeFiledProject'; projectId: string; revision: number }
-  | { op: 'chat'; automatic?: true; text: string; quotes?: CouncilChatQuote[]; projectId?: string; revision: number }
+  | { op: 'chat'; automatic?: true; routing?: true; text: string; quotes?: CouncilChatQuote[]; projectId?: string; revision: number }
   | { op: 'setChatModel'; model: string; revision: number }
   | { op: 'clearChat'; through: number }
   | { op: 'deleteChatMessage'; id: string; revision: number }

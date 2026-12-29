@@ -171,6 +171,22 @@ test("automatic chat follows the recipient, not the active computer, the previou
     projectId: "atlas", text: "Prepare an index", quotes: [{ id: "two", revision: 2 }] })]);
 });
 
+test("routing and fast work polls stay on the capable recipient despite colliding message IDs", async () => {
+  const a = host("A").data.chat!, b = host("B").data.chat!;
+  a.automatic = b.automatic = true; b.routing = true;
+  b.messages[0]!.workReturn = { workId: "proof", phase: "running", verified: false, deliveryRegistered: false };
+  await enter(); await recipient("B");
+  const snapshots = (id: string) => host(id).councilRequest.mock.calls.filter(([, req]) => req.op === "snapshot").length;
+  const countA = snapshots("A"), countB = snapshots("B");
+  await act(async () => { jest.advanceTimersByTime(3500); }); await load();
+  expect(snapshots("A")).toBe(countA); expect(snapshots("B")).toBe(countB + 1);
+  await input("Chat message", "Continue"); await click("Send to Desk B");
+  expect(writes()).toEqual([["B", expect.objectContaining({ op: "chat", automatic: true, routing: true, scopeId: "account-B" })]]);
+  await recipient("A"); await input("Chat message", "New request"); await click("Send to Desk A");
+  const request = writes().find(([id]) => id === "A")![1];
+  expect(request).toMatchObject({ op: "chat", automatic: true, scopeId: "account-A" }); expect(request).not.toHaveProperty("routing");
+});
+
 test("a pending answer never blocks a separate turn; only its own computer polls for replies", async () => {
   const chat = host("B").data.chat!;
   chat.messages[0]!.state = "pending";

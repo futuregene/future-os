@@ -123,7 +123,7 @@ fn excerpt(entry: &SessionEntryPayload) -> Option<String> {
     }
     // A choice may follow several paragraphs. Check the full reply with the
     // Agent's parser before truncation, or a question becomes a second result.
-    if future_agent::prompt::reply_offers_choice(&text) {
+    if crate::council::requires_answer(&text) {
         return None;
     }
     // A valid page may be preceded by a file link or no prose at all.

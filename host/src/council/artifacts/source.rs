@@ -1,7 +1,10 @@
 //! Only committed host records. A file path (even one in a real artifact row)
 //! is neither a grant to open a file nor evidence of the bytes a run produced.
+mod files;
+
 use super::{hash_fields, raster, Artifact, Work, MAX_ANSWER, MAX_BYTES, MAX_REPORT};
 use rusqlite::{params, Connection, OpenFlags};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{io::Read, time::Duration};
 
@@ -51,11 +54,13 @@ impl Sources {
     // committed marker, also inspect replies written without that marker.
     pub(super) fn is_question(&self, work: &Work) -> bool {
         self.agent.as_ref().is_some_and(|agent| {
-            completed(agent, work).is_some_and(|run| {
-                !run.non_question
-                    || answer(agent, work, &run)
-                        .is_some_and(|reply| future_agent::prompt::reply_offers_choice(&reply.text))
-            })
+            terminal(agent, work)
+                .filter(|run| run.status == "completed")
+                .is_some_and(|run| {
+                    !run.non_question
+                        || answer(agent, work, &run)
+                            .is_some_and(|reply| crate::council::requires_answer(&reply.text))
+                })
         })
     }
 
@@ -63,23 +68,37 @@ impl Sources {
     // manual decision or an inline document. Whether that response can itself
     // be displayed as safe plain text is a separate decision.
     pub(super) fn output(&self, work: &Work) -> Option<Output<'_>> {
-        self.collect(work, true)
+        self.collect(work, None)
     }
 
     // A board refresh needs only descriptors. Verify seals, framing and bounds
     // there, but reserve pixel allocation for an explicit preview or verdict.
-    pub(super) fn projection(&self, work: &Work) -> Option<Output<'_>> {
-        self.collect(work, false)
+    pub(super) fn projection(&self, work: &Work, row: &mut Value) -> Option<Output<'_>> {
+        self.collect(work, Some(row))
     }
 
-    fn collect(&self, work: &Work, decode: bool) -> Option<Output<'_>> {
+    fn collect(&self, work: &Work, projection: Option<&mut Value>) -> Option<Output<'_>> {
         if !work.current {
             return None;
         }
         let agent = self.agent.as_ref()?;
         let app = self.app.as_ref()?;
-        let run = completed(agent, work)?;
-        if !run.non_question || !visible(app, work, &run).ok()? {
+        let run = terminal(agent, work)?;
+        if (work.failed && run.status == "completed") || !visible(app, work, &run).ok()? {
+            return None;
+        }
+        // A successful write can precede a question, an unsafe reply or no
+        // excerpt at all. It never participates in preview or build binding.
+        let decode = projection.is_none();
+        if let Some(row) = projection {
+            row["runStatus"] = run.status.into();
+            if work.can_write && run.status == "completed" {
+                if let Some(items) = files::manifest(agent, app, work, &run) {
+                    row["files"] = Value::Array(items);
+                }
+            }
+        }
+        if run.status != "completed" || !run.non_question {
             return None;
         }
         let Answer {
@@ -92,7 +111,7 @@ impl Sources {
         if entry.is_empty()
             || (text.trim().is_empty() && images.is_empty())
             || images.len() > 2
-            || future_agent::prompt::reply_offers_choice(&text)
+            || crate::council::requires_answer(&text)
         {
             return None;
         }
@@ -199,6 +218,8 @@ impl Output<'_> {
 
 struct Run {
     session: rusqlite::types::Value,
+    cwd: Option<String>,
+    status: &'static str,
     terminal: i64,
     non_question: bool,
     database: String,
@@ -207,7 +228,7 @@ struct Run {
 
 // Match gateway::run_key, including the Agent database identity. Session and
 // run alone are insufficient after an Agent data-root switch.
-fn completed(db: &Connection, work: &Work) -> Option<Run> {
+fn terminal(db: &Connection, work: &Work) -> Option<Run> {
     let (database, generation): (String, String) = db
         .query_row(
             "SELECT value,(SELECT value FROM storage_meta WHERE key='restore_generation')
@@ -230,30 +251,46 @@ fn completed(db: &Connection, work: &Work) -> Option<Run> {
         .filter(|v| v.to_string() == work.session);
     // Native session ids are BLOBs, historical ones opaque TEXT. Fail on an
     // ambiguous identity, a deleted session, or a missing terminal marker.
-    let session: rusqlite::types::Value = db
+    let (session, cwd): (rusqlite::types::Value, Option<String>) = db
         .query_one(
-            "SELECT id FROM sessions WHERE id IN (?1,?2) AND revision>=0
+            "SELECT id,CASE WHEN length(CAST(cwd AS BLOB)) BETWEEN 1 AND 8192 THEN cwd END
+             FROM sessions WHERE id IN (?1,?2) AND revision>=0
                AND NOT EXISTS(SELECT 1 FROM session_tombstones WHERE session_id IN (?1,?2))
                AND NOT EXISTS(SELECT 1 FROM legacy_imports WHERE session_id IN (?1,?2) AND status!='imported')",
             params![
                 work.session,
                 native.as_ref().map(|v| v.as_bytes().as_slice())
             ],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .ok()?;
-    let (terminal, non_question) = db.query_row(
-        "SELECT e.position,coalesce(json_type(e.content_json,'$.offers_choice'),'false')='false' FROM runs r JOIN entries e ON e.session_id=r.session_id AND e.run_id=r.run_id
-         WHERE r.session_id=?1 AND r.run_id=?2 AND r.status='completed' AND coalesce(r.error,'')=''
+    let (terminal, non_question, status, state): (_, _, String, String) = db.query_row(
+        "SELECT e.position,coalesce(json_type(e.content_json,'$.offers_choice'),'false')='false',
+                r.status,json_extract(e.content_json,'$.state')
+         FROM runs r JOIN entries e ON e.session_id=r.session_id AND e.run_id=r.run_id
+         WHERE r.session_id=?1 AND r.run_id=?2
            AND e.entry_type='run_terminal' AND json_extract(e.content_json,'$.run_id')=?2
-           AND json_extract(e.content_json,'$.state')='completed'
-           AND json_extract(e.content_json,'$.error') IS NULL
-           AND json_extract(e.content_json,'$.truncation') IS NULL
-           AND json_extract(e.content_json,'$.interruption_cause') IS NULL
+           AND (r.status!='completed' OR (coalesce(r.error,'')=''
+                AND json_extract(e.content_json,'$.error') IS NULL
+                AND json_extract(e.content_json,'$.truncation') IS NULL
+                AND json_extract(e.content_json,'$.interruption_cause') IS NULL))
            AND e.position=(SELECT max(position) FROM entries WHERE session_id=?1 AND run_id=?2 AND entry_type IN ('run_started','run_terminal','run_stop_requested'))",
-        params![session,work.run], |r| Ok((r.get(0)?,r.get(1)?))).ok()?;
+        params![session,work.run], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).ok()?;
+    // Agent sqlite_store::transcript normalizes marker states in the runs
+    // index. Require both facts, not a session badge or a human verdict.
+    let status = match (status.as_str(), state.as_str()) {
+        ("completed", "completed") => "completed",
+        ("failed", "error" | "failed") => "failed",
+        ("interrupted", "incomplete" | "interrupted" | "interrupted_by_restart") => "interrupted",
+        ("cancelled", "cancelled") | ("withdrawn", "cancelled_before_start" | "withdrawn") => {
+            "cancelled"
+        }
+        _ => return None,
+    };
     Some(Run {
         session,
+        cwd,
+        status,
         terminal,
         non_question,
         database,
@@ -267,17 +304,19 @@ fn completed(db: &Connection, work: &Work) -> Option<Run> {
 fn visible(db: &Connection, work: &Work, run: &Run) -> rusqlite::Result<bool> {
     db.prepare_cached(
         "SELECT NOT EXISTS(SELECT 1 FROM agent_delete_outbox WHERE session_id=?1)
+            AND NOT EXISTS(SELECT 1 FROM workspaces WHERE path=?6 AND (deleted_at IS NOT NULL OR archived_at IS NOT NULL))
             AND NOT EXISTS(SELECT 1 FROM runs r LEFT JOIN threads t ON t.id=r.thread_id
               WHERE r.id=?4 AND (t.id IS NULL OR coalesce(nullif(t.agent_session_id,''),t.id)!=?1
-                     OR r.archived_at IS NOT NULL OR r.status!='completed'))
+                     OR r.archived_at IS NOT NULL OR (r.status!=?5 AND NOT
+                        (?5='interrupted' AND r.status IN ('failed','cancelled')))))
             AND NOT EXISTS(SELECT 1 FROM threads t
               LEFT JOIN workspaces w ON w.id=t.workspace_id
               LEFT JOIN thread_sources s ON s.thread_id=t.id
-              WHERE (t.agent_session_id=?1 OR (t.id=?1 AND coalesce(t.agent_session_id,'')=''))
+              WHERE coalesce(nullif(trim(t.agent_session_id),''),t.id)=?1
               AND (t.status!='active' OR t.readonly!=0 OR t.deleted_at IS NOT NULL OR t.archived_at IS NOT NULL
                    OR w.id IS NULL OR w.deleted_at IS NOT NULL OR w.archived_at IS NOT NULL
                    OR (s.thread_id IS NOT NULL AND (s.session_id!=?1 OR s.database_id!=?2 OR s.restore_generation!=?3))))"
-    )?.query_row(params![work.session,run.database,run.generation,work.run],|r|r.get(0))
+    )?.query_row(params![work.session,run.database,run.generation,work.run,run.status,run.cwd],|r|r.get(0))
 }
 
 // store::list_artifacts in workspace mode loads every thread's full bodies.
@@ -500,6 +539,8 @@ fn a_sealed_caption_with_non_text_encoding_cannot_use_legacy_fallback() {
         ),
         request: "print".into(),
         current: true,
+        failed: false,
+        can_write: false,
         build: None,
         binding: None,
     };
@@ -517,7 +558,7 @@ fn a_sealed_caption_with_non_text_encoding_cannot_use_legacy_fallback() {
         SessionEntry::run_terminal(&work.run, "completed", 1, 1, None),
     ]);
     manager.save(&session).unwrap();
-    let run = completed(&db, &work).unwrap();
+    let run = terminal(&db, &work).unwrap();
     assert_eq!(answer(&db, &work, &run).unwrap().text, "Print layout");
     // Leave both the original body and its seal intact. Only the codec is
     // wrong; even a nonempty legacy column must not override the reference.

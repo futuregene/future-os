@@ -34,7 +34,7 @@ The host, not you, can then send the original text and explicitly selected quote
 
 // Keep roles as data inside ONE user message. Never promote quoted content to a
 // system/assistant turn or transmit the handles needed to open the original.
-fn excerpts(input: &Value, key: &str) -> Result<Vec<Value>> {
+pub(super) fn excerpts(input: &Value, key: &str) -> Result<Vec<Value>> {
     items(input, key)?
         .iter()
         .map(|row| {
@@ -138,7 +138,7 @@ fn decode(raw: &str, id: &str, cards: &[Value]) -> Result<(String, Vec<Value>)> 
     Ok((text.to_owned(), selected))
 }
 
-fn future_body(name: &str, content: &str) -> Value {
+pub(super) fn future_body(name: &str, content: &str) -> Value {
     let mut body = json!({"model":name,"stream":false,"messages":[
         {"role":"system","content":SYSTEM}, {"role":"user","content":content}
     ]});
@@ -272,28 +272,31 @@ pub(super) async fn reply<F: Future<Output = Result<()>> + Send>(
             RESPONSE
         })?
     } else {
-        let reference = model.to_owned();
-        let resolve = crate::runtime::run_blocking(move || {
-            let (model, key) =
-                future_agent::ModelRegistry::new().resolve_for_request(&reference)?;
-            if format!("{}/{}", model.provider, model.id) != reference
-                || !model.output.iter().any(|kind| kind == "text")
-            {
-                return None;
-            }
-            ResolvedModelTarget::from_model(&model, key, None, None).ok()
-        });
-        let target = timeout(Duration::from_secs(5), resolve)
-            .await
-            .map_err(|_| UNAVAILABLE)?
-            .map_err(|_| UNAVAILABLE)?
-            .ok_or(UNAVAILABLE)?;
+        let target = resolve(model).await?;
         guard().await?;
         let result = timeout(TIMEOUT, complete(target, content)).await;
         guard().await?;
         result.map_err(|_| UNAVAILABLE)??
     };
     interpret(&raw, &input)
+}
+
+pub(super) async fn resolve(model: &str) -> Result<ResolvedModelTarget> {
+    let reference = model.to_owned();
+    let resolve = crate::runtime::run_blocking(move || {
+        let (model, key) = future_agent::ModelRegistry::new().resolve_for_request(&reference)?;
+        if format!("{}/{}", model.provider, model.id) != reference
+            || !model.output.iter().any(|kind| kind == "text")
+        {
+            return None;
+        }
+        ResolvedModelTarget::from_model(&model, key, None, None).ok()
+    });
+    timeout(Duration::from_secs(5), resolve)
+        .await
+        .map_err(|_| UNAVAILABLE)?
+        .map_err(|_| UNAVAILABLE)?
+        .ok_or_else(|| UNAVAILABLE.into())
 }
 
 async fn complete(target: ResolvedModelTarget, content: String) -> Result<String> {
