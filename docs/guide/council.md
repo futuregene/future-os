@@ -19,7 +19,7 @@ Describe the outcome you want and what is off limits. Leave routine details to y
 
 **How new work runs:** Execution sessions created by Council use safe access with automatic approval: the system sandbox stays on and routine file operations are judged automatically instead of asking you every time. It never turns on full access or changes existing sessions or global approval settings. If the sandbox is unavailable, Council won’t fall back to unrestricted execution; it tells you the work can’t start. Read-only discussion still uses no tools.
 
-**Start here next time:** Tap **Startup** beside Council in the phone conversation list. From **All desktops**, choose **Open Council for all desktops on startup**. With one computer selected you can set up single-computer startup. An existing single-computer choice never expands automatically. The setting is off by default and affects only this phone. On normal launch the original computer must be selected and connected with the same pairing and account. Notifications and work in progress take priority. Opening the dialog doesn’t mark briefs seen.
+**Start here next time:** Tap **Startup** beside Council in the phone conversation list. From **All desktops**, choose **Open Council for all desktops on startup**. With one computer selected you can set up single-computer startup. An existing single-computer choice never expands automatically. The setting is off by default and affects only this phone. On normal launch the original computer must be selected and connected with the same pairing and account. Notifications and work in progress take priority. Opening the dialog doesn’t mark to-dos seen.
 
 The first tour is optional. Replay it with **⋯ → Council guide** in a single computer’s Council on mobile or **?** on desktop. Cards marked **Example** are for practice and send nothing.
 
@@ -28,7 +28,7 @@ The first tour is optional. Replay it with **⋯ → Council guide** in a single
 **Chat** opens by default. Ask “What are the trade-offs?” and then start a different topic without waiting. Each reply links to the message it answers. Follow that link to the original and return to where you were.
 
 - **Quote:** Quote your own messages or Council replies. On desktop, select a passage before choosing Quote. On mobile, swipe or hold a message and tap its quote near the composer to select a passage. Quote up to eight messages from the same project scope and computer. Find older messages by text, date or project.
-- **Open a card:** Review a brief, inspect a specific result or open a project. Opening a card never submits an answer or accepts a delivery. If the record has changed, check the current brief or project instead.
+- **Open a card:** Review a to-do, inspect a specific result or open a project. Opening a card never submits an answer or accepts a delivery. If the record has changed, check the current question or project instead.
 - **Just send your message.** Ask “How is this report structured?” for an answer. A clear request like “Turn this report into a PDF” can start work immediately and may use credits. Say “Just discuss, don’t edit” for discussion only. If Council proposes a task, it waits for confirmation. Older work computers still require confirmation.
 - **Choosing a project is optional.** Use **+** to specify one, quote a message in it, or name it explicitly. Council can ask which project you mean. Independent tasks start in a fresh workspace. The worker receives your original request and chosen quotes, not the entire conversation. Quote a previous plan to carry it forward.
 - **After sending:** A work card links to a task, not proof of completion. Available reply excerpts and results link back to the original message. Messages with local attachments require confirmation; the main model does not receive the files.
@@ -36,10 +36,10 @@ The first tour is optional. Replay it with **⋯ → Council guide** in a single
 
 ## Review several computers on your phone
 
-In the conversation list, choose **All desktops → Council**. With multiple pairings, see chat, briefs, projects and results together. Tap **All computers** to filter or check connections. Projects with the same name stay separate. Open a card for details on its own computer.
+In the conversation list, choose **All desktops → Council**. With multiple pairings, see chat, to-dos, projects and results together. Tap **All computers** to filter or check connections. Projects with the same name stay separate. Open a card for details on its own computer.
 
 - **2+ waiting** means at least two questions. Not every computer has returned a count. Offline or inaccessible does not mean empty, and other computers remain usable. The briefing counts loaded records only.
-- Tap **Review →** to work through briefs from different computers. Check the question and computer before submitting, snoozing or skipping. Use **Open conversation → Back to brief** to keep your place and selection. If a question has changed, return to the overview and refresh. Unconfirmed replies are not resent automatically.
+- Tap **Review →** to answer questions from different computers. Check the question and computer before submitting, snoozing or skipping. Use **Open conversation → Back to question** to keep your place and selection. If a question has changed, return to the overview and refresh. Unconfirmed replies are not resent automatically.
 - Tap **+** at the top right to start work. Choose a destination unless you’ve filtered to one computer. **More → Computer settings** changes only the chosen computer. Use **More → Open one computer** to organize history, browse older records or replay the guide.
 - The phone combines views only. It does not merge projects or share messages, files, permissions or project memory between computers.
 
@@ -47,31 +47,33 @@ In the conversation list, choose **All desktops → Council**. With multiple pai
 
 Try “Compare these two quotes including shipping, but don’t order yet.” The assistant can do the math within existing permissions without asking which quote to read first. A new permission or a material trade-off between price and timing is your call.
 
-- **Briefs** shows completed work, recent results and choices that need you. Creative invitations are optional. You don’t need to inspect each conversation. Work still running is not here; it lives in **Running**.
+- **To-dos** lists questions, decisions and permission requests. Invitations are optional. Find completed work in **Results** and active work in **Running**.
 - **Running** shows the number of active conversations in the center. Select a planet to inspect its conversation. For activity and controls, click the center on desktop or tap **Details and receipts** on mobile. On desktop, hovering over a planet or moving keyboard focus into the orbit pauses the animation. The planets stay still when reduced motion is on.
 - **Projects** brings work, materials and decisions for one goal together.
 - **Results** keeps deliveries, versions, evidence and previews available even after you read them. Reply excerpts and previews without a delivery are separate. They need no mandatory sign-off and are not proof that a check passed. Scroll down to load older results automatically. The combined phone view covers loaded records from connected computers. Open the original computer to scroll further back.
 
-## Read Today and answer a brief
+## Check your to-dos and answer questions
+
+**Today’s to-dos** counts loaded questions awaiting your reply (including invitations) and permission requests. It excludes snoozed questions, queued auto-replies and deliveries. To find older conversations or pinned notes, open **All to-dos** for one computer and select **History**.
 
 **Start with Decision cards.** Read the status and project on each card. Invitations ask you to join in. Verified items need no reply. On the phone’s combined board, all cards share one background. A soft green badge marks decisions, and warm text flags permission requests or issues. An ended run alone is not a verified result. Review permissions separately in the original conversation.
 
-- **Desktop and remote desktop:** Today puts decisions, the two latest deliveries and invitations in one grid. **View result** opens that version without asking for a reply. Switch to **Compact list** to scan more items, or choose **Card grid** to switch back. Open a card for the full text. **Review one by one** takes you through human choices, not queued auto-replies. Open an auto-reply card separately to inspect it.
-- **Phone:** Start in one column. In a single computer’s **All items**, choose **Grid** when screen width and text size allow. The combined briefing reminds you to check the computer’s name. After hiding the tip, tap the question mark there to see it again.
+- **Desktop and remote desktop:** Questions with deadlines come first. Permission requests appear separately. Switch to **Compact list** to scan more items, or choose **Card grid** to switch back. Open a card for the full text. **Review one by one** takes you through human choices, not queued auto-replies. Open an auto-reply card separately to inspect it.
+- **Phone:** Start in one column. In a single computer’s **All to-dos**, choose **Grid** when screen width and text size allow. The combined briefing reminds you to check the computer’s name. After hiding the tip, tap the question mark there to see it again.
 
-The phone’s **waiting** number counts pending questions in the latest hint, not unread items. A **green dot** means this device hasn’t shown at least one of them. Scroll to see individual cards. Opening the list doesn’t clear offscreen cards on current hosts. **Mark all briefs seen** includes filtered briefs in the current snapshot. Neither action sends an answer.
+The phone’s **waiting** number counts pending questions in the latest hint, not unread items. A **green dot** means this device hasn’t shown at least one of them. Scroll to see individual cards. Opening the list doesn’t clear offscreen cards on current hosts. **Mark all to-dos seen** includes filtered to-dos in the current snapshot. Neither action sends an answer.
 
-1. Open a brief (**Review and reply** on desktop). Check the project, original request, deadline if shown and options. On the phone, expand **Background and project details** if needed. For more context, open the conversation and use **Back to brief**. If the question changed, review it again rather than reusing an old answer.
+1. Open a to-do (**Review and reply** on desktop). Check the project, original request, deadline if shown and options. On the phone, expand **Background and project details** if needed. For more context, open the conversation and use **Back to question**. If the question changed, review it again rather than reusing an old answer.
 2. Try any estimate. Changing a print run can change which printer costs less. Check the source and assumptions; changing the quantity doesn’t choose a printer or place an order. Add the quantity to your note if it matters.
 3. Choose, add a note if needed, check the recipient and submit. Or snooze the question. Handle tool approvals separately in the source conversation.
 
-To see what the assistant decided for you, check the activity records under **Running**. **Sent means handed off, not finished.** The inbox checks active work first and revisits older conversations in batches. Updates can lag. For missing items, refresh, page through **All** or the project, or open the source. Search and filters cover loaded records only. Older hosts may mark a whole list seen or lack paging.
+To see what the assistant decided for you, check the activity records under **Running**. **Sent means handed off, not finished.** The inbox checks active work first and revisits older conversations in batches. Updates can lag. For missing items, refresh, page through **All to-dos** or the project, or open the source. Search and filters cover loaded records only. Older hosts may mark a whole list seen or lack paging.
 
 ## Start work and find it again
 
 Try “Make a weekend camping checklist, grouped by purpose.” You don’t have to create a project or choose a model first.
 
-- **Phone:** In the combined view, tap **+** at the top right. In a single computer’s Council, type at the bottom of Briefs or Projects and tap the arrow. Results and Running hide the input but keep your draft when you return. Write what you need and tap **Send** directly; you don’t have to choose a project or a mode first.
+- **Phone:** In the combined view, tap **+** at the top right. In a single computer’s Council, type at the bottom of To-dos or Projects and tap the arrow. Results and Running hide the input but keep your draft when you return. Write what you need and tap **Send** directly; you don’t have to choose a project or a mode first.
 - **Desktop:** Describe the task and click **Send task**. No project or mode selection is required. Requests from a project page stay in that project. Use **More options** for a workspace, acceptance criteria or references.
 - **Images and files:** For a task or discussion on this computer, click **+**, drop files or paste them. Review the attachments and describe what to do with them. Only the execution conversation receives attachments, not the routing model. Paired computers and notes do not accept local attachments.
 - **Automatic routing:** A configured local model can look up project details, conversation excerpts and shareable memory. Otherwise, an authorized Decider can use the cleaned request, project names and conversation titles for account credits. With neither available, Council uses explicit wording and matches project names. Say “just save a note”, “just discuss” or “don’t change anything yet” to limit the action. If a decision is unclear, edit the saved draft and send again.
@@ -108,9 +110,9 @@ From the records in **Running**, open progress to see the request, acceptance cr
 
 Only one note can wait at a time. Cancel it before forwarding. Follow-ups may incur model charges; tool-free work stays tool-free. If a question needs answering, the environment changes, a day passes or delivery is uncertain, check the original conversation rather than submitting again. **Recorded, delivered, ended and verified mean different things.**
 
-## Optional: have AI review new briefs
+## Optional: configure AI replies
 
-Council automatically selects a suitable Future reviewer and shows the scope and daily review limit without requiring configuration. Without an eligible reviewer, automatic replies stay off. Existing limits and single-project grants do not expand on upgrade. Only eligible new Council assignments qualify, not old briefs. All-project review skips paused projects and work you lead or explore together.
+Council automatically selects a suitable Future reviewer and shows the scope and daily review limit without requiring configuration. Without an eligible reviewer, automatic replies stay off. Existing limits and single-project grants do not expand on upgrade. Only eligible new Council assignments qualify, not old questions. All-project review skips paused projects and work you lead or explore together.
 
 - **Suggest only:** You decide whether to edit and send. Copying a suggestion doesn’t send it.
 - **Formatting only:** Council may answer exact report length or layout choices. The follow-up has no tools.
