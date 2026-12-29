@@ -412,7 +412,7 @@ it("shows host aggregates but only quotes traceable current project sources, nev
   expect(sources.textContent).toContain("Results: 15");
   expect(sources.textContent).toContain(entry.title);
   expect(sources.textContent).not.toContain("Private body");
-  expect(sources.textContent!.match(/Indexing/g)).toHaveLength(1);
+  expect(sources.textContent).not.toContain("Indexing");
   expect(node.querySelectorAll(".cc-project-sources button")).toHaveLength(1);
   await tap(".cc-project-sources button");
   expect(element(".cc-layer:not([hidden]) > .cc-scroll > .cc-detail h1").textContent).toBe(entry.title);

@@ -258,11 +258,10 @@
   "manual": {
     "new": "New project",
     "create": "Create project",
-    "hint": "Only the name is required. Creating a project won’t scan history. Open the project and choose “Find related conversations” when you’re ready.",
+    "hint": "Only the name is required. You can edit the project agreement later.",
     "find": "Find related conversations",
     "replace": "This will replace the previous suggestions.",
-    "future": "For future conversations, turn on “Organize conversations automatically” in Settings → Council.",
-    "automatic": "Automatic filing is on. Council can add future conversations that clearly match this project."
+    "future": "For future conversations, turn on “Organize conversations automatically” in Settings → Council."
   },
   "scan": {
     "ask": "Find projects in past conversations?",

@@ -48,6 +48,7 @@ WHITELISTED_FILES = [
     "agent/src/prompt/choice.md",
     "agent/src/prompt/computer_use.md",
     "agent/src/prompt/execution.md",
+    "agent/src/rpc/multi_agent.md",
     ".future/cua-p3-android/report.md",
     "host/src/apps/skill.md",
     "host/src/apps/workspace_agents.md",
@@ -366,6 +367,12 @@ class NegativeControlTests(unittest.TestCase):
             "agent/src/prompt/communication.md": "Use `[name](<path>)` or `[notes.txt](<./notes.txt>)`.\n",
         }))
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_multi_agent_prompt_does_not_exempt_the_rpc_directory(self):
+        result = run(build_tree({"agent/src/rpc/notes.md": "# stray\n"}))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("agent/src/rpc/notes.md: markdown file outside docs/", result.stderr)
+        self.assertNotIn("agent/src/rpc/multi_agent.md", result.stderr)
 
     def test_stray_markdown_outside_docs_fails(self):
         result = run(build_tree({"stray.md": "# stray\n"}))

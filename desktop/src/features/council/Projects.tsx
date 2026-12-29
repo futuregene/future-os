@@ -1,7 +1,7 @@
 import type { CouncilProject, CouncilSession } from "@future-os/remote-protocol";
 import type { Desk } from "./navigation";
 import { councilProjectIdeas, councilProjectList } from "@future-os/remote-protocol";
-import { ChevronDown, ChevronUp, FolderPlus, ShieldAlert } from "lucide-react";
+import { ChevronDown, ChevronUp, FolderPlus, Pencil, ShieldAlert } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { formatDateTime } from "../../lib/date";
@@ -135,29 +135,44 @@ export function Projects({ desk }: { desk: Desk }) {
   );
 }
 
-function ProjectForm({ desk, project }: { desk: Desk; project: CouncilProject }) {
+function ProjectForm({ desk, project, close }: { desk: Desk; project: CouncilProject; close: () => void }) {
   const { t } = useTranslation("council");
+  const { board } = desk;
   const { id, revision, name, description, goal, brief, paused } = project;
   const [draft, setDraft] = useState({ name, description, goal, brief, paused });
+  const change = { op: "saveProject", id, revision, ...draft } as const;
+  const disabled = !board.writable || board.locked(change) || !draft.name.trim();
   return (
-    <details>
-      <summary>{t("editProject")}</summary>
-      <div className="cc-stack">
-        <small>{t("revision", { n: revision })}</small>
-        {(["name", "description", "goal", "brief"] as const).map(field => (
-          <label key={field}>
-            {t(field)}
-            <textarea value={draft[field]} rows={field === "name" ? 1 : 3} onChange={e => setDraft({ ...draft, [field]: e.target.value })} />
-          </label>
-        ))}
+    <form
+      className="cc-stack cc-project-form"
+      onSubmit={async (event) => {
+        event.preventDefault();
+        if (disabled)
+          return;
+        const receipt = await board.mutate(change);
+        if (receipt?.status === "saved")
+          close();
+      }}
+    >
+      {(["name", "description", "goal", "brief"] as const).map(field => (
+        <label key={field}>
+          {t(field)}
+          <textarea disabled={board.busy} value={draft[field]} rows={field === "name" ? 1 : 3} onChange={e => setDraft({ ...draft, [field]: e.target.value })} />
+        </label>
+      ))}
+      <div className="cc-row">
         <label>
-          <input type="checkbox" checked={draft.paused} onChange={e => setDraft({ ...draft, paused: e.target.checked })} />
+          <input type="checkbox" disabled={board.busy} checked={draft.paused} onChange={e => setDraft({ ...draft, paused: e.target.checked })} />
           {t("pauseProject")}
         </label>
         <small>{t("pauseHint")}</small>
-        <button type="button" className="cc-primary" disabled={!desk.board.writable || !draft.name.trim()} onClick={() => void desk.board.mutate({ op: "saveProject", id, revision, ...draft })}>{t("save")}</button>
       </div>
-    </details>
+      <div className="cc-row">
+        <small className="cc-grow">{t("revision", { n: revision })}</small>
+        <button type="button" disabled={board.busy} onClick={close}>{t("cancel")}</button>
+        <button type="submit" className="cc-primary" disabled={disabled}>{t("save")}</button>
+      </div>
+    </form>
   );
 }
 
@@ -170,6 +185,7 @@ export function ProjectDetail({ desk, project }: { desk: Desk; project: CouncilP
   const bindings = snapshot.duties.filter(item => item.projectId === id && item.state !== "ended");
   const entries = snapshot.entries.filter(item => item.projectId === id);
   const [selected, setSelected] = useState("");
+  const [editing, setEditing] = useState(false);
   const view = projectStreams(project);
   const stream = view.streams.find(item => item.id === selected);
   const members = stream?.members ?? view.all;
@@ -210,8 +226,12 @@ export function ProjectDetail({ desk, project }: { desk: Desk; project: CouncilP
   return (
     <>
       {paused && <strong className="cc-warn">{t("state.paused")}</strong>}
-      <div className="cc-row">
+      <div className="cc-row cc-project-heading">
         <h1 className="cc-grow">{name}</h1>
+        <button type="button" className="cc-sub cc-end" aria-expanded={editing} disabled={board.busy} onClick={() => setEditing(!editing)}>
+          <Pencil size={15} />
+          {t("editProject")}
+        </button>
         <Confirm
           key={JSON.stringify(removal)}
           label={t("removeProject")}
@@ -225,8 +245,9 @@ export function ProjectDetail({ desk, project }: { desk: Desk; project: CouncilP
         />
       </div>
       {!deletable && <small>{t("notEmpty")}</small>}
-      {(goal || description) && <p>{goal || description}</p>}
-      {brief && (
+      {editing && <ProjectForm key={revision} project={project} desk={desk} close={() => setEditing(false)} />}
+      {!editing && (goal || description) && <p>{goal || description}</p>}
+      {!editing && brief && (
         <details>
           <summary>{t("brief")}</summary>
           <p>{brief}</p>
@@ -237,7 +258,7 @@ export function ProjectDetail({ desk, project }: { desk: Desk; project: CouncilP
       {outputs.map(item => <Row key={item.id} title={item.title} note={item.buildId} onClick={() => desk.go({ kind: "entry", entry: item, projectOutput: true })} />)}
       {supportsStreams && questions}
       {!stream && <ProjectSources project={project} desk={desk} />}
-      {snapshot.decider && desk.discovery && (
+      {!snapshot.autoOrganize && snapshot.decider && desk.discovery && (
         <div className="cc-related cc-row">
           <Confirm
             key={JSON.stringify([revision, snapshot.decider.revision, desk.discovery.data.generation])}
@@ -246,7 +267,7 @@ export function ProjectDetail({ desk, project }: { desk: Desk; project: CouncilP
             disabled={paused || desk.discovery.disabled}
             onConfirm={() => desk.discovery!.run({ action: "restart", projectId: id, projectRevision: revision })}
           />
-          <small className="cc-grow">{t(snapshot.autoOrganize ? "manual.automatic" : "manual.future")}</small>
+          <small className="cc-grow">{t("manual.future")}</small>
         </div>
       )}
       {history}
@@ -270,7 +291,6 @@ export function ProjectDetail({ desk, project }: { desk: Desk; project: CouncilP
           })}
         </details>
       )}
-      <ProjectForm key={`form:${revision}`} project={project} desk={desk} />
     </>
   );
 }
