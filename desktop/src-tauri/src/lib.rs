@@ -1707,6 +1707,13 @@ mod gui {
             // window's `CloseRequested`. Guard them the same way so a running
             // conversation can't be torn down without warning.
             tauri::RunEvent::ExitRequested { api, .. } => {
+                // Rebuilding the main webview destroys the old window for a
+                // moment; prevent the resulting zero-window exit from ending
+                // the process before its replacement is created.
+                if crate::webview2_log::recovery_in_progress() {
+                    api.prevent_exit();
+                    return;
+                }
                 match quit_action(
                     agent_supervisor::on_close_requested(),
                     agent_supervisor::exit_authorized(),

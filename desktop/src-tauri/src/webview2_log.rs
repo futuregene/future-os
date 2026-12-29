@@ -12,9 +12,13 @@
 //! `future_logging::prepare` sets up tracing): the first failure is logged
 //! immediately, then at most one structured summary per
 //! [`SUMMARY_INTERVAL_MS`] carries the number of suppressed repeats, plus one
-//! process-wide snapshot of the main window state. Other records pass through
-//! to `tracing-log`'s `LogTracer` unchanged.
+//! process-wide snapshot of the main window state. A crash also drives a
+//! bounded recovery policy: one in-place reload, then one main-window/webview
+//! rebuild (which starts a fresh WebView2 browser process), then a cooldown
+//! before another episode, logging one structured outcome per action. Other
+//! records pass through to `tracing-log`'s `LogTracer` unchanged.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -23,6 +27,219 @@ use std::time::{Duration, Instant};
 pub(crate) const WRY_PREFIX: &str = "WebView2 error:";
 /// Minimum gap between two emitted lines while the failure keeps repeating.
 pub(crate) const SUMMARY_INTERVAL_MS: u64 = 60_000;
+
+/// Delay before a scheduled recovery action runs, so one failure burst is
+/// handled once and the state snapshot wins the log order.
+pub(crate) const RECOVERY_ACTION_DELAY_MS: u64 = 200;
+/// After requesting a reload, wait for failures to stop before rebuilding.
+pub(crate) const RECOVERY_RELOAD_SETTLE_MS: u64 = 5_000;
+/// After rebuilding the webview, wait before declaring recovery exhausted.
+pub(crate) const RECOVERY_RECREATE_SETTLE_MS: u64 = 5_000;
+/// A quiet gap this long starts a fresh recovery episode.
+pub(crate) const RECOVERY_QUIET_RESET_MS: u64 = 60_000;
+/// Pause between exhausted episodes; keeps retries bounded over a long crash.
+pub(crate) const RECOVERY_EXHAUSTED_COOLDOWN_MS: u64 = 10 * 60_000;
+/// Upper bound on waiting for the destroyed main window to leave Tauri's map.
+pub(crate) const RECOVERY_DESTROY_TIMEOUT_MS: u64 = 2_000;
+
+/// Recovery action chosen by [`RecoveryPolicy`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RecoveryAction {
+    /// Cheap in-place recovery; WebView2 may restart its browser process.
+    Reload,
+    /// Rebuild the main window/webview after a browser-process crash.
+    Recreate,
+}
+
+impl RecoveryAction {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Reload => "reload",
+            Self::Recreate => "recreate",
+        }
+    }
+
+    fn success_outcome(self) -> &'static str {
+        match self {
+            Self::Reload => "requested",
+            Self::Recreate => "rebuilt",
+        }
+    }
+}
+
+/// Bounded recovery log/wake-up emitted by the pure state machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RecoveryEvent {
+    Trigger {
+        action: RecoveryAction,
+        attempt: u32,
+        episode: u32,
+    },
+    Exhausted {
+        episode: u32,
+        total_errors: u64,
+    },
+}
+
+/// Per-process crash recovery policy: a first failure requests one reload;
+/// failures that persist past [`RECOVERY_RELOAD_SETTLE_MS`] request one
+/// main-window rebuild; persistent failures after that are declared exhausted
+/// once, then retry only after [`RECOVERY_EXHAUSTED_COOLDOWN_MS`]. A quiet gap
+/// of [`RECOVERY_QUIET_RESET_MS`] starts a fresh episode. Every branch is
+/// time-bounded (or triggered by a later error), so no task loop can spin.
+#[derive(Debug)]
+pub(crate) struct RecoveryPolicy {
+    last_error_ms: Option<u64>,
+    last_action_ms: Option<u64>,
+    step: u8,
+    exhausted: bool,
+    episode: u32,
+    total_errors: u64,
+}
+
+impl RecoveryPolicy {
+    pub(crate) fn new() -> Self {
+        Self {
+            last_error_ms: None,
+            last_action_ms: None,
+            step: 0,
+            exhausted: false,
+            episode: 0,
+            total_errors: 0,
+        }
+    }
+
+    pub(crate) fn observe(&mut self, now_ms: u64) -> Option<RecoveryEvent> {
+        self.total_errors += 1;
+        let quiet = self
+            .last_error_ms
+            .is_none_or(|last| now_ms.saturating_sub(last) >= RECOVERY_QUIET_RESET_MS);
+        self.last_error_ms = Some(now_ms);
+        if quiet {
+            self.step = 0;
+            self.exhausted = false;
+            self.last_action_ms = None;
+        }
+        match self.step {
+            0 => {
+                self.episode += 1;
+                self.step = 1;
+                self.last_action_ms = Some(now_ms);
+                Some(RecoveryEvent::Trigger {
+                    action: RecoveryAction::Reload,
+                    attempt: 1,
+                    episode: self.episode,
+                })
+            }
+            1 => {
+                let last_action = self.last_action_ms.unwrap_or(now_ms);
+                if now_ms.saturating_sub(last_action) >= RECOVERY_RELOAD_SETTLE_MS {
+                    self.step = 2;
+                    self.last_action_ms = Some(now_ms);
+                    Some(RecoveryEvent::Trigger {
+                        action: RecoveryAction::Recreate,
+                        attempt: 2,
+                        episode: self.episode,
+                    })
+                } else {
+                    None
+                }
+            }
+            2 => {
+                let last_action = self.last_action_ms.unwrap_or(now_ms);
+                let elapsed = now_ms.saturating_sub(last_action);
+                if elapsed
+                    >= RECOVERY_RECREATE_SETTLE_MS.saturating_add(RECOVERY_EXHAUSTED_COOLDOWN_MS)
+                {
+                    self.episode += 1;
+                    self.step = 1;
+                    self.exhausted = false;
+                    self.last_action_ms = Some(now_ms);
+                    Some(RecoveryEvent::Trigger {
+                        action: RecoveryAction::Reload,
+                        attempt: 1,
+                        episode: self.episode,
+                    })
+                } else if elapsed >= RECOVERY_RECREATE_SETTLE_MS && !self.exhausted {
+                    self.exhausted = true;
+                    Some(RecoveryEvent::Exhausted {
+                        episode: self.episode,
+                        total_errors: self.total_errors,
+                    })
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Result of one recovery action, logged once as a bounded structured event.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RecoveryOutcome {
+    pub(crate) action: RecoveryAction,
+    pub(crate) attempt: u32,
+    pub(crate) ok: bool,
+    pub(crate) error: Option<String>,
+    pub(crate) window_present_before: bool,
+    pub(crate) window_present_after: bool,
+    pub(crate) window_visible: Option<bool>,
+}
+
+impl RecoveryOutcome {
+    fn succeeded(
+        action: RecoveryAction,
+        attempt: u32,
+        window_present_before: bool,
+        window_visible: Option<bool>,
+    ) -> Self {
+        Self {
+            action,
+            attempt,
+            ok: true,
+            error: None,
+            window_present_before,
+            window_present_after: true,
+            window_visible,
+        }
+    }
+
+    fn failed(
+        action: RecoveryAction,
+        attempt: u32,
+        error: impl Into<String>,
+        window_present_before: bool,
+        window_present_after: bool,
+        window_visible: Option<bool>,
+    ) -> Self {
+        Self {
+            action,
+            attempt,
+            ok: false,
+            error: Some(error.into()),
+            window_present_before,
+            window_present_after,
+            window_visible,
+        }
+    }
+
+    fn outcome_label(&self) -> &'static str {
+        if self.ok {
+            self.action.success_outcome()
+        } else {
+            "failed"
+        }
+    }
+}
+
+/// Set while the main window is destroyed and rebuilt so an `ExitRequested`
+/// caused by the temporary zero-window gap does not quit the app.
+static RECOVERY_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn recovery_in_progress() -> bool {
+    RECOVERY_IN_PROGRESS.load(Ordering::SeqCst)
+}
 
 /// One accepted failure report.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -110,6 +327,7 @@ impl ErrorThrottle {
 /// them without a global subscriber.
 pub(crate) trait ReportSink: Send + Sync {
     fn report(&self, report: &ThrottleReport);
+    fn recovery(&self, _event: &RecoveryEvent) {}
 }
 
 struct TracingSink;
@@ -127,6 +345,25 @@ impl ReportSink for TracingSink {
         );
         if report.first {
             schedule_state_snapshot();
+        }
+    }
+
+    fn recovery(&self, event: &RecoveryEvent) {
+        match *event {
+            RecoveryEvent::Trigger {
+                action,
+                attempt,
+                episode,
+            } => schedule_recovery(action, attempt, episode),
+            RecoveryEvent::Exhausted {
+                episode,
+                total_errors,
+            } => tracing::warn!(
+                event = "webview2_eval_error_recovery_exhausted",
+                episode,
+                total_errors,
+                "webview2 eval error recovery exhausted after rebuild; errors stay throttled and the next episode waits for cooldown"
+            ),
         }
     }
 }
@@ -184,10 +421,273 @@ fn log_main_window_state() {
 #[cfg(not(feature = "gui"))]
 fn log_main_window_state() {}
 
+#[cfg(feature = "gui")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WindowSnapshot {
+    pub(crate) visible: bool,
+    pub(crate) minimized: bool,
+    pub(crate) maximized: bool,
+    pub(crate) fullscreen: bool,
+    pub(crate) focused: bool,
+    pub(crate) size: Option<tauri::PhysicalSize<u32>>,
+    pub(crate) position: Option<tauri::PhysicalPosition<i32>>,
+    pub(crate) title: Option<String>,
+}
+
+#[cfg(feature = "gui")]
+struct RecreateGuard;
+
+#[cfg(feature = "gui")]
+impl RecreateGuard {
+    fn enter() -> Self {
+        RECOVERY_IN_PROGRESS.store(true, Ordering::SeqCst);
+        Self
+    }
+}
+
+#[cfg(feature = "gui")]
+impl Drop for RecreateGuard {
+    fn drop(&mut self) {
+        RECOVERY_IN_PROGRESS.store(false, Ordering::SeqCst);
+    }
+}
+
+#[cfg(feature = "gui")]
+trait MainWindowDriver {
+    type Window;
+
+    fn main_window(&self) -> Option<Self::Window>;
+    fn snapshot(&self, window: &Self::Window) -> WindowSnapshot;
+    fn reload(&self, window: &Self::Window) -> Result<(), String>;
+    fn destroy(&self, window: &Self::Window) -> Result<(), String>;
+    fn build_main(&self, snapshot: &WindowSnapshot) -> Result<(), String>;
+}
+
+#[cfg(feature = "gui")]
+struct TauriMainWindowDriver<'a, R: tauri::Runtime> {
+    app: &'a tauri::AppHandle<R>,
+}
+
+#[cfg(feature = "gui")]
+impl<R: tauri::Runtime> MainWindowDriver for TauriMainWindowDriver<'_, R> {
+    type Window = tauri::WebviewWindow<R>;
+
+    fn main_window(&self) -> Option<Self::Window> {
+        use tauri::Manager;
+        self.app.get_webview_window("main")
+    }
+
+    fn snapshot(&self, window: &Self::Window) -> WindowSnapshot {
+        WindowSnapshot {
+            visible: window.is_visible().unwrap_or(false),
+            minimized: window.is_minimized().unwrap_or(false),
+            maximized: window.is_maximized().unwrap_or(false),
+            fullscreen: window.is_fullscreen().unwrap_or(false),
+            focused: window.is_focused().unwrap_or(false),
+            size: window.inner_size().ok(),
+            position: window.outer_position().ok(),
+            title: window.title().ok(),
+        }
+    }
+
+    fn reload(&self, window: &Self::Window) -> Result<(), String> {
+        window.reload().map_err(|error| error.to_string())
+    }
+
+    fn destroy(&self, window: &Self::Window) -> Result<(), String> {
+        window.destroy().map_err(|error| error.to_string())
+    }
+
+    fn build_main(&self, snapshot: &WindowSnapshot) -> Result<(), String> {
+        let mut config = self
+            .app
+            .config()
+            .app
+            .windows
+            .iter()
+            .find(|window| window.label == "main")
+            .cloned()
+            .ok_or_else(|| "main window config missing".to_owned())?;
+        // Build hidden, restore geometry/state, then show only if it was
+        // visible before. A tray-hidden crash must not pop the window open.
+        config.visible = false;
+        let window = tauri::WebviewWindowBuilder::from_config(self.app, &config)
+            .and_then(|builder| builder.build())
+            .map_err(|error| format!("main window rebuild failed: {error}"))?;
+        if let Some(size) = snapshot.size {
+            let _ = window.set_size(size);
+        }
+        if let Some(position) = snapshot.position {
+            let _ = window.set_position(position);
+        }
+        if let Some(title) = snapshot.title.as_deref() {
+            let _ = window.set_title(title);
+        }
+        if snapshot.maximized {
+            let _ = window.maximize();
+        }
+        if snapshot.fullscreen {
+            let _ = window.set_fullscreen(true);
+        }
+        if snapshot.visible {
+            let _ = window.show();
+            if snapshot.minimized {
+                let _ = window.minimize();
+            }
+            if snapshot.focused {
+                let _ = window.set_focus();
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(feature = "gui")]
+fn recover_with_driver<D: MainWindowDriver>(
+    driver: &D,
+    action: RecoveryAction,
+    attempt: u32,
+) -> RecoveryOutcome {
+    let Some(window) = driver.main_window() else {
+        return RecoveryOutcome::failed(action, attempt, "main window missing", false, false, None);
+    };
+    let snapshot = driver.snapshot(&window);
+    match action {
+        RecoveryAction::Reload => match driver.reload(&window) {
+            Ok(()) => RecoveryOutcome::succeeded(action, attempt, true, Some(snapshot.visible)),
+            Err(error) => RecoveryOutcome::failed(
+                action,
+                attempt,
+                format!("reload failed: {error}"),
+                true,
+                driver.main_window().is_some(),
+                Some(snapshot.visible),
+            ),
+        },
+        RecoveryAction::Recreate => {
+            let _guard = RecreateGuard::enter();
+            if let Err(error) = driver.destroy(&window) {
+                return RecoveryOutcome::failed(
+                    action,
+                    attempt,
+                    format!("destroy failed: {error}"),
+                    true,
+                    driver.main_window().is_some(),
+                    Some(snapshot.visible),
+                );
+            }
+            let deadline = Instant::now() + Duration::from_millis(RECOVERY_DESTROY_TIMEOUT_MS);
+            while driver.main_window().is_some() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            if driver.main_window().is_some() {
+                return RecoveryOutcome::failed(
+                    action,
+                    attempt,
+                    "main window did not close after destroy",
+                    true,
+                    true,
+                    Some(snapshot.visible),
+                );
+            }
+            match driver.build_main(&snapshot) {
+                Ok(()) if driver.main_window().is_some() => {
+                    RecoveryOutcome::succeeded(action, attempt, true, Some(snapshot.visible))
+                }
+                Ok(()) => RecoveryOutcome::failed(
+                    action,
+                    attempt,
+                    "main window missing after rebuild",
+                    true,
+                    false,
+                    Some(snapshot.visible),
+                ),
+                Err(error) => RecoveryOutcome::failed(
+                    action,
+                    attempt,
+                    format!("rebuild failed: {error}"),
+                    true,
+                    driver.main_window().is_some(),
+                    Some(snapshot.visible),
+                ),
+            }
+        }
+    }
+}
+
+#[cfg(not(feature = "gui"))]
+fn schedule_recovery(action: RecoveryAction, attempt: u32, episode: u32) {
+    let outcome =
+        RecoveryOutcome::failed(action, attempt, "gui feature disabled", false, false, None);
+    log_recovery_outcome(&outcome, episode);
+}
+
+#[cfg(feature = "gui")]
+fn schedule_recovery(action: RecoveryAction, attempt: u32, episode: u32) {
+    let spawned = std::thread::Builder::new()
+        .name("webview2-recovery".to_owned())
+        .spawn(move || {
+            std::thread::sleep(Duration::from_millis(RECOVERY_ACTION_DELAY_MS));
+            let outcome = perform_recovery(action, attempt);
+            log_recovery_outcome(&outcome, episode);
+        });
+    if let Err(error) = spawned {
+        let outcome = RecoveryOutcome::failed(
+            action,
+            attempt,
+            format!("thread spawn failed: {error}"),
+            false,
+            false,
+            None,
+        );
+        log_recovery_outcome(&outcome, episode);
+    }
+}
+
+#[cfg(feature = "gui")]
+fn perform_recovery(action: RecoveryAction, attempt: u32) -> RecoveryOutcome {
+    let Some(app) = crate::gui::APP_HANDLE.get() else {
+        return RecoveryOutcome::failed(
+            action,
+            attempt,
+            "app handle not ready",
+            false,
+            false,
+            None,
+        );
+    };
+    let driver = TauriMainWindowDriver { app };
+    recover_with_driver(&driver, action, attempt)
+}
+
+fn log_recovery_outcome(outcome: &RecoveryOutcome, episode: u32) {
+    let error = outcome.error.as_deref().unwrap_or("");
+    tracing::warn!(
+        event = "webview2_eval_error_recovery",
+        action = outcome.action.as_str(),
+        attempt = outcome.attempt,
+        episode,
+        outcome = outcome.outcome_label(),
+        error,
+        window_present_before = outcome.window_present_before,
+        window_present_after = outcome.window_present_after,
+        window_visible = ?outcome.window_visible,
+        "webview2 eval error recovery: {} {}{}",
+        outcome.action.as_str(),
+        outcome.outcome_label(),
+        if error.is_empty() {
+            String::new()
+        } else {
+            format!(": {error}")
+        }
+    );
+}
+
 /// `log::Log` wrapper installed before tracing is prepared.
 pub(crate) struct WebView2Log {
     inner: Box<dyn log::Log>,
     throttle: Mutex<ErrorThrottle>,
+    recovery: Mutex<RecoveryPolicy>,
     clock: Box<dyn Fn() -> u64 + Send + Sync>,
     sink: Arc<dyn ReportSink>,
 }
@@ -202,6 +702,7 @@ impl WebView2Log {
         Self {
             inner,
             throttle: Mutex::new(ErrorThrottle::new(interval_ms)),
+            recovery: Mutex::new(RecoveryPolicy::new()),
             clock,
             sink,
         }
@@ -218,6 +719,16 @@ impl WebView2Log {
         };
         if let Some(report) = report {
             self.sink.report(&report);
+        }
+        let recovery_event = {
+            let mut recovery = self
+                .recovery
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            recovery.observe(now_ms)
+        };
+        if let Some(event) = recovery_event {
+            self.sink.recovery(&event);
         }
     }
 }
@@ -306,7 +817,7 @@ mod tests {
     }
 
     #[derive(Default)]
-    struct SinkReports(Mutex<Vec<ThrottleReport>>);
+    struct SinkReports(Mutex<Vec<ThrottleReport>>, Mutex<Vec<RecoveryEvent>>);
 
     impl ReportSink for SinkReports {
         fn report(&self, report: &ThrottleReport) {
@@ -314,6 +825,13 @@ mod tests {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .push(report.clone());
+        }
+
+        fn recovery(&self, event: &RecoveryEvent) {
+            self.1
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(*event);
         }
     }
 
@@ -357,6 +875,13 @@ mod tests {
             .clone()
     }
 
+    fn recovery_events(sink: &SinkReports) -> Vec<RecoveryEvent> {
+        sink.1
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
     #[test]
     fn bursts_of_webview2_errors_become_one_line_per_minute() {
         let (logger, inner, sink, clock) = fixture();
@@ -378,6 +903,15 @@ mod tests {
         assert!(
             inner.0.lock().unwrap().is_empty(),
             "collapsed records must not also reach the inner logger"
+        );
+        assert_eq!(
+            recovery_events(&sink),
+            vec![RecoveryEvent::Trigger {
+                action: RecoveryAction::Reload,
+                attempt: 1,
+                episode: 1,
+            }],
+            "a burst must schedule exactly one recovery action"
         );
 
         clock.store(30_000, Ordering::SeqCst);
@@ -445,5 +979,311 @@ mod tests {
         assert_eq!(parse_wry_error("WebView2 error: "), None);
         assert_eq!(parse_wry_error("WebView2 error"), None);
         assert_eq!(parse_wry_error("failed to reload: WebView2 error: x"), None);
+    }
+
+    #[test]
+    fn persistent_errors_request_one_reload_then_one_rebuild_then_pause() {
+        let (logger, _inner, sink, clock) = fixture();
+
+        push_error(&logger, SAMPLE);
+        assert_eq!(
+            recovery_events(&sink),
+            vec![RecoveryEvent::Trigger {
+                action: RecoveryAction::Reload,
+                attempt: 1,
+                episode: 1,
+            }]
+        );
+
+        clock.store(1_000, Ordering::SeqCst);
+        push_error(&logger, SAMPLE);
+        assert_eq!(
+            recovery_events(&sink).len(),
+            1,
+            "errors during the reload settle window must not request another action"
+        );
+
+        clock.store(RECOVERY_RELOAD_SETTLE_MS, Ordering::SeqCst);
+        push_error(&logger, SAMPLE);
+        assert_eq!(
+            recovery_events(&sink).last(),
+            Some(&RecoveryEvent::Trigger {
+                action: RecoveryAction::Recreate,
+                attempt: 2,
+                episode: 1,
+            })
+        );
+
+        clock.store(RECOVERY_RELOAD_SETTLE_MS + 1_000, Ordering::SeqCst);
+        push_error(&logger, SAMPLE);
+        assert_eq!(recovery_events(&sink).len(), 2);
+
+        let exhausted_at = RECOVERY_RELOAD_SETTLE_MS + RECOVERY_RECREATE_SETTLE_MS;
+        clock.store(exhausted_at, Ordering::SeqCst);
+        push_error(&logger, SAMPLE);
+        assert_eq!(
+            recovery_events(&sink).last(),
+            Some(&RecoveryEvent::Exhausted {
+                episode: 1,
+                total_errors: 5,
+            })
+        );
+
+        clock.store(exhausted_at + 1, Ordering::SeqCst);
+        push_error(&logger, SAMPLE);
+        assert_eq!(
+            recovery_events(&sink).len(),
+            3,
+            "exhaustion is reported once, not on every later error"
+        );
+
+        let next_episode_at = RECOVERY_RELOAD_SETTLE_MS
+            + RECOVERY_RECREATE_SETTLE_MS
+            + RECOVERY_EXHAUSTED_COOLDOWN_MS;
+        clock.store(next_episode_at, Ordering::SeqCst);
+        push_error(&logger, SAMPLE);
+        assert_eq!(
+            recovery_events(&sink).last(),
+            Some(&RecoveryEvent::Trigger {
+                action: RecoveryAction::Reload,
+                attempt: 1,
+                episode: 2,
+            }),
+            "a long-lived failure retries only after the cooldown"
+        );
+    }
+
+    #[test]
+    fn quiet_gap_starts_a_new_recovery_episode() {
+        let mut policy = RecoveryPolicy::new();
+        assert_eq!(
+            policy.observe(0),
+            Some(RecoveryEvent::Trigger {
+                action: RecoveryAction::Reload,
+                attempt: 1,
+                episode: 1,
+            })
+        );
+        assert_eq!(policy.observe(1_000), None);
+        assert_eq!(
+            policy.observe(1_000 + RECOVERY_QUIET_RESET_MS),
+            Some(RecoveryEvent::Trigger {
+                action: RecoveryAction::Reload,
+                attempt: 1,
+                episode: 2,
+            }),
+            "a later crash after a quiet gap gets a fresh reload/rebuild budget"
+        );
+    }
+
+    #[cfg(feature = "gui")]
+    static RECOVERY_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    #[cfg(feature = "gui")]
+    fn lock_recovery() -> std::sync::MutexGuard<'static, ()> {
+        RECOVERY_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    #[cfg(feature = "gui")]
+    fn sample_snapshot() -> WindowSnapshot {
+        WindowSnapshot {
+            visible: false,
+            minimized: true,
+            maximized: false,
+            fullscreen: false,
+            focused: false,
+            size: Some(tauri::PhysicalSize::new(1440, 960)),
+            position: Some(tauri::PhysicalPosition::new(10, 20)),
+            title: Some("FutureOS".to_owned()),
+        }
+    }
+
+    #[cfg(feature = "gui")]
+    struct FakeDriver {
+        present: std::cell::Cell<bool>,
+        reload_result: Result<(), String>,
+        destroy_result: Result<(), String>,
+        build_result: Result<(), String>,
+        calls: std::cell::RefCell<Vec<&'static str>>,
+        built_snapshots: std::cell::RefCell<Vec<WindowSnapshot>>,
+        guard_during_build: std::cell::Cell<Option<bool>>,
+    }
+
+    #[cfg(feature = "gui")]
+    impl FakeDriver {
+        fn new(present: bool) -> Self {
+            Self {
+                present: std::cell::Cell::new(present),
+                reload_result: Ok(()),
+                destroy_result: Ok(()),
+                build_result: Ok(()),
+                calls: std::cell::RefCell::new(Vec::new()),
+                built_snapshots: std::cell::RefCell::new(Vec::new()),
+                guard_during_build: std::cell::Cell::new(None),
+            }
+        }
+
+        fn calls(&self) -> Vec<&'static str> {
+            self.calls.borrow().clone()
+        }
+    }
+
+    #[cfg(feature = "gui")]
+    impl MainWindowDriver for FakeDriver {
+        type Window = ();
+
+        fn main_window(&self) -> Option<Self::Window> {
+            self.present.get().then_some(())
+        }
+
+        fn snapshot(&self, _window: &Self::Window) -> WindowSnapshot {
+            self.calls.borrow_mut().push("snapshot");
+            sample_snapshot()
+        }
+
+        fn reload(&self, _window: &Self::Window) -> Result<(), String> {
+            self.calls.borrow_mut().push("reload");
+            self.reload_result.clone()
+        }
+
+        fn destroy(&self, _window: &Self::Window) -> Result<(), String> {
+            self.calls.borrow_mut().push("destroy");
+            if self.destroy_result.is_ok() {
+                self.present.set(false);
+            }
+            self.destroy_result.clone()
+        }
+
+        fn build_main(&self, snapshot: &WindowSnapshot) -> Result<(), String> {
+            self.calls.borrow_mut().push("build");
+            self.guard_during_build.set(Some(recovery_in_progress()));
+            if self.build_result.is_ok() {
+                self.built_snapshots.borrow_mut().push(snapshot.clone());
+                self.present.set(true);
+            }
+            self.build_result.clone()
+        }
+    }
+
+    #[cfg(feature = "gui")]
+    #[test]
+    fn reload_action_reloads_the_main_window_and_reports_it() {
+        let _lock = lock_recovery();
+        let driver = FakeDriver::new(true);
+        let outcome = recover_with_driver(&driver, RecoveryAction::Reload, 1);
+        assert!(outcome.ok, "{outcome:?}");
+        assert_eq!(outcome.action, RecoveryAction::Reload);
+        assert_eq!(outcome.attempt, 1);
+        assert!(outcome.window_present_before);
+        assert!(outcome.window_present_after);
+        assert_eq!(outcome.window_visible, Some(false));
+        assert_eq!(driver.calls(), vec!["snapshot", "reload"]);
+    }
+
+    #[cfg(feature = "gui")]
+    #[test]
+    fn tauri_driver_reloads_a_mock_main_window() {
+        let _lock = lock_recovery();
+        let app = tauri::test::mock_builder()
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .expect("build mock app");
+        let _window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .expect("build mock webview");
+        let driver = TauriMainWindowDriver { app: app.handle() };
+        let outcome = recover_with_driver(&driver, RecoveryAction::Reload, 1);
+        assert!(outcome.ok, "{outcome:?}");
+        assert!(outcome.window_present_before);
+        assert!(outcome.window_present_after);
+    }
+
+    #[cfg(feature = "gui")]
+    #[test]
+    fn tauri_driver_builds_a_replacement_main_window_from_config() {
+        use tauri::Manager;
+
+        let _lock = lock_recovery();
+        let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+        let config = tauri::utils::config::WindowConfig {
+            label: "main".to_owned(),
+            ..Default::default()
+        };
+        context.config_mut().app.windows.push(config);
+        let app = tauri::test::mock_builder()
+            .build(context)
+            .expect("build mock app");
+        let driver = TauriMainWindowDriver { app: app.handle() };
+        let mut snapshot = sample_snapshot();
+        snapshot.visible = true;
+        driver
+            .build_main(&snapshot)
+            .expect("build the replacement main window");
+        assert!(
+            app.get_webview_window("main").is_some(),
+            "rebuild must register a new main window"
+        );
+    }
+
+    #[cfg(feature = "gui")]
+    #[test]
+    fn recreate_action_destroys_waits_builds_and_preserves_a_hidden_window() {
+        let _lock = lock_recovery();
+        let driver = FakeDriver::new(true);
+        let outcome = recover_with_driver(&driver, RecoveryAction::Recreate, 2);
+        assert!(outcome.ok, "{outcome:?}");
+        assert_eq!(outcome.action, RecoveryAction::Recreate);
+        assert_eq!(outcome.attempt, 2);
+        assert!(outcome.window_present_before);
+        assert!(outcome.window_present_after);
+        assert_eq!(outcome.window_visible, Some(false));
+        assert_eq!(driver.calls(), vec!["snapshot", "destroy", "build"]);
+        assert_eq!(driver.guard_during_build.get(), Some(true));
+        assert_eq!(
+            driver.built_snapshots.borrow().as_slice(),
+            std::slice::from_ref(&sample_snapshot())
+        );
+        assert!(
+            !recovery_in_progress(),
+            "the exit-prevention guard must clear after the rebuild"
+        );
+    }
+
+    #[cfg(feature = "gui")]
+    #[test]
+    fn recreate_failure_is_reported_and_clears_the_guard() {
+        let _lock = lock_recovery();
+        let mut driver = FakeDriver::new(true);
+        driver.build_result = Err("no webview".to_owned());
+        let outcome = recover_with_driver(&driver, RecoveryAction::Recreate, 2);
+        assert!(!outcome.ok);
+        assert_eq!(outcome.outcome_label(), "failed");
+        assert!(
+            outcome
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("no webview")),
+            "{outcome:?}"
+        );
+        assert!(outcome.window_present_before);
+        assert!(!outcome.window_present_after);
+        assert_eq!(driver.calls(), vec!["snapshot", "destroy", "build"]);
+        assert!(!recovery_in_progress());
+    }
+
+    #[cfg(feature = "gui")]
+    #[test]
+    fn reload_action_reports_a_missing_main_window_without_touching_it() {
+        let _lock = lock_recovery();
+        let driver = FakeDriver::new(false);
+        let outcome = recover_with_driver(&driver, RecoveryAction::Reload, 1);
+        assert!(!outcome.ok);
+        assert_eq!(outcome.error.as_deref(), Some("main window missing"));
+        assert!(!outcome.window_present_before);
+        assert!(!outcome.window_present_after);
+        assert_eq!(outcome.window_visible, None);
+        assert!(driver.calls().is_empty());
+        assert!(!recovery_in_progress());
     }
 }
