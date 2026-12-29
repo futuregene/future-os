@@ -213,7 +213,7 @@ export function EntryDetail({ c, push, entry, back, artifactId, resumeChat }: Sc
   const blocked = c.blocked(outcomeKey) || !build || !evidence || mismatch || (canBind && !manual && !selected);
   const text = c.journal.drafts[feedback]?.text ?? "";
   const mark = (flag: "seen" | "pinned" | "folded") => void c.send({ op: "mark", id, revision, [flag]: !current?.[flag] });
-  return <Content>
+  return <Content revealEditors>
     {changed && <Text style={s.warn}>{w("版本或状态已变更，保留原稿。请返回查看最新记录。", "Version or status changed. Draft retained. Go back for the current record.")}</Text>}
     <Card>
       <Text style={s.accent}>{project} · {entry.kind === "result" && entry.status === "saved" ? w("助手回复摘录 · 还不是成品", "Run excerpt · not delivered") : `${l[entry.kind]} · ${l[entry.status]}`} · {time(entry.updatedAtMs)}</Text>

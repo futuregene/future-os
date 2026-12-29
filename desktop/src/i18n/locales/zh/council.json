@@ -802,7 +802,7 @@
     "noteCount": "{{n}}/{{max}} 条批注",
     "oldOnly": "旧版本 · 仅可提问",
     "panel": "批注草稿",
-    "drafts": "草稿",
+    "drafts": "已添加的批注",
     "purpose": "合并发送到军机处主会话",
     "ask": "提问",
     "askHint": "只回答问题，不改动成果。",
@@ -811,7 +811,6 @@
     "reviseOld": "切到最新版才能请求修改。",
     "pickPage": "在页面上拖动框选区域，或点击某处添加批注。",
     "pickHtml": "点击报告中的元素添加批注。",
-    "jump": "定位到这条批注",
     "pageLoc": "第 {{page}} 页",
     "htmlLoc": "页面元素",
     "remove": "移除批注 {{n}}",
@@ -840,6 +839,12 @@
     "versionShort": "v{{n}}",
     "versionLabel": "第 {{n}} 版，{{date}}",
     "versionLabelLatest": "第 {{n}} 版，{{date}}，最新",
-    "versionTitle": "第 {{n}} 版，共 {{latest}} 版"
+    "versionTitle": "第 {{n}} 版，共 {{latest}} 版",
+    "general": "通用备注",
+    "generalHint": "补充整体要求，或继续点选上方内容…",
+    "add": "添加",
+    "edit": "编辑批注 {{n}}",
+    "save": "保存",
+    "cancel": "取消"
   }
 }
