@@ -37,6 +37,15 @@ pub(super) struct Model {
     client: Option<LLMClient>,
 }
 
+// Finish the user message with the live request, not a historical proposal,
+// a tool observation or model metadata. Keep a single copy of the request.
+fn encode_input(mut input: Value) -> Result<String> {
+    let fields = input.as_object_mut().ok_or(INVALID)?;
+    let text = fields.shift_remove("text").ok_or(INVALID)?;
+    fields.insert("text".into(), text);
+    Ok(input.to_string())
+}
+
 impl Model {
     pub(super) async fn new(turn: &Turn, input: Value) -> Result<Self> {
         let mut tools: Vec<ToolDef> =
@@ -54,7 +63,7 @@ impl Model {
             client,
             messages: vec![
                 json!({"role":"system","content":format!("{SYSTEM}\n{REPLY_STYLE}")}),
-                json!({"role":"user","content":input.to_string()}),
+                json!({"role":"user","content":encode_input(input)?}),
             ],
         })
     }
@@ -100,7 +109,7 @@ impl Model {
              cannot be verified and ask for missing context. {REPLY_STYLE}"
         )
         .into();
-        self.messages[1]["content"] = input.to_string().into();
+        self.messages[1]["content"] = encode_input(input)?.into();
         Ok(())
     }
 

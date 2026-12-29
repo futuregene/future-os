@@ -88,6 +88,20 @@ async fn repeated_reads_leave_the_final_step_for_a_reply_without_more_authority(
     assert!(sent[4]["tools"].is_array());
     assert!(sent[5].get("tools").is_none());
     assert_eq!(sent[5]["messages"].as_array().unwrap().len(), 2);
+    // Keep the live question after the records, including on the compact step.
+    for request in [&sent[0], &sent[5]] {
+        let input: Value =
+            serde_json::from_str(request["messages"][1]["content"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            input
+                .as_object()
+                .unwrap()
+                .keys()
+                .next_back()
+                .map(String::as_str),
+            Some("text")
+        );
+    }
     let final_input: Value =
         serde_json::from_str(sent[5]["messages"][1]["content"].as_str().unwrap()).unwrap();
     assert_eq!(final_input["dispatchAvailable"], false);
