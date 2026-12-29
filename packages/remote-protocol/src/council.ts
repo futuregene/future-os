@@ -333,6 +333,8 @@ export interface CouncilChat {
   before?: number;
 }
 export interface CouncilSnapshot {
+  /** Status only: the host opens on chat rather than first-run discovery. */
+  chatHome?: true;
   chat?: CouncilChat;
   /** Supports a per-scan request to the work computer’s default model. This does not itself authorize a call. */
   defaultDiscovery?: true;
@@ -454,6 +456,35 @@ export function councilReadPage(scopeId: string, projectId: string | undefined, 
   if (historyPage) input.historyPage = historyPage;
   if (cached?.snapshotTag && cached.scopeId === scopeId && cached.historyPage === historyPage) input.ifSnapshot = cached.snapshotTag;
   return input;
+}
+
+/** A scoped history read can paint the conversation while the host checks
+ * sessions. It is never a cache base, receipt source or permission to send. */
+export async function councilFetchPage(
+  input: Extract<CouncilRequest, { op: 'snapshot' }>,
+  cached: CouncilSnapshot | undefined,
+  read: (request: CouncilRequest) => Promise<CouncilSnapshot>,
+  showChat?: (preview: CouncilSnapshot) => void,
+) {
+  let pending = true;
+  if (showChat && !cached && !input.projectId && !input.historyPage) {
+    const loadChat = async () => {
+      const { signedIn, enabled, scopeId, chat, policy } = await read({ op: 'chatHistory', scopeId: input.scopeId });
+      if (!pending || signedIn !== true || enabled !== true || scopeId !== input.scopeId
+          || !chat || !Array.isArray(chat.messages)) return;
+      // Only the conversation is displayable. Links, receipts, membership
+      // and capabilities must come from the separately verified board.
+      const messages = chat.messages.map(message => ({ ...message, cards: undefined }));
+      showChat({ signedIn, enabled, scopeId, policy, chat: { ...chat, messages }, agentAvailable: false,
+        projects: [], sessions: [], entries: [], receipts: [], duties: [], incidents: [], memories: [], trials: [], models: [] });
+    };
+    void loadChat().catch(() => { /* Optional read: the snapshot owns errors and recovery. */ });
+  }
+  try {
+    return councilResolvePage(input, await read(input), cached);
+  } finally {
+    pending = false;
+  }
 }
 
 export function councilResolvePage(input: Extract<CouncilRequest, { op: 'snapshot' }>, reply: CouncilSnapshot, cached?: CouncilSnapshot) {
