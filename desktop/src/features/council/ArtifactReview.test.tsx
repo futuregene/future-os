@@ -229,7 +229,7 @@ describe("result annotations", () => {
     expect(sent()).toEqual([]);
   });
 
-  it("marks areas and points across pages, edits and removes drafts, and sends one explicit revision batch", async () => {
+  it("marks areas and points across pages, edits and removes drafts, and sends one revision batch by default", async () => {
     const fixture = pagesFixture();
     local.entries = [fixture.entry];
     local.chat = chat();
@@ -295,15 +295,13 @@ describe("result annotations", () => {
     await click(labels.addNote);
     await setValue(find(".cc-review-general"), "Use consistent units throughout.");
 
-    // Explicit Request revision mode.
     const revise = [...container.querySelectorAll("label")].find(label => label.textContent?.includes(labels.revise))!.querySelector("input")!;
-    await act(async () => revise.click());
     expect(revise.checked).toBe(true);
     const expectedNotes = [
       { page: 1, x: 0.25, y: 0.2, width: 0.25, height: 0.3, quote: "", comment: "Clarify the scope on page 1." },
       { page: 2, x: 0, y: 0, width: 1, height: 1, quote: "", comment: "Add page 2 total." },
     ];
-    const expectedText = `${councilReviewText(expectedNotes, "revise", false)}\n\nOverall: Use consistent units throughout.`;
+    const expectedText = `${councilReviewText(expectedNotes, "revise", false, fixture.latestPreview.title, 2)}\n\nOverall: Use consistent units throughout.`;
     await act(async () => button(labels.sendRevise.replace("{{n}}", "2")).click());
     await vi.waitFor(() => expect(chats).toHaveLength(1));
     expect(chats[0]).toMatchObject({
@@ -323,9 +321,9 @@ describe("result annotations", () => {
         notes: expectedNotes,
       },
     });
-    expect(expectedText).toContain("Revise this result using these notes. Keep the original version.");
-    expect(expectedText).toContain("1. Page 1 (25%, 20%) · Clarify the scope on page 1.");
-    expect(expectedText).toContain("2. Page 2 · Add page 2 total.");
+    expect(expectedText).toContain("Quarterly briefing.pdf · V2");
+    expect(expectedText).toContain("1. Page 1 (25%, 20% → 50%, 50%) · Clarify the scope on page 1.");
+    expect(expectedText).toContain("2. Page 2 (whole page) · Add page 2 total.");
     // Sending returns to chat and clears the delivered draft.
     await vi.waitFor(() => expect(container.querySelector("[data-testid=\"council-chat\"]")).not.toBeNull());
   });
@@ -355,7 +353,7 @@ describe("result annotations", () => {
     expect(find(".cc-result-toggle").getAttribute("aria-expanded")).toBe("false");
     await setValue(find(".cc-review-general"), "Please check this total.");
     await click(labels.addNote);
-    const sendButton = button(labels.sendAsk.replace("{{n}}", "1"));
+    const sendButton = button(labels.sendRevise.replace("{{n}}", "1"));
     await act(async () => sendButton.click());
     expect(sendButton.textContent).toContain(labels.sending);
     expect(sendButton.disabled).toBe(true);
@@ -363,7 +361,7 @@ describe("result annotations", () => {
     await vi.waitFor(() => expect(container.querySelector("[role=\"alert\"].cc-arev-error")?.textContent).toBe(labels.rejected));
     expect(find(".cc-arev-note").textContent).toContain("Please check this total.");
     expect(attempts).toBe(1);
-    await click(labels.sendAsk.replace("{{n}}", "1"));
+    await click(labels.sendRevise.replace("{{n}}", "1"));
     await vi.waitFor(() => expect(attempts).toBe(2));
     await vi.waitFor(() => expect(container.querySelector("[data-testid=\"council-chat\"]")).not.toBeNull());
   });
@@ -432,7 +430,7 @@ describe("result annotations", () => {
     expect(chats[0]).toMatchObject({
       op: "chat",
       projectId: "store",
-      text: councilReviewText(expectedNotes, "ask", false),
+      text: councilReviewText(expectedNotes, "ask", false, fixture.oldPreview.title, 1),
       review: {
         mode: "ask",
         workId: "briefing-v1",
@@ -548,12 +546,13 @@ describe("result annotations", () => {
       chats.push(input);
       return { ...view, receipt: { requestId: input.requestId, status: "saved" } };
     };
+    await tap(".cc-arev-modes label:first-child input");
     await click(labels.sendAsk.replace("{{n}}", "1"));
     await vi.waitFor(() => expect(chats).toHaveLength(1));
     expect(chats[0]).toMatchObject({
       op: "chat",
       projectId: "issue",
-      text: councilReviewText([{ ...anchor, comment: "Please check this number." }], "ask", false),
+      text: councilReviewText([{ ...anchor, comment: "Please check this number." }], "ask", false, "Web briefing", 1),
       review: {
         mode: "ask",
         workId: "web-brief",

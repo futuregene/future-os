@@ -124,7 +124,7 @@ function Reader({ c, entry, preview, resumeChat }: Props) {
   async function submit(mode: "ask" | "revise") {
     if (!active || !complete || busy || !chat || !c.live() || (mode === "revise" && !canRevise)) return;
     setSending(true); setFailed(false);
-    const batch = councilReviewBatch(notes, general, index + 1, mode, w("zh", "en") === "zh");
+    const batch = councilReviewBatch(notes, general, index + 1, mode, w("zh", "en") === "zh", preview.title, entry.series?.number ?? 1);
     const receipt = await c.send({ op: "chat", revision: chat.revision, automatic: true, routing: true, projectId: entry.projectId,
       text: batch.text,
       review: { mode, workId: entry.id, revision: entry.revision, runId: preview.runId, artifactId: preview.id, digest: preview.digest, notes: batch.notes } }, key);
