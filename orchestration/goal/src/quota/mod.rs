@@ -23,6 +23,7 @@
 
 pub mod decision_summary;
 pub mod error_codes;
+pub mod evaluation;
 pub mod slot_accounting;
 pub mod stall_repair;
 pub mod usage_summary;
