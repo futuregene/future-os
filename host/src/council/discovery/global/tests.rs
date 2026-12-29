@@ -139,6 +139,28 @@ fn only_clean_short_evidence_and_complete_unique_answers() {
 }
 
 #[test]
+fn review_accepts_one_fenced_json_object_but_no_extra_content() {
+    let first = doc(1);
+    let docs = [&first];
+    let body = r#"{"projects":[["Orchard",""]],"by_id":{"1":1}}"#;
+    let fenced = format!("```json\n{body}\n```");
+    for answer in [&fenced, &format!(" ```\r\n{body}\r\n```\n")] {
+        assert_eq!(decode(answer, &docs).unwrap().groups[0].name, "Orchard");
+    }
+    for answer in [
+        format!("notes\n{fenced}"),
+        format!("{fenced}\n{body}"),
+        format!("{fenced}\n{fenced}"),
+        fenced.replace("json", "text"),
+        fenced.replace("\"1\":1", "\"1\":1,\"1\":0"),
+        fenced.replace("Orchard", "/tmp/path"),
+        format!("```json\n{body}"),
+    ] {
+        assert!(decode(&answer, &docs).is_none(), "{answer}");
+    }
+}
+
+#[test]
 fn generic_slots_defer_without_renumbering_or_relaxing_validation() {
     let docs = (1..=4).map(doc).collect::<Vec<_>>();
     let inputs = docs.iter().collect::<Vec<_>>();

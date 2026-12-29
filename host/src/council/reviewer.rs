@@ -6,7 +6,7 @@ use rusqlite::{params, OptionalExtension};
 
 mod boundary;
 mod critic;
-pub(super) use critic::{chat_content, completion_text, post_chat};
+pub(super) use critic::{completion_text, post_chat};
 mod habits;
 mod insights;
 #[cfg(test)]

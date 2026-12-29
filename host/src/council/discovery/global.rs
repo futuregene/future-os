@@ -123,6 +123,19 @@ struct Answer {
 }
 
 fn decode(text: &str, docs: &[&planner::Input]) -> Option<planner::Plan> {
+    // Some providers wrap even a JSON-only answer. Accept one complete fence,
+    // never extract a substring from prose or reserialize away duplicate keys.
+    let text = text.trim();
+    let text = if text.starts_with("```") {
+        let (open, rest) = text.split_once('\n')?;
+        let (body, close) = rest.rsplit_once('\n')?;
+        if !matches!(open.trim_end(), "```json" | "```") || close != "```" {
+            return None;
+        }
+        body
+    } else {
+        text
+    };
     let Answer { projects, by_id } = serde_json::from_str(text).ok()?;
     if by_id.len() != docs.len() || projects.len() > docs.len() {
         return None;
@@ -309,7 +322,8 @@ async fn ask(
         || check(who, generation, revision),
     )
     .await?;
-    reviewer::chat_content(&bytes)
+    // As with non-platform adapters, decode() validates the entire payload.
+    reviewer::completion_text(&bytes)
 }
 
 // Use the Agent's native protocol adapter and provider-specific credentials.
