@@ -54,14 +54,20 @@ afterEach(async () => {
   await i18n.changeLanguage("en");
 });
 
-it("moves live sessions, pinned work and its in-flight reply off both brief walls without hiding a previous run", async () => {
+it("excludes live work from to-dos and history, keeping a pinned previous run in history", async () => {
   const work = { id: "work", sessionId: running.id, runId: running.runId, status: "accepted", kind: "work", pinned: true, revision: 1, title: "Active assignment", text: "draft", updatedAtMs: 42 } as const;
   snapshot.entries = [work, { ...work, kind: "result", id: "reply", sourceId: work.id, title: "Unfinished reply", status: "saved" }, { ...work, id: "old", runId: "previous", title: "Saved history" }];
   await render();
   expect(find(".cc-today [data-tip=activity]")).toBeNull();
-  expect(find(".cc-board").textContent).toContain("Saved history");
+  expect(find(".cc-board").textContent).not.toContain("Saved history");
   expect(find(".cc-board").textContent).not.toMatch(/Active assignment|Unfinished reply/);
   await click(".cc-wall-tools button");
+  expect(find(".cc-grid").textContent).not.toMatch(/Trail guide|Active assignment|Unfinished reply|Saved history/);
+  const filter = node.querySelector<HTMLSelectElement>(`select[aria-label="${en.filter}"]`)!;
+  await act(async () => {
+    filter.value = "records";
+    filter.dispatchEvent(new Event("change", { bubbles: true }));
+  });
   expect(find(".cc-grid").textContent).not.toMatch(/Trail guide|Active assignment|Unfinished reply/);
   expect(find(".cc-grid").textContent).toContain("Saved history");
   await click(tab);

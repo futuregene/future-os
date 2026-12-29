@@ -66,7 +66,7 @@ export function useSource({ desktopId, fleetPairId, remote, onOpenSession, rende
     } catch { finish(visit, true); }
   }
   const returnAction = <View style={{ backgroundColor: ink.wash }}>
-    <Action label={brief ? w("返回奏折", "Back to brief") : w("返回军机处", "Back to Council")} testID="return-to-brief" onPress={() => {
+    <Action label={brief ? w("返回待办", "Back to question") : w("返回军机处", "Back to Council")} testID="return-to-brief" onPress={() => {
       if (!target || opening.current !== target) return;
       Keyboard.dismiss();
       if (match && fleetPairId === undefined) remote.closeConversation();

@@ -112,6 +112,7 @@ test("choosing does not send; explicit submit preserves the authoritative questi
 
 test("a version-bound feedback record is not a work request or verification", async () => {
   await mount(createElement(CouncilScreen, props));
+  await tab(2);
   const result = tree.root.findAllByType(Card).find(x => x.findAllByType(Text).some(t => t.props.children === "Spring page proofs"))!;
   await act(async () => result.props.onPress());
   await act(async () => field("Feedback · r3").props.onChangeText("page two"));
@@ -134,6 +135,7 @@ test("the global input is only a local draft until a reviewed one-time assignmen
 
 test("a missing preview can be requested from the original conversation without claiming a verification", async () => {
   await mount(createElement(CouncilScreen, props));
+  await tab(2);
   const result = tree.root.findAllByType(Card).find(x => x.findAllByType(Text).some(t => t.props.children === "Spring page proofs"))!;
   await act(async () => result.props.onPress());
   await press("Draft a preview request");
@@ -408,8 +410,7 @@ test("two independent previews can be compared; only the chosen digest and ID ar
   const alert = jest.spyOn(AppAlert, "alert").mockImplementation(() => {});
   setupProof(false);
   await mount(createElement(CouncilScreen, props));
-  await press("All items");
-  await openCard("Spring page proofs");
+  await tab(2); await openCard("Spring page proofs");
   expect(messages()).toContain("No build recorded");
   expect(api.mock.calls).toHaveLength(2);
   api.mockResolvedValueOnce({ ...response, preview: a }).mockResolvedValueOnce({ ...response, preview: b });
@@ -437,7 +438,7 @@ test("a bound build needs the same preview and digest before verification; a dif
   const alert = jest.spyOn(AppAlert, "alert").mockImplementation(() => {});
   setupProof(true);
   await mount(createElement(CouncilScreen, props));
-  await openCard("Spring page proofs");
+  await tab(2); await openCard("Spring page proofs");
   await press("Record delivery and verification (optional)");
   await act(async () => field("Evidence and environment").props.onChangeText("Proof checked"));
   expect(action("Record outcome").props.disabled).toBe(true);
@@ -508,7 +509,7 @@ test("the host selector stays single-line with separation and a 48pt target; a r
   expect(StyleSheet.flatten(host.props.style)).toMatchObject({ minHeight: 48, minWidth: 48 });
   expect(StyleSheet.flatten(host.props.style).marginLeft).toBeGreaterThan(0);
   expect(host.findByType(Text).props.numberOfLines).toBe(1);
-  await openCard("Spring page proofs");
+  await tab(2); await openCard("Spring page proofs");
   const link = action("Open source conversation and files").props.onPress;
   await act(async () => link());
   expect(props.onOpenSession).toHaveBeenCalledWith("press");
@@ -537,7 +538,7 @@ test("a saved excerpt with a missing source does not claim delivery or open a di
   const original = response.entries[0]!;
   response.entries = [{ ...original, status: "saved", kind: "result", buildId: undefined, sessionId: "missing" }];
   await mount(createElement(CouncilScreen, props));
-  await press("All items"); await openCard(original.title);
+  await press("All to-dos"); await press("History"); await openCard(original.title);
   expect(messages()).toContain("Run excerpt · not delivered");
   expect(messages()).toContain("No separate preview");
   expect(action("Record outcome")).toBeUndefined();

@@ -1,7 +1,7 @@
 import type { CouncilChatCard, CouncilChatMessage, CouncilChatQuote } from "@future-os/remote-protocol";
 import { useState } from "react";
 import { PanResponder, Pressable, Text, TextInput, View } from "react-native";
-import { Bookmark, Check, ChevronRight, CornerUpLeft, FileText, Folder, MessagesSquare, PackageOpen, Quote, ScrollText, Send } from "lucide-react-native";
+import { Bookmark, Check, ChevronRight, CornerUpLeft, FileText, Folder, MessagesSquare, PackageOpen, Quote, ListTodo, Send } from "lucide-react-native";
 import { Action, useInk, useStyles, useWords } from "./ui";
 
 export function ChatRow({ message, messages, selected, highlighted, host, quote, open, jump }: {
@@ -23,7 +23,7 @@ export function ChatRow({ message, messages, selected, highlighted, host, quote,
   if (message.replyTo && !links.some(q => q.id === message.replyTo)) links.unshift({ id: message.replyTo });
   const types = {
     project: [Folder, w("项目", "Project")], session: [MessagesSquare, w("会话", "Conversation")],
-    result: [PackageOpen, w("成果", "Result")], brief: [ScrollText, w("奏折", "Brief")],
+    result: [PackageOpen, w("成果", "Result")], brief: [ListTodo, w("待办", "To-do")],
     memory: [Bookmark, w("记忆", "Memory")], work: [FileText, w("工作", "Work")],
     delegate: [Send, w("核对委托", "Review delegation")],
   } as const;

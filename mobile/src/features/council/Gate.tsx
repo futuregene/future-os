@@ -98,7 +98,7 @@ export function CouncilEntryPoint({ desktopId, onOpen, onStartup, shortcut, comp
   const dot = unread === status;
   const count = keys.length;
   const pending = count ? w(`${count} 待答`, `${count} waiting`) : undefined;
-  const label = [dot ? w("军机处，有新奏折", "Council, new briefs") : w("军机处", "Council"), pending, target].filter(Boolean).join(" · ");
+  const label = [dot ? w("军机处，有新待办", "Council, new to-dos") : w("军机处", "Council"), pending, target].filter(Boolean).join(" · ");
   return <View testID="council-home-entry" style={[s.row, { gap: 0, marginHorizontal: 16, borderRadius: 14, backgroundColor: c.wash }]}>
     <Pressable accessibilityRole="button" testID="open-council" onPress={() => onOpen(desktopId)} accessibilityLabel={label}
       style={({ pressed }) => [s.row, s.fill, { minHeight: 48, gap: 6, paddingLeft: 10, paddingRight: 5 }, pressed && s.pressed]}>

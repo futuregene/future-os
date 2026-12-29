@@ -45,7 +45,7 @@ test("one row counts per reader, including equal names and equal keys, and only 
   await mount(entry());
   expect(api.mock.calls).toEqual([["peer", { op: "status" }], ["mac", { op: "status" }]]);
   expect(tree.root.findAll(node => node.props.testID === "open-council" && typeof node.props.onPress === "function")).toHaveLength(1);
-  expect(label()).toBe("Council, new briefs · 2 waiting · 2 desktops · 1 · Studio · 2 · Studio");
+  expect(label()).toBe("Council, new to-dos · 2 waiting · 2 desktops · 1 · Studio · 2 · Studio");
   expect(get("council-new-briefs")).toBeDefined();
   expect(get("council-waiting")!.props.children).toBe("2 waiting");
   expect(row().findAllByType(ChevronRight)).toHaveLength(1);
@@ -81,7 +81,7 @@ test.each(["offline", "standby", "revoked", "unsupported", "failed", "disabled",
     await saveStartup(peerKey, true);
     await saveStartup(selectedKey, true);
     await mount(entry());
-    expect(label()).toBe("Council, new briefs · 1+ waiting · 1/2 desktops · Laptop");
+    expect(label()).toBe("Council, new to-dos · 1+ waiting · 1/2 desktops · Laptop");
     expect(get("council-startup-shortcut")).toBeUndefined();
     expect(get("council-new-briefs")).toBeDefined();
     expect(props.onStartup.mock.calls).toEqual(["failed", "disabled", "signed out"].includes(state) ? [["mac", "pair", undefined]] : []);
@@ -106,7 +106,7 @@ test("missing hints are unknown, not empty; a verified legacy host still opens",
   api.mockImplementation(async id => ({ ...response, briefKeys: id === "peer" ? [] : ["a"] }));
   peer.desktopSettingsRevision++; selected.desktopSettingsRevision++;
   await rerender(); await flush();
-  expect(label()).toBe("军机处，有新奏折 · 1 待答 · 2 台电脑 · Laptop · Studio");
+  expect(label()).toBe("军机处，有新待办 · 1 待答 · 2 台电脑 · Laptop · Studio");
   api.mockImplementation(async () => ({ ...response, briefKeys: [] }));
   selected.desktopSettingsRevision++;
   await rerender(); await flush();
@@ -214,7 +214,7 @@ test("a disk failure cannot opt in or suppress the other reader's dot", async ()
   const read = AsyncStorage.getItem.bind(AsyncStorage);
   jest.spyOn(AsyncStorage, "getItem").mockImplementation(key => key.startsWith(selectedKey) ? Promise.reject(new Error("disk")) : read(key));
   await mount(entry());
-  expect(label()).toBe("Council, new briefs · 2 waiting · 2 desktops · Laptop · Studio");
+  expect(label()).toBe("Council, new to-dos · 2 waiting · 2 desktops · Laptop · Studio");
   expect(props.onStartup.mock.calls).toEqual([["mac", "pair", undefined]]);
 });
 

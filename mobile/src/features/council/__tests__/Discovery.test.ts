@@ -522,7 +522,7 @@ test("an offline scan lets the user read Today; no timer or late poll can force 
   response.discovery = scan("running"); await mount(screen());
   const poll = pending(); await tick();
   mockRemote.desktopOnline = mockRemote.desktopReadable = false;
-  await update(); await flush(); await press("Go to Today");
+  await update(); await flush(); await press("Open To-dos");
   await act(async () => poll.resolve({ ...response, discovery: ready })); await tick(3000);
   expect(messages()).not.toContain("Iris"); expect(messages()).not.toContain("Notes for Iris"); expect(requests()).toHaveLength(1);
   expect(has("council-generating")).toBe(false);

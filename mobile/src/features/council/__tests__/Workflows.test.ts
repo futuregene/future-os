@@ -148,7 +148,7 @@ test("a question replaces all outcome controls only on its own work and keeps fe
   const work = response.entries[0]!;
   work.sessionId = "cover";
   response.sessions[0]!.runId = work.runId;
-  await mount(screen()); await openCard("Spring page proofs");
+  await mount(screen()); await tab(2); await openCard("Spring page proofs");
   expect(action("Record outcome")).toBeUndefined();
   expect(action("Rework")).toBeUndefined();
   expect(action("Open source conversation and files").props.disabled).toBeFalsy();
@@ -174,7 +174,7 @@ test.each(["project", "run", "session", "unassigned", "ambiguous"])("an unrelate
   if (reason === "session") entry.sessionId = "press";
   if (reason === "unassigned") { delete entry.projectId; response.projects[0]!.sessionIds = []; }
   if (reason === "ambiguous") response.projects.push({ ...response.projects[0]!, id: "duplicate" });
-  await mount(screen()); await openCard("Spring page proofs");
+  await mount(screen()); await tab(2); await openCard("Spring page proofs");
   await press("Record delivery and verification (optional)"); expect(action("Record outcome")).toBeDefined();
   expect(action("Open question")).toBeUndefined();
 });
@@ -244,7 +244,7 @@ test("changed references and unknown models invalidate suggestions without repla
 });
 
 test("marking and forgetting records never verify the result; manual delivery does not bind a preview", async () => {
-  const confirm = dialogs(); setupProof(false); await mount(screen()); await press("All items"); await openCard("Spring page proofs");
+  const confirm = dialogs(); setupProof(false); await mount(screen()); await tab(2); await openCard("Spring page proofs");
   await press("View project"); await press("Back");
   await press("Record delivery and verification (optional)"); await press("Rework"); await press("Delivered"); await press("Manual delivery without a preview");
   await input("Build ID", "r4"); await input("Evidence and environment", "Saw the proof");
@@ -278,7 +278,7 @@ test("JPEG parsing stops at malformed markers, incomplete headers and oversized 
 test("image delivery waits for the native decoder, discards failing images and ignores late load events", async () => {
   setupProof(false);
   const png = rasterProof(Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=", "base64"), "image/png");
-  await mount(screen()); await press("All items"); await openCard("Spring page proofs");
+  await mount(screen()); await tab(2); await openCard("Spring page proofs");
   api.mockResolvedValueOnce({ ...response, preview: png }).mockResolvedValueOnce({ ...response, preview: b }).mockResolvedValueOnce({ ...response, preview: png });
   await press("Preview 1 · First");
   expect(checkedPreview({ ...response, preview: png }, "shot", response.entries[0]!, a.id)).toEqual(png);
@@ -374,7 +374,7 @@ test("disabled checks and previews cannot act during a refresh or authorize a ch
   const entry = setupProof(false);
   const blank = proof(a.id, a.title, " ");
   expect(checkedPreview({ ...response, preview: blank }, "shot", entry, a.id)).toBeUndefined();
-  await mount(screen()); await press("All items"); await openCard("Spring page proofs");
+  await mount(screen()); await tab(2); await openCard("Spring page proofs");
   await press("Record delivery and verification (optional)"); await press("Record outcome"); expect(mutations()).toEqual([]);
   let resolve!: (value: CouncilSnapshot) => void;
   api.mockImplementationOnce(async () => response).mockImplementationOnce(() => new Promise(done => { resolve = done; }));
@@ -469,7 +469,7 @@ test("exploration defaults to planning and changing destinations never forwards 
 test("a rejected delivery or deletion cannot clear evidence, and reselecting a preview request never overwrites edits", async () => {
   const confirm = dialogs(); const entry = setupProof(true);
   Object.assign(entry, { accept: "Match dimensions", seen: true, pinned: true });
-  await mount(screen()); await openCard(entry.title);
+  await mount(screen()); await tab(2); await openCard(entry.title);
   await press("Manage record"); expect(messages()).toContain("Match dimensions"); expect(action("Unpin")).toBeDefined(); expect(action("Mark unread")).toBeDefined();
   await press("Draft a preview request"); await input("What do you need?", "my request"); await press("Back");
   await press("Draft a preview request"); expect(field("What do you need?").props.value).toBe("my request"); await press("Back");
@@ -487,7 +487,7 @@ test("unassigned results and an empty project remain visible after rejected dele
   const confirm = dialogs();
   response.entries[0] = { ...response.entries[0]!, kind: "result", projectId: undefined };
   response.projects.push({ ...response.projects[0]!, id: "empty", name: "Empty", sessionIds: [] });
-  await mount(screen()); await openCard("Spring page proofs");
+  await mount(screen()); await tab(2); await openCard("Spring page proofs");
   expect(action("Draft a preview request").props.disabled).toBe(true);
   await press("Manage record"); await press("Forget record"); api.mockRejectedValueOnce(new Error("COUNCIL_INVALID")); await confirm();
   expect(mutations()[0]).toMatchObject({ op: "forgetEntry", projectId: "" });
@@ -498,7 +498,7 @@ test("unassigned results and an empty project remain visible after rejected dele
 
 test("an unbound delivered version cannot silently acquire an unrelated preview on a second record", async () => {
   const entry = setupProof(false); entry.status = "delivered"; entry.buildId = "v3";
-  await mount(screen()); await openCard(entry.title); await press("Record delivery and verification (optional)"); await press("Delivered");
+  await mount(screen()); await tab(2); await openCard(entry.title); await press("Record delivery and verification (optional)"); await press("Delivered");
   expect(action("Manual delivery without a preview")).toBeUndefined();
   expect(messages()).toContain("Manual evidence only");
 });

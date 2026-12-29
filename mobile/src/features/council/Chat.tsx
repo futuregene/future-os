@@ -184,7 +184,7 @@ export function Chat({ c, push, chat, draftKey, covered, navigation, today }: Sc
         </View>
       </View>
       {approvals > 0 && <Pressable accessibilityRole="button" onPress={today} style={s.note}>
-        <Text style={s.warn}>{w(`${approvals} 项需要授权，请到「奏折」查看 ›`, `${approvals} need permission. Review in Today ›`)}</Text>
+        <Text style={s.warn}>{w(`${approvals} 项需要授权，请到「待办」查看 ›`, `${approvals} need permission. Review in To-dos ›`)}</Text>
       </Pressable>}
       <ScrollView ref={scroll} style={s.fill} testID="chat-thread" keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" scrollEventThrottle={32}
         contentContainerStyle={{ paddingHorizontal: 14, paddingBottom: 16, gap: 9, width: "100%", maxWidth: 840, alignSelf: "center" }}

@@ -66,10 +66,14 @@ test("deadline order crosses hosts but exact tickets, auto-replies, invitations,
   await press("Studio · auto"); expect(review).toHaveBeenLastCalledWith([ticket(studio, queued)]);
   await press("Lab · Later"); expect(review).toHaveBeenLastCalledWith([ticket(lab, later)]);
   await press("Lab · Print proof"); expect(open).toHaveBeenLastCalledWith(lab, { page: "session", sessionId: "press" });
-  await press("Lab · Spring page proofs"); expect(open).toHaveBeenLastCalledWith(lab, { page: "entry", entry: lab.data.entries[0] });
+  expect(titles()).not.toContain("Lab · Spring page proofs");
+  expect(messages()).toContain("Today’s to-dos · 4");
   await act(async () => { jest.advanceTimersByTime(1600); });
   expect(messages()).not.toContain("Snoozed"); await press("Review →");
   expect(review.mock.calls.at(-1)![0]).toHaveLength(4);
+  expect(messages()).toContain("Today’s to-dos · 5");
+  await update([lab, studio], "results");
+  await press("Lab · Spring page proofs"); expect(open).toHaveBeenLastCalledWith(lab, { page: "entry", entry: lab.data.entries[0] });
 });
 
 test("fleet project sorting is global but computes activity and sizes on the original device", async () => {
@@ -271,7 +275,7 @@ test.each(["light", "dark"])("the %s fleet uses transparent cards on the app sur
   studio.data.sessions[1]!.status = "approval";
   await mount(board([studio]));
   const cards = tree.root.findAllByType(StatusCard);
-  expect(cards.map(row => row.props.status)).toEqual(expect.arrayContaining(["decision", "invitation", "approval", "delivered"]));
+  expect(cards.map(row => row.props.status)).toEqual(["approval", "decision", "invitation"]);
   const surfaces = cards.map(row => row.findByType(Card).props.surface);
   const colors = (scheme === "dark" ? darkTheme : lightTheme).colors;
   expect(new Set(surfaces.map(s => s?.backgroundColor))).toEqual(new Set(["transparent"]));
@@ -283,11 +287,12 @@ test.each(["light", "dark"])("the %s fleet uses transparent cards on the app sur
   const ink = (status: string) => StyleSheet.flatten(marker(status).findByType(Text).props.style).color;
   expect(fill("decision")).not.toBe(fill("invitation"));
   expect(ink("approval")).not.toBe(ink("invitation"));
-  expect(ink("delivered")).toBe(ink("invitation"));
+  const invitationInk = ink("invitation");
   expect(marker("decision").findByType(Text).props.children).toBe("Decision");
   expect(marker("approval").findByType(Text).props.children).toBe("Needs permission");
-  for (const tab of ["projects", "activity"] as const) {
+  for (const tab of ["results", "projects", "activity"] as const) {
     await update([studio], tab);
+    if (tab === "results") expect(ink("delivered")).toBe(invitationInk);
     if (tab === "activity") await press("Details and receipts");
     const rows = tree.root.findAllByType(Card);
     expect(rows.length).toBeGreaterThan(0);

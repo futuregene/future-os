@@ -33,7 +33,7 @@ function Example({ question, index }: { question: CouncilQuestion; index: number
 export interface ExampleState { examplesHidden: boolean; hideExamples(hidden: boolean): void }
 export function Examples({ examplesHidden, hideExamples }: ExampleState) {
   const w = useWords(); const s = useStyles();
-  if (examplesHidden) return <Action label={w("显示示例奏折", "Show examples")} onPress={() => hideExamples(false)} />;
+  if (examplesHidden) return <Action label={w("显示示例待办", "Show examples")} onPress={() => hideExamples(false)} />;
   return <View testID="council-examples" style={s.group}>
     <View style={s.row}>
       <Text style={[s.hint, s.fill]}>{w("试选一下，不会发送，也不计入待办。", "Try a choice. Nothing is sent or added to your tasks.")}</Text>

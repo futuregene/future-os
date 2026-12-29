@@ -1,7 +1,7 @@
 import type { CouncilEntry, CouncilSession } from "@future-os/remote-protocol";
 import type { BriefTone } from "./BriefState";
 import type { Desk, Question, Tab } from "./navigation";
-import { councilBriefOrder, councilOutcomes } from "@future-os/remote-protocol";
+import { councilBriefOrder } from "@future-os/remote-protocol";
 import { Activity, ArrowRight, ChevronRight, Clock3, Layers, LayoutGrid, List } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -9,7 +9,7 @@ import { formatDateTime } from "../../lib/date";
 import { BriefState } from "./BriefState";
 import { PracticeBriefs, ProjectInvite } from "./GettingStarted";
 import { HistoryPager } from "./HistoryPager";
-import { delivered, entryTone, invitation, owner, questionFor, questionKey, questionTone } from "./navigation";
+import { entryTone, invitation, owner, questionFor, questionKey, questionTone } from "./navigation";
 import { briefEntries } from "./orbitState";
 import { Row, SourceLink } from "./Shared";
 import { useBriefReading } from "./useBriefReading";
@@ -67,30 +67,6 @@ function QuestionCard({ item, desk, tone }: { item: Question; desk: Desk; tone: 
           : <small dir="auto" title={choices}>{choices}</small>}
         <span className="cc-link">
           {t(tone === "queued" ? "cards.checkReply" : tone === "invite" ? "cards.join" : "reviewReply")}
-          <ArrowRight size={15} />
-        </span>
-      </span>
-    </button>
-  );
-}
-
-function DeliveryCard({ desk, entry }: { desk: Desk; entry: CouncilEntry }) {
-  const { t } = useTranslation("council");
-  const project = desk.board.snapshot.projects.find(p => p.id === entry.projectId);
-  return (
-    <button type="button" className="cc-panel cc-brief-card cc-output" data-tone={entry.status} onClick={() => desk.go({ kind: "entry", entry })}>
-      <span className="cc-card-head">
-        <BriefState tone={entry.status} />
-        <small dir="auto" title={project?.name}>{project?.name}</small>
-      </span>
-      <span className="cc-question">
-        <strong dir="auto" title={entry.title}>{entry.title}</strong>
-        <span className="cc-excerpt" dir="auto" title={entry.evidence}>{entry.evidence}</span>
-      </span>
-      <span className="cc-card-foot">
-        <small dir="auto" title={entry.buildId}>{entry.buildId}</small>
-        <span className="cc-link">
-          {t("cards.result")}
           <ArrowRight size={15} />
         </span>
       </span>
@@ -167,10 +143,6 @@ export function Today({ desk, navigate, reading }: ListProps) {
   const allQuestions = questionsFor(desk);
   const questions = allQuestions.filter(item => !item.reminder);
   const deferred = allQuestions.length - questions.length;
-  const readable = briefEntries(board);
-  const outcomes = councilOutcomes(entries);
-  const deliveries = outcomes.deliveries.filter(entry => readable.includes(entry));
-  const excerpts = outcomes.excerpts.filter(entry => readable.includes(entry));
   const running = sessions.some(item => item.status === "running");
   const { approvals, exception } = activityIssues(desk, allQuestions.length);
   const cards = questions.map(item => ({ item, tone: questionTone(board, item) }));
@@ -179,10 +151,9 @@ export function Today({ desk, navigate, reading }: ListProps) {
   const decisions = manual.filter(card => card.tone === "decision").map(card => card.item);
   const invites = manual.filter(card => card.tone === "invite").map(card => card.item);
   const visible = manual.slice(0, limit);
-  const priority = visible.filter(card => card.tone === "decision" || deadline(card.item));
-  const optional = visible.filter(card => !priority.includes(card));
+  const count = manual.length + approvals.length;
   const offline = !!board.problem || !board.snapshot.agentAvailable || board.peer?.agentAvailable === false;
-  const incomplete = offline || board.snapshot.partial || !!board.snapshot.historyPage;
+  const incomplete = offline || board.snapshot.partial || board.snapshot.moreHistory || !!board.snapshot.historyPage;
   const quiet = !incomplete && !exception && !allQuestions.length && !approvals.length && !board.book.pending.size && !board.busy;
   const layoutMode = layout.list ? "list" : "grid";
   const questionsIn = (items: typeof cards) => items.map(({ item, tone }) => (
@@ -194,12 +165,12 @@ export function Today({ desk, navigate, reading }: ListProps) {
       <header className="cc-row cc-today">
         <h2>
           {t("today")}
+          {count > 0 && ` · ${count}`}
           <small>{date.format(board.at)}</small>
         </h2>
         <div className="cc-row cc-summary">
           {!!decisions.length && <button type="button" onClick={() => go({ kind: "review", questions: decisions })}>{t("decisionCount", { n: decisions.length })}</button>}
           {!!invites.length && <button type="button" onClick={() => go({ kind: "review", questions: invites })}>{t("inviteCount", { n: invites.length })}</button>}
-          {!!deliveries.length && <button type="button" className="cc-result-count" onClick={() => navigate("results")}>{t("outputCount", { n: deliveries.length })}</button>}
           {!!approvals.length && <button type="button" onClick={() => go({ kind: "activity" })}>{t("approvalCount", { n: approvals.length })}</button>}
           {exception && <button type="button" className="cc-warn" onClick={() => go({ kind: "activity" })}>{t("exceptions")}</button>}
           {!!deferred && <button type="button" onClick={() => navigate("all")}>{t("deferred", { n: deferred })}</button>}
@@ -209,7 +180,7 @@ export function Today({ desk, navigate, reading }: ListProps) {
         <div className="cc-head cc-row cc-end cc-wall-tools">
           <button type="button" onClick={() => navigate("all")}>{t("all")}</button>
           {markAll}
-          {(manual.length > 0 || deliveries.length > 0) && <LayoutSwitch {...layout} />}
+          {manual.length > 0 && <LayoutSwitch {...layout} />}
           {!!manual.length && (
             <button type="button" className="cc-link" onClick={() => go({ kind: "review", questions: manual.map(card => card.item) })}>
               {t("focus")}
@@ -233,16 +204,10 @@ export function Today({ desk, navigate, reading }: ListProps) {
           </div>
         )}
         <div className="cc-wall cc-main-wall" data-layout={layoutMode}>
-          {questionsIn(priority)}
-          {deliveries.slice(0, 2).map(entry => <DeliveryCard key={entry.id} desk={desk} entry={entry} />)}
-          {questionsIn(optional)}
+          {questionsIn(visible)}
         </div>
         {manual.length > limit && <button className="cc-link cc-expand" type="button" onClick={() => setLimit(limit + 12)}>{t("daily.other", { n: Math.min(manual.length - limit, 12) })}</button>}
         <ProjectInvite desk={desk} open={() => navigate("projects")} />
-        <div className="cc-notes">
-          {excerpts.filter(entry => !entry.seen).slice(0, 2).map(entry => <Row key={entry.id} title={entry.title} note={t("reviewResult")} onClick={() => go({ kind: "entry", entry })} />)}
-          {readable.filter(e => e.pinned && !e.folded && !delivered(e) && !excerpts.includes(e)).map(entry => <Row key={entry.id} title={entry.title} note={t(`state.${entry.status}`)} onClick={() => go({ kind: "entry", entry })} />)}
-        </div>
         <div className="cc-automatic">
           {!!queued.length && (
             <details>
@@ -253,7 +218,7 @@ export function Today({ desk, navigate, reading }: ListProps) {
           <Handled desk={desk} />
           <DecisionLink desk={desk} />
         </div>
-        {quiet && !deliveries.length && !excerpts.length && !running && <PracticeBriefs book={board.book} />}
+        {quiet && !entries.length && !running && <PracticeBriefs book={board.book} />}
       </div>
     </>
   );
@@ -267,10 +232,13 @@ export function All({ desk, navigate, reading }: ListProps) {
   const [project, setProject] = useState("");
   const [filter, setFilter] = useState("");
   const { entries, sessions, projects } = board.snapshot;
-  const { listRef, markAll } = useBriefReading(board, reading, JSON.stringify([query, project, filter]));
-  const outputs = new Set(councilOutcomes(briefEntries(board)).deliveries);
+  const history = filter === "records" || filter === "unseen";
+  const { listRef, markAll } = useBriefReading(board, reading && !history, JSON.stringify([query, project, filter]));
+  const rows = sessions.filter(session => history
+    ? session.status === "completed" || session.status === "idle"
+    : ["approval", "waiting", "failed", "unknown"].includes(session.status));
   const cards = [
-    ...sessions.filter(session => session.status !== "running").map((session) => {
+    ...rows.map((session) => {
       const item = questionFor(board, session);
       const title = item?.question.title ?? session.title;
       const tone = item ? questionTone(board, item) : session.status;
@@ -282,12 +250,11 @@ export function All({ desk, navigate, reading }: ListProps) {
         title,
         body: item?.question.context || item?.context.background || item?.context.request || session.summary,
         seen: false,
-        output: false,
         pinned: false,
         open: () => item ? go({ kind: "review", questions: [item] }) : go({ kind: "session", id: session.id }),
       };
     }),
-    ...briefEntries(board).filter(entry => !entry.folded).map(entry => ({
+    ...(history ? briefEntries(board) : []).filter(entry => !entry.folded).map(entry => ({
       id: `entry:${entry.id}`,
       briefKey: undefined,
       projectId: entry.projectId,
@@ -295,29 +262,31 @@ export function All({ desk, navigate, reading }: ListProps) {
       title: entry.title,
       body: entry.evidence || entry.text,
       seen: entry.seen,
-      output: outputs.has(entry),
       pinned: !!entry.pinned,
       open: () => go({ kind: "entry", entry }),
     })),
   ].sort((a, b) => Number(b.pinned) - Number(a.pinned));
   const visible = cards.filter((card) => {
     const group = projects.find(p => p.id === card.projectId);
-    return (!project || project === card.projectId) && (!["decision", "invite", "snoozed", "queued"].includes(filter) || filter === card.tone) && (filter !== "output" || card.output) && (filter !== "unseen" || !card.seen)
+    return (!project || project === card.projectId) && (!filter || history || filter === card.tone) && (filter !== "unseen" || !card.seen)
       && [card.title, card.body, group?.name, group?.goal].join(" ").toLowerCase().includes(query.trim().toLowerCase());
   });
   return (
     <>
       <div className="cc-row cc-filters">
         <button type="button" onClick={() => navigate("today")}>{t("today")}</button>
-        <h2>{t("all")}</h2>
-        {markAll}
+        <h2>{t(history ? "records" : "all")}</h2>
+        {!history && markAll}
         <select aria-label={t("project")} value={project} onChange={e => setProject(e.target.value)}>
           <option value="">{t("allProjects")}</option>
           {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
         </select>
         <select aria-label={t("filter")} value={filter} onChange={e => setFilter(e.target.value)}>
-          {["", "decision", "invite", "snoozed", "output", "unseen"].map(value => <option value={value} key={value}>{t(value || "seeAll")}</option>)}
+          {["", "decision", "invite", "snoozed"].map(value => <option value={value} key={value}>{t(value || "seeAll")}</option>)}
+          <option value="approval">{t("state.approval")}</option>
           <option value="queued">{t("briefReview.status.queued")}</option>
+          <option value="records">{t("records")}</option>
+          <option value="unseen">{t("unseen")}</option>
         </select>
         <LayoutSwitch {...layout} />
         <input aria-label={t("search")} className="cc-grow" type="search" placeholder={t("search")} value={query} onChange={e => setQuery(e.target.value)} />

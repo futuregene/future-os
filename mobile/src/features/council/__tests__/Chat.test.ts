@@ -180,7 +180,7 @@ test("session cards open only that conversation; returning restores the thread o
   await tap("chat-card-session-press"); expect(props.onOpenSession).toHaveBeenCalledWith("press");
   await press("Back to Council"); await act(async () => { jest.advanceTimersByTime(32); });
   expect(scroll.instance.scrollTo).toHaveBeenCalledWith({ y: 187, animated: false });
-  expect(field(chat).props.value).toBe("Keep my place"); expect(messages()).toContain("need permission. Review in Today");
+  expect(field(chat).props.value).toBe("Keep my place"); expect(messages()).toContain("need permission. Review in To-dos");
   expect(mutations()).toEqual([]);
 });
 
