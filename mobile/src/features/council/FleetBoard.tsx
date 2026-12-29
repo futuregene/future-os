@@ -1,7 +1,7 @@
 import { Fragment, useMemo, useState, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import { CircleHelp, X } from "lucide-react-native";
-import { ProjectList } from "./Board";
+import { ProjectList, todayTitle } from "./Board";
 import { OutcomeRow } from "./Outcomes";
 import { Running } from "./Running";
 import { WorkCard } from "./WorkControl";
@@ -81,7 +81,7 @@ function Board({ feeds, tab, covered, unavailable, open, review, browse }: Props
   const invitations = manual.filter(t => t.item.invitation && t.item.reminder?.dueMs === undefined);
   const approvals = tab === "projects" ? [] : collect(feeds, d => d.sessions.filter(session => session.status === "approval")).sort(newest);
   // IDs, continuation links and evidence are local to one computer.
-  const outcomes = feeds.map(feed => ({ feed, ...councilOutcomes(feed.data.entries.filter(entry => !entry.control?.active)) }));
+  const outcomes = tab === "results" ? feeds.map(feed => ({ feed, ...councilOutcomes(feed.data.entries.filter(entry => !entry.control?.active)) })) : [];
   const results = outcomes.flatMap(({ feed, deliveries }) => deliveries.map(item => ({ feed, item }))).sort(newest);
   const previews = outcomes.flatMap(({ feed, previews }) => previews.map(item => ({ feed, item }))).sort(newest);
   const excerpts = outcomes.flatMap(({ feed, excerpts }) => excerpts.map(item => ({ feed, item }))).sort(newest);
@@ -95,7 +95,7 @@ function Board({ feeds, tab, covered, unavailable, open, review, browse }: Props
     if (!rows.length) return null;
     const limit = tab === "results" ? resultLimit : limits[id] ?? size;
     return <Fragment key={id}>
-      {id !== "decisions" && <Text accessibilityRole="header" style={s.title}>{title} · {rows.length}</Text>}
+      <Text accessibilityRole="header" style={s.title}>{title} · {rows.length}</Text>
       {rows.slice(0, limit).map(render)}
       {tab !== "results" && limit < rows.length && <Action label={`${w("查看更多", "Show more")} · ${title}`} onPress={() => setLimits({ ...limits, [id]: limit + 12 })} />}
     </Fragment>;
@@ -109,7 +109,6 @@ function Board({ feeds, tab, covered, unavailable, open, review, browse }: Props
     waiting.slice(0, limits.waiting ?? pageSize).map(r => key(r.feed, r.item.id)),
     failures.slice(0, limits.failures ?? pageSize).map(r => key(r.feed, r.item.id)),
     unknown.slice(0, limits.unknown ?? pageSize).map(r => key(r.feed, r.item.id)),
-    results.slice(0, limits.latest ?? 2).map(r => key(r.feed, r.item.id)),
     limits.auto, auto.slice(0, limits.auto ?? pageSize).map(signature),
   ]));
   const brief = (ticket: Ticket) => {
@@ -134,17 +133,17 @@ function Board({ feeds, tab, covered, unavailable, open, review, browse }: Props
   const outcome = ({ feed, item }: Row<CouncilEntry>) => <OutcomeRow key={key(feed, item.id)} fleet data={feed.data} host={feed.name} entry={item}
     onPress={() => open(feed, { page: "entry", entry: item })} />;
   function inbox() {
-    const count = decisions.length;
+    const count = manual.length + approvals.length;
     return <>
       <View testID="council-fleet-daily" style={[outline, { gap: 2 }]}>
         <View style={s.row}>
           <Text accessibilityRole="header" style={[s.title, s.fill]}>
-            {count ? w(`${count} 件待决定`, `Decisions · ${count} waiting`) : w("今日奏折", "Today")}
+            {todayTitle(w, count)}
           </Text>
           {tips.requested === false && <Pressable testID="council-fleet-tips" accessibilityRole="button" accessibilityLabel={w("查看提示", "Show tips")} onPress={tips.replay} style={s.touch}>
             <CircleHelp color={ink.muted} size={18} />
           </Pressable>}
-          {!!manual.length && <Action testID="council-fleet-review" primary={!!count} label={w("开始答复", "Review →")} onPress={() => review(manual)} />}
+          {!!manual.length && <Action testID="council-fleet-review" primary={!!decisions.length} label={w("开始答复", "Review →")} onPress={() => review(manual)} />}
         </View>
         {!!tips.requested && <View style={s.row}>
           <Text style={[s.hint, s.fill]}>{w("先看电脑名。提交才会回复原电脑，邀请可跳过。", "Check the computer. Only Submit sends a reply. Invitations are optional.")}</Text>
@@ -162,7 +161,6 @@ function Board({ feeds, tab, covered, unavailable, open, review, browse }: Props
         {section("failures", w("未能完成", "Failed"), failures, sessionRow)}
         {section("unknown", w("待核对", "Unconfirmed"), unknown, sessionRow)}
         {section("waiting", w("等待回复", "Waiting"), waiting, sessionRow)}
-        {section("latest", w("最新成果", "Latest results"), results, outcome, 2)}
         {section("invitations", w("共创邀请（可选）", "Invitations (optional)"), invitations, brief)}
         {!!auto.length && (limits.auto ? section("auto", w("等待自动批复", "Auto-reply pending"), auto, brief) :
           <Action compact label={`${w("等待自动批复", "Auto-reply pending")} · ${auto.length}`} onPress={() => setLimits({ ...limits, auto: pageSize })} />)}

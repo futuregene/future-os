@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { BackHandler, Keyboard, Pressable, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { Activity, MessagesSquare, PackageOpen, ChevronDown, ChevronLeft, Ellipsis, Folder, Plus, ScrollText } from "lucide-react-native";
+import { Activity, MessagesSquare, PackageOpen, ChevronDown, ChevronLeft, Ellipsis, Folder, Plus, ListTodo } from "lucide-react-native";
 import { DesktopScope, useRemoteControls } from "../../remote/RemoteContext";
 import { computerLabel } from "../../remote/deviceName";
 import { SelectionSheet } from "../../components/SelectionSheet";
@@ -128,7 +128,7 @@ export function Fleet({ onBack, settings, detail }: {
   const board = { feeds: visible, unavailable, open, review, browse: (feed: Feed) => open(feed) };
   const tabs = [
     ...(hasChat ? [["chat", w("对话", "Chat"), MessagesSquare] as const] : []),
-    ["today", w("奏折", "Today"), ScrollText], ["projects", w("项目", "Projects"), Folder], ["results", w("成果", "Results"), PackageOpen],
+    ["today", w("待办", "To-dos"), ListTodo], ["projects", w("项目", "Projects"), Folder], ["results", w("成果", "Results"), PackageOpen],
     ...(!hasChat ? [["activity", w("运行中", "Running"), Activity] as const] : []),
   ] as const;
   const padding = { paddingTop: safe.top, paddingBottom: safe.bottom, paddingLeft: safe.left, paddingRight: safe.right };

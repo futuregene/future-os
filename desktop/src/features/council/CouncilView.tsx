@@ -3,7 +3,7 @@ import type { StoredThread } from "../../integrations/storage/threadStore";
 import type { Desk, Detail, Tab } from "./navigation";
 import type { Council } from "./useCouncil";
 import { councilTourKey } from "@future-os/remote-protocol";
-import { ArrowLeft, CircleHelp, Folder, History, MessageCircle, Orbit, Package, Quote, RefreshCw, Settings, SquareChartGantt, X } from "lucide-react";
+import { ArrowLeft, CircleHelp, Folder, History, ListTodo, MessageCircle, Orbit, Package, Quote, RefreshCw, Settings, X } from "lucide-react";
 import { Activity as KeepAlive, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { listThreads } from "../../integrations/storage/threadStore";
@@ -277,7 +277,7 @@ function Surface({ council, parked = false, covered, workspacePaths = [], onExit
       navigate("chat");
     };
   }
-  const tabs = [["chat", MessageCircle], ["today", SquareChartGantt], ["projects", Folder], ["results", Package], ["running", Orbit]] as const;
+  const tabs = [["chat", MessageCircle], ["today", ListTodo], ["projects", Folder], ["results", Package], ["running", Orbit]] as const;
   const running = desk && runningSessions(desk.board);
   const orbit = desk && tab === "running" && <Running desk={desk} sessions={running} visible={visible && !detail && !guiding && !council.settings} />;
   return (

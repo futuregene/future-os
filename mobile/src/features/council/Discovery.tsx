@@ -188,7 +188,7 @@ export function Generating({ scan }: { scan: Scan }) {
         label={prompt && state === "new" ? w("开始整理", "Start scan") : state === "error" && !targetId ? w("重新整理", "Rescan") : w("重试", "Retry")}
         disabled={scan.busy || scan.skipping || !scan.enabled || cannotRetry} onPress={proceed} /> : <ScanProgress status={scan.status!} />}
       <Action testID="council-discovery-skip" label={w("跳过", "Skip")} disabled={!scan.enabled || scan.skipping} onPress={scan.skip} />
-      {(!scan.enabled || scan.failed) && <Action label={w("先看奏折", "Go to Today")} onPress={scan.leave} />}
+      {(!scan.enabled || scan.failed) && <Action label={w("先看待办", "Open To-dos")} onPress={scan.leave} />}
     </View>
   </Content>;
 }

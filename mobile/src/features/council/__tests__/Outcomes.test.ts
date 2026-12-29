@@ -14,13 +14,13 @@ test("Running has its own tab, counts only live sessions, keeps failures visible
     .toEqual(["council-tab-today", "council-tab-projects", "council-tab-results", "council-activity"]);
   expect(messages()).toContain("Paper jam");
   expect(tree.root.findAllByProps({ testID: "council-running-count" })).toHaveLength(0);
-  await press("All items"); await press("Results");
-  const search = "Search goals, decisions, results or projects";
+  await press("All to-dos"); await press("History");
+  const search = "Search items or projects";
   await input(search, "r3"); await press("Running");
   expect(count()).toBe("1"); expect(messages()).toContain("Print proof");
   expect(messages()).toContain("Needs permission"); expect(messages()).toContain("Failed");
   expect(action("Receipts")).toBeUndefined(); await press("Back");
-  expect(field(search).props.value).toBe("r3"); expect(action("Results").props.selected).toBe(true);
+  expect(field(search).props.value).toBe("r3"); expect(action("History").props.selected).toBe(true);
   expect(props.onBack).not.toHaveBeenCalled(); expect(mutations()).toEqual([]);
 });
 
@@ -31,7 +31,7 @@ test("Results retains read work, puts excerpts below deliveries, and never treat
   response.entries.push(accepted, { ...accepted, id: "quote", kind: "result", sourceId: accepted.id, status: "saved", text: "Only a note", updatedAtMs: entry.updatedAtMs + 5 },
     { ...entry, id: "old" }, { ...entry, id: "redo", sourceId: "old", status: "rework" }, { ...entry, id: "failed", status: "failed" },
     { ...entry, id: "hidden", folded: true }, { ...entry, id: "missing", evidence: "" }, { ...entry, id: "new", title: "Revised proof", updatedAtMs: entry.updatedAtMs + 1 });
-  await mount(screen()); expect(deliveries()).toEqual(["new", "proof"]);
+  await mount(screen()); expect(deliveries()).toEqual([]);
   await tab(2); expect(deliveries()).toEqual(["new", "proof", "quote"]);
   for (const text of ["Studio", "Trail journal", "Read", entry.evidence!, "Reply excerpts · unverified", "Only a note"]) expect(messages()).toContain(text);
   expect(messages()).not.toContain("Studio · Trail journal · Print proof");
@@ -71,14 +71,18 @@ test("Results expands on scroll, appends distinct older records and returns to t
   expect(api.mock.calls.at(-1)?.[1]).toEqual({ op: "snapshot", scopeId: "shot" }); expect(mutations()).toEqual([]);
 });
 
-test("a decision leads Today, followed by delivery, then optional invitations", async () => {
+test("a decision leads Today, followed by invitations but not deliveries", async () => {
   const invite = response.sessions[0]!;
   response.sessions.push({ ...invite, id: "manual", question: { ...invite.question!, id: "manual", title: "Choose paper", kind: "decision" } });
   await mount(screen());
   const copy = messages();
   expect(copy.indexOf("Choose paper")).toBeGreaterThan(-1);
-  expect(copy.indexOf("Choose paper")).toBeLessThan(copy.indexOf("Spring page proofs"));
-  expect(copy.indexOf("Spring page proofs")).toBeLessThan(copy.indexOf("Which cover"));
+  expect(copy.indexOf("Choose paper")).toBeLessThan(copy.indexOf("Which cover"));
+  expect(copy).not.toContain("Spring page proofs");
+  expect(copy).not.toContain("1 result ›");
+  await press("All to-dos");
+  expect(messages()).not.toContain("Spring page proofs");
+  await tab(2); expect(deliveries()).toEqual(["proof"]);
 });
 
 test("a finished file without a plain excerpt can be opened without first registering a delivery", async () => {
@@ -94,12 +98,13 @@ test("a finished file without a plain excerpt can be opened without first regist
   expect(mutations()).toEqual([]);
 });
 
-test("a quiet day shows the delivery once without another panel or a sign-off request", async () => {
+test("a quiet day leaves deliveries to Results without a sign-off request", async () => {
   response.duties = []; response.sessions = response.sessions.filter(s => s.status === "running");
   await mount(screen());
   expect(messages()).toContain("Nothing needs your decision right now.");
-  expect(deliveries()).toEqual(["proof"]);
+  expect(deliveries()).toEqual([]);
   expect(messages()).not.toContain("Daily briefing");
+  await tab(2); expect(deliveries()).toEqual(["proof"]);
   await tab(3); expect(count()).toBe("1");
   expect(mutations()).toEqual([]);
 });

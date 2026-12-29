@@ -1,6 +1,6 @@
 import {
   a, action, api, dialogs, field, input, messages, more, mount, mutations, openCard, pick, press,
-  rasterProof, response, screen, setResponse, settings, setupProof, tree,
+  rasterProof, response, screen, setResponse, settings, setupProof, tab, tree,
 } from "./harness";
 import { Image } from "react-native";
 import { AppAlert } from "../../../components/appAlerts";
@@ -50,7 +50,7 @@ test("noncanonical Base64 is rejected before native decoding even when it repres
   const content = original.content.replace(/I=$/, "J=");
   expect(content).not.toEqual(original.content);
   expect(Buffer.from(content, "base64")).toEqual(png);
-  await mount(screen()); await press("All items"); await openCard("Spring page proofs");
+  await mount(screen()); await tab(2); await openCard("Spring page proofs");
   api.mockResolvedValueOnce({ ...response, preview: { ...original, content } });
   await press("Preview 1 · First");
   expect(messages()).toContain("Preview missing, mismatched or stale");

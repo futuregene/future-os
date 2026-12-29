@@ -39,10 +39,10 @@ export function councilTour(zh: boolean, mobile = false) {
     },
     {
       key: 'brief',
-      title: mobile ? say('打开奏折，看看怎么选', 'Open a brief to decide') : say('先看「待决定」', 'Start with Decision cards'),
+      title: mobile ? say('打开待办，看看怎么选', 'Open a to-do to decide') : say('先看「待决定」', 'Start with Decision cards'),
       body: mobile
         ? say('先看各个方案的差别。想了解来龙去脉，可以去原会话再回来。选项会留着，点提交才发出。', 'Compare options or visit the conversation for details. Your choice stays here when you return. Only Submit sends it.')
-        : say('「一起选」是邀请，「已验收」不用再答。点卡片看详情，提交才会送出。事情多时，点「逐件看」。', 'Invitations are optional. Verified work needs no reply. Open a card for details. Only Send answer submits your choice. Use Review one by one to focus.'),
+        : say('「一起选」是邀请，可以跳过。点卡片看详情，提交才会送出。事情多时，点「逐件看」。', 'Invitations are optional. Open a card for details. Only Send answer submits your choice. Use Review one by one to focus.'),
     },
     {
       key: 'project',

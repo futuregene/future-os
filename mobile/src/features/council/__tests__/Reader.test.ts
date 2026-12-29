@@ -26,7 +26,7 @@ test("only status drives the accessible dot; a covered guide doesn't acknowledge
   const launch = jest.fn();
   await mount(entry(launch));
   expect(has("council-new-briefs")).toBe(true);
-  expect(tree.root.findAllByProps({ testID: "open-council" })[0]!.props.accessibilityLabel).toContain("new briefs");
+  expect(tree.root.findAllByProps({ testID: "open-council" })[0]!.props.accessibilityLabel).toContain("new to-dos");
   expect(launch).toHaveBeenCalledWith("mac", "pair", undefined);
   expect(api.mock.calls.map(([, r]) => r.op)).toEqual(["status"]);
   await saveStartup(key, true);
@@ -43,7 +43,7 @@ test("only status drives the accessible dot; a covered guide doesn't acknowledge
   await tab(1); response.briefKeys = ["next"];
   await more("refresh");
   expect(await hasNewBriefs(key, ["next"])).toBe(true);
-  await tab(0); await press("All items");
+  await tab(0); await press("All to-dos");
   response.briefKeys = ["latest"]; await more("refresh");
   leave(); await mount(entry(launch));
   expect(launch).toHaveBeenLastCalledWith("mac", "pair", "shot");

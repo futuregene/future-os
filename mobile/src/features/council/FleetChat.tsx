@@ -115,7 +115,7 @@ export function FleetChat({ feeds, single, covered, approvals, back, open, refre
         {source || search.visible ? <Action compact label={source ? w("返回原处", "Return") : w("返回对话", "Back to chat")} onPress={() => back.current?.()} />
           : <Pressable testID="chat-search" accessibilityRole="button" accessibilityLabel={w("搜索消息", "Search messages")} style={s.touch} onPress={() => target ? search.start() : pick("search")}><Search size={19} color={ink.accent} /></Pressable>}
       </View>
-      {approvals > 0 && <Text style={[s.warn, { paddingHorizontal: 12 }]}>{w(`${approvals} 项需要授权，请在「奏折」查看。`, `Permission needed: ${approvals}. Review in Today.`)}</Text>}
+      {approvals > 0 && <Text style={[s.warn, { paddingHorizontal: 12 }]}>{w(`${approvals} 项需要授权，请在「待办」查看。`, `Permission needed: ${approvals}. Review in To-dos.`)}</Text>}
       <View style={[s.fill, (source || search.visible) && { display: "none" }]}>
         <ScrollView style={s.fill} testID="fleet-chat-thread" ref={scroll} scrollEventThrottle={32} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
           onContentSizeChange={restore} onLayout={restore} onScroll={({ nativeEvent: e }) => {

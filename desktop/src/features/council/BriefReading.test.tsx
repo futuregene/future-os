@@ -312,8 +312,9 @@ it("appends older results once, keeps details available and resets history on re
   view.briefKeys = [];
   view.moreHistory = true;
   await render();
-  expect(element(".cc-result-count").textContent).toContain(en.outputCount.replace("{{n}}", "2"));
-  await tap(".cc-result-count");
+  expect(element(".cc-result-count")).toBeNull();
+  await click(en.results);
+  expect(element(".cc-outcomes h2").textContent).toContain(en.outputCount.replace("{{n}}", "2"));
   expect(element(".cc-outcomes .cc-output").textContent).toContain(view.entries[0]!.title);
   expect(element(".cc-history-pages")).toBeNull();
   const first = view.entries;
@@ -339,7 +340,9 @@ it("appends older results once, keeps details available and resets history on re
   await click(en.briefs);
   expect(board.page).toBe(0);
   expect(board.snapshot?.historyPage).toBe(0);
-  expect(element(".cc-result-count").textContent).toContain(en.outputCount.replace("{{n}}", "2"));
+  expect(element(".cc-result-count")).toBeNull();
+  await click(en.results);
+  expect(element(".cc-outcomes h2").textContent).toContain(en.outputCount.replace("{{n}}", "2"));
   expect(mutations()).toEqual([]);
 });
 
@@ -459,21 +462,26 @@ it("requires a current named, unassigned conversation and explicit consent, inva
   expect(element(".cc-filing-suggestions")).toBeNull();
 });
 
-it("keeps a single decision, two deliveries and an invitation together on the default wall", async () => {
+it("keeps decisions and invitations on the to-do wall and both deliveries in Results", async () => {
   await render();
   const wall = element(".cc-board .cc-wall");
   const tones = () => [...wall.children].map(card => card.getAttribute("data-tone"));
-  expect(tones()).toEqual(["decision", "delivered", "verified", "invite"]);
+  expect(tones()).toEqual(["decision", "invite"]);
   expect(wall.dataset.layout).toBe("grid");
   expect(wall.querySelectorAll("button button")).toHaveLength(0);
-  expect(wall.querySelectorAll(".cc-card-foot")).toHaveLength(4);
+  expect(wall.querySelectorAll(".cc-card-foot")).toHaveLength(2);
   expect(element(".cc-main-wall [data-tone=invite] .cc-link").textContent).toBe(en.cards.join);
-  expect(element(".cc-main-wall .cc-output .cc-link").textContent).toBe(en.cards.result);
-  expect(wall.querySelectorAll(".cc-output[data-brief-key]")).toHaveLength(0);
+  expect(node.querySelector(".cc-output, .cc-result-count")).toBeNull();
+  expect(element(".cc-today h2").textContent).toContain(" · 2");
   await click(en.cards.list);
   expect(wall.dataset.layout).toBe("list");
-  expect(tones()).toEqual(["decision", "delivered", "verified", "invite"]);
-  await tap(".cc-wall .cc-output");
+  expect(tones()).toEqual(["decision", "invite"]);
+  await click(en.all);
+  expect(node.querySelectorAll(".cc-tile")).toHaveLength(2);
+  expect(node.querySelector(".cc-tile[data-tone=delivered], .cc-tile[data-tone=verified]")).toBeNull();
+  await click(en.results);
+  expect(node.querySelectorAll(".cc-output")).toHaveLength(2);
+  await tap(".cc-outcomes .cc-output");
   expect(element(".cc-detail h1").textContent).toBe(view.entries[0]!.title);
   expect(mutations()).toEqual([]);
 });
