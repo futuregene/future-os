@@ -22,7 +22,10 @@ const MAX_IDLE: usize = 4;
 type Checkout = oneshot::Sender<oneshot::Sender<Lease>>;
 const MAX_THREADS: usize = 32;
 const CLEANUP: Duration = Duration::from_secs(2);
-const STARTUP_ATTEMPTS: usize = 3;
+// Avoid spending three full RPC deadlines on silent children. The last
+// attempt retains the full cold-start allowance for slow installations.
+const INITIALIZE_SECONDS: [u64; 3] = [5, 10, 30];
+const STARTUP_ATTEMPTS: usize = INITIALIZE_SECONDS.len();
 const STARTUP_BACKOFF: [Duration; STARTUP_ATTEMPTS - 1] =
     [Duration::from_millis(250), Duration::from_millis(500)];
 
@@ -31,10 +34,15 @@ const STARTUP_BACKOFF: [Duration; STARTUP_ATTEMPTS - 1] =
 struct Pool {
     generation: u64,
     idle: VecDeque<(String, Checkout)>,
+    // Never place a session lease in this slot, even after thread/close.
+    standby: Option<Checkout>,
+    warming: Option<oneshot::Sender<()>>,
 }
 static POOL: Mutex<Pool> = Mutex::new(Pool {
     generation: 0,
     idle: VecDeque::new(),
+    standby: None,
+    warming: None,
 });
 
 pub(super) fn forget(session: &str) {
@@ -49,11 +57,13 @@ pub(super) fn reset() {
     let mut pool = POOL.lock();
     pool.generation = pool.generation.wrapping_add(1);
     pool.idle.clear();
+    pool.standby = None;
+    pool.warming = None;
 }
 
 // File metadata is a change detector, not an identity. Additionally compare
 // the CLI's current account on checkout; never read or cache credentials.
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct Stamp {
     runtime: Id,
     binary: PathBuf,
@@ -126,24 +136,56 @@ async fn account(server: &mut Server) -> Result<Value> {
 }
 
 pub(super) async fn acquire(binary: PathBuf, epoch: u64, session: String) -> Result<Lease> {
-    let stamp = Stamp::read(&binary);
     if let Some(mut lease) = take_idle(&session).await {
-        if lease.generation == epoch
-            && lease.stamp == stamp
-            && matches!(lease.server._child.try_wait(), Ok(None))
-            && matches!(timeout(CLEANUP, account(&mut lease.server)).await,
-                Ok(Ok(current)) if current == lease.account)
-            && generation() == epoch
-        {
+        if lease.valid_for(&binary, epoch).await {
+            replenish(&lease);
             return Ok(lease);
         }
     }
     fresh(binary, epoch, session).await
 }
 
-async fn connect_account(binary: &Path, epoch: u64) -> Result<(Server, Value)> {
+// A host under process-launch pressure can stall *every* new exec before
+// initialize. Preserve one independently initialized, threadless child while
+// Codex is in use. Never wait for speculative startup or retry it in a loop.
+fn replenish(lease: &Lease) {
+    if !lease.reusable() {
+        return;
+    }
+    let Some(stamp) = &lease.stamp else { return };
+    let epoch = lease.generation;
+    let mut pool = POOL.lock();
+    if pool.generation != epoch
+        || pool.standby.as_ref().is_some_and(|tx| !tx.is_closed())
+        || pool.warming.as_ref().is_some_and(|tx| !tx.is_closed())
+    {
+        return;
+    }
+    let (cancel, cancelled) = oneshot::channel();
+    pool.warming = Some(cancel);
+    let stamp = stamp.clone();
+    tokio::spawn(async move {
+        if Stamp::read(&stamp.binary).as_ref() != Some(&stamp) {
+            return;
+        }
+        let result = tokio::select! {
+            _ = cancelled => return,
+            result = connect_account(&stamp.binary, epoch, Duration::from_secs(30)) => result,
+        };
+        let Ok((server, account)) = result else {
+            return;
+        };
+        let spare = Lease::new(server, account, Some(stamp), epoch, String::new());
+        let mut pool = POOL.lock();
+        if pool.generation == epoch && spare.reusable() {
+            pool.standby = Some(spare.handoff());
+        }
+    });
+}
+
+async fn connect_account(binary: &Path, epoch: u64, budget: Duration) -> Result<(Server, Value)> {
     ensure!(generation() == epoch, "Codex adapter was reset");
-    let mut server = Server::connect(binary.to_path_buf()).await?;
+    let mut server = Server::connect_with_budget(binary.to_path_buf(), budget).await?;
     let account = account(&mut server).await?;
     Ok((server, account))
 }
@@ -164,7 +206,22 @@ pub(super) async fn fresh(binary: PathBuf, epoch: u64, session: String) -> Resul
     // starts normally, so allow more than one retry.
     let mut attempt = 1;
     let (server, account) = loop {
-        match connect_account(&binary, epoch).await {
+        let standby = {
+            let mut pool = POOL.lock();
+            ensure!(pool.generation == epoch, "Codex adapter was reset");
+            pool.standby.take()
+        };
+        if let Some(tx) = standby {
+            if let Some(mut lease) = checkout(tx).await {
+                if lease.valid_for(&binary, epoch).await {
+                    lease.session = session;
+                    replenish(&lease);
+                    return Ok(lease);
+                }
+            }
+        }
+        let budget = Duration::from_secs(INITIALIZE_SECONDS[attempt - 1]);
+        match connect_account(&binary, epoch, budget).await {
             Ok(connected) => break connected,
             Err(error) if attempt < STARTUP_ATTEMPTS && retryable_startup(&error) => {
                 tokio::time::sleep(STARTUP_BACKOFF[attempt - 1]).await;
@@ -174,19 +231,9 @@ pub(super) async fn fresh(binary: PathBuf, epoch: u64, session: String) -> Resul
             Err(error) => return Err(error),
         }
     };
-    Ok(Lease {
-        server,
-        generation: epoch,
-        stamp,
-        account,
-        threads: Vec::new(),
-        resumed: false,
-        tier: None,
-        effort: None,
-        session,
-        prefix: None,
-        continuation: None,
-    })
+    let lease = Lease::new(server, account, stamp, epoch, session);
+    replenish(&lease);
+    Ok(lease)
 }
 
 async fn take_idle(session: &str) -> Option<Lease> {
@@ -195,12 +242,48 @@ async fn take_idle(session: &str) -> Option<Lease> {
         let pos = pool.idle.iter().position(|(key, _)| key == session)?;
         pool.idle.remove(pos)?.1
     };
+    checkout(idle).await
+}
+
+async fn checkout(idle: Checkout) -> Option<Lease> {
     let (tx, rx) = oneshot::channel();
     idle.send(tx).ok()?;
     timeout(Duration::from_secs(1), rx).await.ok()?.ok()
 }
 
 impl Lease {
+    fn new(
+        server: Server,
+        account: Value,
+        stamp: Option<Stamp>,
+        epoch: u64,
+        session: String,
+    ) -> Self {
+        Self {
+            server,
+            generation: epoch,
+            stamp,
+            account,
+            threads: Vec::new(),
+            resumed: false,
+            tier: None,
+            effort: None,
+            session,
+            prefix: None,
+            continuation: None,
+        }
+    }
+
+    async fn valid_for(&mut self, binary: &Path, epoch: u64) -> bool {
+        self.generation == epoch
+            && self.stamp.is_some()
+            && self.stamp == Stamp::read(binary)
+            && matches!(self.server._child.try_wait(), Ok(None))
+            && matches!(timeout(CLEANUP, account(&mut self.server)).await,
+                Ok(Ok(current)) if current == self.account)
+            && generation() == epoch
+    }
+
     pub(super) fn check_thread(&mut self, thread: &str) -> Result<()> {
         ensure!(generation() == self.generation, "Codex adapter was reset");
         ensure!(
@@ -228,11 +311,10 @@ impl Lease {
                 .any(|v| v.as_str().is_some_and(|s| !s.is_empty())))
     }
 
-    fn park(mut self) {
+    fn park(self) {
         if !self.reusable() {
             return;
         }
-        let (tx, rx) = oneshot::channel();
         let mut pool = POOL.lock();
         if pool.generation != self.generation {
             return;
@@ -242,7 +324,11 @@ impl Lease {
         if pool.idle.len() >= MAX_IDLE {
             pool.idle.pop_front();
         }
-        pool.idle.push_back((self.session.clone(), tx));
+        pool.idle.push_back((self.session.clone(), self.handoff()));
+    }
+
+    fn handoff(mut self) -> Checkout {
+        let (tx, rx) = oneshot::channel::<oneshot::Sender<Lease>>();
         tokio::spawn(async move {
             tokio::select! {
                 _ = self.server._child.wait() => (),
@@ -250,6 +336,7 @@ impl Lease {
                 reply = rx => if let Ok(reply) = reply { let _ = reply.send(self); },
             }
         });
+        tx
     }
 
     pub(super) async fn inject(
@@ -459,6 +546,9 @@ async fn publish(tx: &mpsc::Sender<Event>, events: Vec<Event>) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(all(test, unix))]
+mod standby_tests;
 
 #[cfg(test)]
 mod tests {
@@ -824,7 +914,10 @@ read_msg
         std::fs::write(&binary, r#"#!/bin/sh
 set -eu
 if [ "$1" = --fixture-ready ]; then exit 0; fi
-read_msg() { IFS= read -r line || [ -n "$line" ]; printf '%s\n' "$line" >> "$0.log"; }
+# Only the foreground child's transcript belongs to this assertion.
+log="$0.log"
+if [ -f "$log" ]; then log="$0.standby"; fi
+read_msg() { IFS= read -r line || [ -n "$line" ]; printf '%s\n' "$line" >> "$log"; }
 read_msg
 echo '{"id":1,"result":{}}'
 read_msg
