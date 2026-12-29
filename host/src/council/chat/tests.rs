@@ -2,6 +2,7 @@ use super::*;
 use crate::remote::test_support::{sign_in, MockPlatform};
 use crate::test_support::agent::{mock_agent, MockAgentGuard, TestHome};
 
+mod scheduling;
 mod unified;
 
 const PATH: &str = "/api/v1/chat/completions";

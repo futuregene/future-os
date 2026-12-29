@@ -9,6 +9,8 @@ mod bot;
 mod context;
 mod handoff;
 mod quick;
+mod returns;
+mod scheduler;
 pub(super) use handoff::Handoff;
 mod store;
 pub(super) use store::remove;
@@ -87,6 +89,7 @@ pub(super) fn configure(tx: &Transaction<'_>, req: &Value) -> Result<Value> {
 
 /// Immutable authority for exactly one generation. No background retry or
 /// recovery layer ever reconstructs a model call from a pending row.
+#[derive(Clone)]
 pub(super) struct Turn {
     id: String,
     model: String,
@@ -97,6 +100,48 @@ pub(super) struct Turn {
     scope: String,
     input: Value,
     refs: Value,
+    prior: Option<String>,
+}
+
+pub(super) enum Route {
+    Create {
+        project: usize,
+        workspace: Option<String>,
+        title: String,
+    },
+    Continue {
+        work: Value,
+        session: Value,
+    },
+    FollowUp {
+        work: Value,
+        session: Value,
+    },
+}
+
+/// Labels come from the exact question reconstructed by the Agent gateway,
+/// never the wire request. The join to an accepted answer gates publication.
+pub(super) fn record_choice(
+    tx: &Transaction<'_>,
+    key: &str,
+    choice: &future_rpc::payloads::QueuedRunChoice,
+) -> Result<()> {
+    let labels: Vec<_> = choice
+        .selected_ids
+        .iter()
+        .map(|id| {
+            choice
+                .options
+                .iter()
+                .find(|o| o.id == *id)
+                .map(|o| &o.label)
+                .ok_or(INVALID)
+        })
+        .collect::<std::result::Result<_, _>>()?;
+    tx.execute("INSERT INTO council_chat_choices(work,title,labels)
+         SELECT entry_id,?2,?3 FROM council_receipts WHERE request_id=?1 AND operation='answer' AND entry_id IS NOT NULL",
+        params![key,choice.title,json!(labels).to_string()]).map_err(storage)?;
+    Ok(())
 }
 
 fn bound(db: &Connection, scope: &str) -> Result<()> {
@@ -120,7 +165,11 @@ pub(super) async fn send(who: &Account, req: Value) -> Result<(Value, Option<Tur
         .filter(|s| !s.trim().is_empty() && s.len() <= 32768 && !s.contains('\0'))
         .ok_or(INVALID)?
         .to_owned();
-    if req.get("automatic").is_some_and(|v| v != true) {
+    if req.get("automatic").is_some_and(|v| v != true)
+        || req
+            .get("routing")
+            .is_some_and(|v| v != true || req["automatic"] != true)
+    {
         return Err(INVALID.into());
     }
     if req.as_object().ok_or(INVALID)?.keys().any(|k| {
@@ -134,6 +183,7 @@ pub(super) async fn send(who: &Account, req: Value) -> Result<(Value, Option<Tur
                 | "projectId"
                 | "revision"
                 | "automatic"
+                | "routing"
         )
     }) {
         return Err(INVALID.into());
@@ -172,8 +222,14 @@ pub(super) async fn send(who: &Account, req: Value) -> Result<(Value, Option<Tur
         let receipt=json!({"status":"saved","entryId":id,"requestId":request});
         ledger::settle(tx,&receipt)?;
         let automatic = req["automatic"] == true && !handoff::discussion_only(&text);
-        let input=json!({"id":id,"text":text,"quotes":quotes,"recent":recent,"automatic":automatic,"fixedProject":project.is_some()});
-        Ok((receipt,Some(Turn { id, model, revision, follow_default, epoch:page_epoch(tx)?, project, scope, input, refs })))
+        let mut input=json!({"id":id,"text":text,"quotes":quotes,"recent":recent,"automatic":automatic,"fixedProject":project.is_some()});
+        if req["routing"] == true {
+            input["routing"] = true.into();
+            if let Some(old) = scheduler::clarification(tx, &id)? {
+                input["clarification"] = old.into();
+            }
+        }
+        Ok((receipt,Some(Turn { id, model, revision, follow_default, epoch:page_epoch(tx)?, project, scope, input, refs, prior:None })))
     })).await
 }
 
@@ -188,6 +244,11 @@ impl Turn {
         }
         let refs:String=db.query_row("SELECT quotes FROM council_chat_messages WHERE id=? AND state='pending' AND role='user' AND project_id IS ? AND body=? AND revision=1",params![self.id,self.project,self.input["text"].as_str().ok_or(INVALID)?],|r|r.get(0)).optional().map_err(storage)?.ok_or(EXPIRED)?;
         let refs: Value = serde_json::from_str(&refs).map_err(|_| STORAGE)?;
+        if let Some(previous) = &self.prior {
+            if scheduler::clarification(db, &self.id)?.as_ref() != Some(previous) {
+                return Err(EXPIRED.into());
+            }
+        }
         if refs != self.refs
             || self.input["quotes"] != json!(store::quotes(db, &refs, self.project.as_deref())?)
         {
@@ -214,17 +275,57 @@ pub(super) fn launch(who: Account, mut turn: Turn, view: Option<&Value>) {
     if view.is_none_or(|v| v["agentAvailable"] != true) {
         turn.input["automatic"] = false.into();
     }
-    let turn = std::sync::Arc::new(turn);
+    let routing = turn.input["routing"] == true;
+    let board = if routing { view.cloned() } else { None };
+    let mut turn = std::sync::Arc::new(turn);
     crate::runtime::spawn(async move {
         let started = std::time::Instant::now();
         let mut stage = "model";
-        let mut result = tokio::time::timeout(
-            Duration::from_secs(120),
-            Box::pin(bot::reply(&who, &turn.model, turn.input.clone(), || {
-                guard(&who, turn.clone())
-            })),
-        )
-        .await;
+        let mut clarifying = false;
+        let mut result = if routing {
+            use scheduler::Decision;
+            let decision = tokio::time::timeout(
+                Duration::from_secs(120),
+                Box::pin(scheduler::decide(&who, turn.clone(), board)),
+            )
+            .await;
+            match decision {
+                Err(e) => Err(e),
+                Ok(Err(e)) => Ok(Err(e)),
+                Ok(Ok(Decision::Answer(text, clarify))) => {
+                    clarifying = clarify;
+                    Ok(Ok(bot::Outcome::Reply(text, vec![])))
+                }
+                Ok(Ok(Decision::Dispatch(route, resume))) => {
+                    stage = "handoff";
+                    if resume {
+                        let previous = turn.input["clarification"].as_str().map(String::from);
+                        std::sync::Arc::make_mut(&mut turn).prior = previous;
+                    }
+                    let admitted = async {
+                        guard(&who, turn.clone()).await?;
+                        Box::pin(handoff::route(&who, turn.clone(), *route)).await
+                    }
+                    .await;
+                    match admitted {
+                        Ok(()) => return,
+                        Err(reason) if reason == handoff::UNCLEAR => {
+                            clarifying = true;
+                            Ok(Ok(bot::Outcome::Reply(scheduler::unclear(&turn), vec![])))
+                        }
+                        Err(reason) => Ok(Err(reason)),
+                    }
+                }
+            }
+        } else {
+            tokio::time::timeout(
+                Duration::from_secs(120),
+                Box::pin(bot::reply(&who, &turn.model, turn.input.clone(), || {
+                    guard(&who, turn.clone())
+                })),
+            )
+            .await
+        };
         if matches!(result, Ok(Ok(bot::Outcome::Start(_, bot::Mode::Quick)))) {
             stage = "lookup";
             result = tokio::time::timeout(
@@ -283,6 +384,9 @@ pub(super) fn launch(who: Account, mut turn: Turn, view: Option<&Value>) {
                              VALUES(?,'assistant',?,max(?,(SELECT created_ms FROM council_chat_messages WHERE id=?)),?,1,?,'[]',?,'sent')",
                             params![id, body, now(), turn.id, turn.project, turn.id, json!(cards).to_string()],
                         ).map_err(storage)?;
+                        if clarifying && turn.input["automatic"] == true {
+                            tx.execute("INSERT INTO council_chat_clarifications(reply,original) VALUES(?,?)",params![id,turn.id]).map_err(storage)?;
+                        }
                         ("sent", None)
                     }
                     _ => ("failed", Some("response")),
@@ -330,6 +434,7 @@ pub(super) fn quote_project(db: &Connection, req: &Value) -> Result<Option<Strin
 fn page(db: &Connection, req: &Value, view: &Value) -> Result<Value> {
     let mut page = store::page(db, req, view)?;
     page["automatic"] = true.into();
+    page["routing"] = true.into();
     for message in page["messages"].as_array_mut().ok_or(STORAGE)? {
         if message["state"] == "failed" && message["role"] == "user" {
             let category: Option<String> = db
@@ -356,6 +461,7 @@ fn page(db: &Connection, req: &Value, view: &Value) -> Result<Value> {
             }
         }
     }
+    returns::project(db, view, &mut page)?;
     Ok(page)
 }
 

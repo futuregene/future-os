@@ -449,6 +449,32 @@ fn rotation_reclaims_crashes_ignores_stale_reads_and_never_fails_an_unknown_run(
 }
 
 #[test]
+fn a_live_worker_can_return_on_the_next_chat_refresh_without_double_import() {
+    let mut db = fixture();
+    let first = batch(&mut db, CLOCK).pop().unwrap();
+    finish(&mut db, &first, Observation::Live, CLOCK);
+    assert!(batch(&mut db, CLOCK + 1).is_empty());
+    let at = CLOCK + 2500;
+    let current = batch(&mut db, at).pop().unwrap();
+    finish(
+        &mut db,
+        &current,
+        Observation::Ended(Some("final".into())),
+        at,
+    );
+    finish(
+        &mut db,
+        &first,
+        Observation::Ended(Some("stale".into())),
+        CLOCK,
+    );
+    assert!(batch(&mut db, at + POLL_MS).is_empty());
+    let rows = entries(&db);
+    assert_eq!(rows.iter().filter(|r| r["kind"] == "result").count(), 1);
+    assert!(rows.iter().any(|r| r["text"] == "final"));
+}
+
+#[test]
 fn unobserved_claims_retry_after_a_short_grace_not_a_full_poll_interval() {
     let mut db = fixture();
     let claimed = batch(&mut db, CLOCK + 1);

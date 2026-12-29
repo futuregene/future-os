@@ -138,8 +138,14 @@ impl Message {
             value["projectId"] = json!(id);
         }
         if let Some(id) = &self.reply {
-            if lookup(db, id)?.is_some() {
-                value["replyTo"] = json!(id);
+            let original = if self.kind.as_deref() == Some("result") && id.starts_with("entry:") {
+                super::returns::root(db, self.source.as_deref().ok_or(STORAGE)?)?
+            } else {
+                None
+            };
+            let target = original.as_deref().unwrap_or(id);
+            if lookup(db, target)?.is_some() {
+                value["replyTo"] = json!(target);
             }
         }
         let quotes = refs::visible(db, self)?;
@@ -260,6 +266,9 @@ impl<'a> Filter<'a> {
             WHERE (at_ms,seq) {comparison} (?1,?2)
               AND (?3 IS NULL OR project_id=?3)
               AND (original_message IS NULL OR ?3 IS NOT NULL OR ?7=id)
+              AND (kind IS NOT 'work' OR source_id IS NULL OR ?7=id OR NOT EXISTS (
+                SELECT 1 FROM council_entries e JOIN council_receipts r ON r.request_id=e.request_id
+                WHERE e.id=council_chat_visible.entry_id AND r.entry_id=e.id AND r.operation='answer'))
               AND (?4 IS NULL OR instr(lower(body),lower(?4))>0)
               AND (?5 IS NULL OR date(at_ms/1000.0,'unixepoch','localtime')=?5)
             ORDER BY at_ms {order},seq {order} LIMIT ?6"

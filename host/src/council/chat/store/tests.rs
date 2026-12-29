@@ -113,6 +113,45 @@ fn automatic_work_has_one_original_turn_and_only_its_result_or_failure() {
 }
 
 #[test]
+fn a_decision_round_returns_to_the_original_chat_without_copying_the_request() {
+    let db = setup();
+    work(&db);
+    db.execute_batch("DELETE FROM council_entries WHERE id IN ('result','f');
+        UPDATE council_entries SET status='accepted',build_id=NULL,evidence=NULL WHERE id='w';
+        INSERT INTO council_chat_messages(id,role,body,created_ms,revision,state) VALUES('chat:q','user','make a plan',1,1,'sent');
+        INSERT INTO council_chat_delegations VALUES('chat:q','req');").unwrap();
+    let view = json!({"entries":[{"kind":"work","id":"w","status":"accepted","title":"Plan","revision":1,"sessionId":"s","projectId":"a","runId":"r"}],
+        "sessions":[{"id":"s","title":"Plans","status":"waiting","runId":"r","question":{"id":"q1","title":"Which edition?","options":[{"id":"print","label":"Printed"},{"id":"web","label":"Web"}]}}]});
+    let waiting = super::super::page(&db, &json!({}), &view).unwrap();
+    assert_eq!(
+        waiting["messages"][0]["workReturn"]["phase"], "waiting",
+        "{waiting}"
+    );
+    assert_eq!(waiting["messages"][0]["cards"][0]["kind"], "brief");
+    db.execute_batch("INSERT INTO council_receipts(request_id,operation,status,session_id,run_id,entry_id) VALUES('pick','answer','accepted','s','r2','w2');
+        INSERT INTO council_entries(id,kind,body,title,updated_at_ms,request_id,project_id,session_id,run_id,acceptance,status,source_id)
+        VALUES('w2','work','make a plan','Plan',20,'pick','a','s','r2','proof','accepted','w');
+        INSERT INTO council_handoffs VALUES('w2','implement',20);
+        INSERT INTO council_entries(id,kind,body,title,project_id,session_id,run_id,source_id,updated_at_ms) VALUES ('out','result','Web edition','Plan','a','s','r2','w2',30);
+        INSERT INTO council_chat_choices VALUES('w2','Which edition?','[\"Web\"]');").unwrap();
+    let view = json!({"entries":[{"kind":"work","id":"w2","status":"accepted","title":"Plan","revision":1,"sessionId":"s","projectId":"a","runId":"r2","runStatus":"completed"}],"sessions":[{"id":"s","title":"Plans","status":"completed","runId":"r2"}]});
+    let page = super::super::page(&db, &json!({}), &view).unwrap();
+    let rows = page["messages"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{page}");
+    assert_eq!(rows[1]["replyTo"], "chat:q");
+    assert_eq!(
+        rows[0]["workReturn"]["decisions"][0]["selected"],
+        json!(["Web"])
+    );
+    assert_eq!(rows[0]["workReturn"]["verified"], false);
+    assert_eq!(rows[0]["workReturn"]["phase"], "ended");
+    assert_eq!(
+        history(&db, json!({"query":"Web"}))["messages"][0]["replyTo"],
+        "chat:q"
+    );
+}
+
+#[test]
 fn first_open_backfills_old_entries_once_without_copying_their_bodies() {
     let db = setup();
     db.execute_batch(

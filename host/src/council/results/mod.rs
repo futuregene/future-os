@@ -133,6 +133,12 @@ fn record(
     ).map_err(storage)? == 0 {
         return Ok(());
     }
+    // A live run is likely to finish before the next chat refresh. Release
+    // its exact lease early so an observer wake or an active chat reader can
+    // collect the committed answer without waiting another ten seconds.
+    if matches!(observed, Observation::Live | Observation::Older(_)) {
+        release(tx, &[work], claim_ms, at)?;
+    }
     if matches!(observed, Observation::Older(_)) {
         return Ok(());
     }

@@ -79,6 +79,23 @@ fn only_real_terminal_cards_and_renderer_option_rules() {
     }
 }
 
+#[tokio::test]
+async fn damaged_choice_cannot_be_silently_converted_to_a_finished_worker() {
+    let _home = TestHome::new("council-damaged-choice");
+    let mock = mock_agent();
+    let mut state = current("s");
+    state["createdBy"] = "council".into();
+    mock.default_data("get_session_presence", present("s"));
+    mock.push_typed_data("list_sessions", json!({"sessions":[summary("s")]}));
+    mock.push_typed_data("get_state", state);
+    let damaged = "Choose a format.\n```futureos-choice\ntitle: Which?\noption: digital | Digital\noption: digital_print | Both\n```";
+    assert!(crate::council::requires_answer(damaged));
+    tail(&mock, last(damaged));
+    let rows = sessions().await.unwrap();
+    assert_eq!(rows[0]["status"], "waiting");
+    assert!(rows[0]["question"].is_null() && rows[0]["submitStamp"].is_null());
+}
+
 #[test]
 fn single_pick_has_a_readable_answer_even_without_supplement() {
     let single = CARD.replace("title: 哪些？\nmode: 多选\n", "");
@@ -578,7 +595,7 @@ async fn tool_free_turns_require_explicit_agent_support_and_never_reconfigure_ch
             Some(&input),
             None,
             true,
-            |(parent, _, _)| async move {
+            |(parent, _, _, _)| async move {
                 assert_eq!(parent.as_deref(), Some("r1"));
                 Ok(Batch::default())
             }
@@ -1074,7 +1091,7 @@ async fn moved_workspace_and_final_scope_revocation_stop_dispatch() {
         Some(&answer),
         None,
         true,
-        |(parent, _, _)| async move {
+        |(parent, _, _, _)| async move {
             assert_eq!(parent.as_deref(), Some("r1"));
             Err("COUNCIL_CONFLICT".into())
         },

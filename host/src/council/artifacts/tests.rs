@@ -4,6 +4,7 @@ use crate::test_support::agent::TestHome;
 use future_agent::{Manager, Session, SessionEntry};
 use uuid::Uuid;
 
+mod files;
 mod pictures;
 
 const ANSWER: &str = "结果：42\nReviewed totals.";
@@ -24,6 +25,14 @@ fn text_blocks(text: &str) -> Value {
 }
 
 fn with_blocks(blocks: Value, continuation: bool) -> Connection {
+    with_history(blocks, continuation, |_| Vec::new())
+}
+
+fn with_history(
+    blocks: Value,
+    continuation: bool,
+    mut tools: impl FnMut(usize) -> Vec<SessionEntry>,
+) -> Connection {
     // Exercise real Agent encoding, including native UUIDs, segmented text and
     // a newer, unrelated run. No live Agent or model calls.
     let manager = Manager::new(crate::future_home_root().join("agent/sessions"));
@@ -41,7 +50,7 @@ fn with_blocks(blocks: Value, continuation: bool) -> Connection {
     let request = Uuid::new_v4().to_string();
     let run = format!("council_{}", hash_fields(&[&source, sid, &request]));
     session.entries.push(SessionEntry::session_info(
-        json!({"cwd":".","model":"synthetic"}),
+        json!({"cwd":crate::future_home_root().join("workspace"),"model":"synthetic"}),
         String::new(),
         String::new(),
     ));
@@ -50,8 +59,12 @@ fn with_blocks(blocks: Value, continuation: bool) -> Connection {
     if continuation {
         runs.push((&next, text_blocks(ANSWER)));
     }
-    for (key, content) in runs {
+    for (index, (key, content)) in runs.into_iter().enumerate() {
         session.entries.push(SessionEntry::run_started(key, 1));
+        for mut entry in tools(index) {
+            entry.meta = Some(json!({"run_id":key}));
+            session.entries.push(entry);
+        }
         let mut answer = SessionEntry::new_assistant(content, vec![]);
         answer.meta = Some(json!({"run_id":key}));
         session.entries.push(answer);

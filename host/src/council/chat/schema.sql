@@ -15,6 +15,18 @@ CREATE TABLE IF NOT EXISTS council_chat_messages(
 CREATE TABLE IF NOT EXISTS council_chat_delegations(
     message TEXT PRIMARY KEY REFERENCES council_chat_messages(id) ON DELETE CASCADE,
     request TEXT NOT NULL UNIQUE REFERENCES council_receipts(request_id) ON DELETE CASCADE);
+-- Bind only host-verified decisions. They are visible after, not before, acceptance.
+CREATE TABLE IF NOT EXISTS council_chat_choices(
+    work TEXT PRIMARY KEY REFERENCES council_entries(id) ON DELETE CASCADE,
+    title TEXT NOT NULL, labels TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS council_chat_supplements(
+    message TEXT PRIMARY KEY REFERENCES council_chat_messages(id) ON DELETE CASCADE,
+    work TEXT NOT NULL REFERENCES council_entries(id) ON DELETE CASCADE,
+    request TEXT NOT NULL UNIQUE);
+-- A clarification is a pointer, not another copy of the user's request.
+CREATE TABLE IF NOT EXISTS council_chat_clarifications(
+    reply TEXT PRIMARY KEY REFERENCES council_chat_messages(id) ON DELETE CASCADE,
+    original TEXT NOT NULL REFERENCES council_chat_messages(id) ON DELETE CASCADE);
 CREATE INDEX IF NOT EXISTS council_chat_context ON council_chat_messages(project_id,seq DESC);
 CREATE INDEX IF NOT EXISTS council_chat_pending ON council_chat_messages(created_ms) WHERE state='pending';
 CREATE TRIGGER IF NOT EXISTS council_chat_revoke AFTER UPDATE OF enabled ON council_settings

@@ -1,0 +1,192 @@
+use super::*;
+
+fn task(id: &str, text: &str) -> Value {
+    json!({"op":"chat","routing":true,"automatic":true,"text":text,"requestId":id,"revision":1})
+}
+fn tool(name: &str, args: Value) -> Value {
+    json!({"id":format!("tool-{name}"),"type":"function","function":{"name":name,"arguments":args.to_string()}})
+}
+fn batch(server: &MockPlatform, calls: Vec<Value>) {
+    server.push(PATH,200,json!({"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":calls}}]}));
+}
+async fn send_turn(who: &Account, req: Value) -> Value {
+    let posted = call(who, req).await.unwrap();
+    let id = field(&posted["receipt"], "entryId").unwrap();
+    let rows = settled(who, id).await;
+    if let Some(reply) = rows.iter().find(|r| r["replyTo"] == id) {
+        return reply.clone();
+    }
+    rows.into_iter().find(|r| r["id"] == id).unwrap()
+}
+
+#[tokio::test]
+async fn tool_catalog_is_turn_scoped_typed_and_never_executes_an_unconfirmed_write() {
+    let _home = TestHome::new("schedule-limits");
+    let (server, mock, who) = start().await;
+    let mut no_cap = task("unsupported", "hi");
+    no_cap.as_object_mut().unwrap().remove("automatic");
+    assert_eq!(call(&who, no_cap).await.unwrap_err(), INVALID);
+    let project=call(&who,json!({"op":"saveProject","requestId":"project","name":"Alpine","description":"","goal":"","brief":"private project body","paused":false})).await.unwrap();
+    assert_eq!(project["chat"]["routing"], true);
+    batch(
+        &server,
+        vec![tool(
+            "search",
+            json!({"types":["project"],"query":"Alpine"}),
+        )],
+    );
+    batch(&server, vec![tool("read", json!({"id":"C1"}))]);
+    answer(&server, "Alpine is listed.");
+    assert_eq!(
+        send_turn(&who, task("query", "Which projects are on the board?")).await["text"],
+        "Alpine is listed."
+    );
+    let sent = posts(&server);
+    assert_eq!(sent.len(), 3);
+    assert_eq!(
+        sent[0]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x["function"]["name"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["search", "read", "dispatch"]
+    );
+    assert_eq!(sent[2]["messages"][5]["role"], "tool");
+    assert!(sent[2]["messages"][5]["content"]
+        .as_str()
+        .unwrap()
+        .contains("Alpine"));
+    let outbound = json!(&sent).to_string();
+    assert!(!outbound.contains("private project body"));
+    assert!(!outbound.contains(project["projects"][0]["id"].as_str().unwrap()));
+    let create = tool(
+        "dispatch",
+        json!({"action":"create","title":"Write a report"}),
+    );
+    for (i, (text, calls)) in [
+        ("Discuss only", vec![create.clone()]),
+        ("Write a report", vec![create.clone(), create.clone()]),
+        (
+            "Write a report",
+            vec![tool(
+                "dispatch",
+                json!({"action":"create","cwd":"/private"}),
+            )],
+        ),
+        (
+            "Write a report",
+            vec![tool(
+                "dispatch",
+                json!({"action":"continue","session":"C1"}),
+            )],
+        ),
+        (
+            "Write a report",
+            vec![tool(
+                "dispatch",
+                json!({"action":"create","resumeClarification":true}),
+            )],
+        ),
+        (
+            "Write a report",
+            vec![tool(
+                "dispatch",
+                json!({"action":"create","workspace":"/etc"}),
+            )],
+        ),
+        ("What happened?", vec![tool("read", json!({"id":"C5000"}))]),
+        ("Write a report", vec![tool("shell", json!({}))]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        batch(&server, calls);
+        let req = task(&format!("bad-{i}"), text);
+        assert_eq!(
+            send_turn(&who, req.clone()).await["state"],
+            "failed",
+            "case {i}"
+        );
+        call(&who, req).await.unwrap();
+    }
+    assert_eq!(posts(&server).len(), 11);
+    assert_eq!(posts(&server)[3]["tools"].as_array().unwrap().len(), 2);
+    assert!(mock.requests_of("prompt").is_empty());
+    assert!(mock.requests_of("new_session").is_empty());
+    sign_out().await;
+}
+
+#[tokio::test]
+async fn scheduler_sees_scoped_evidence_without_ids_or_authority_from_another_project() {
+    let _home = TestHome::new("schedule-returns");
+    let (_server, _mock, who) = start().await;
+    let mut db = open(&who.path).unwrap();
+    db.execute_batch("INSERT INTO council_projects VALUES('alpha','1','Alpha','','','','decisions',0),('other','1','Other','','','','decisions',0);
+        INSERT INTO council_memberships VALUES('a','alpha'),('b','other');
+        INSERT INTO council_receipts(request_id,operation,session_id,run_id,entry_id,status) VALUES('a','submit','a','ra','one','accepted'),('b','submit','b','rb','two','accepted');
+        INSERT INTO council_entries(id,request_id,kind,project_id,session_id,run_id,title,body,acceptance,updated_at_ms,status) VALUES
+        ('one','a','work','alpha','a','ra','Cover','First report','Check',1,'accepted'),('two','b','work','other','b','rb','Private item','Other report','Check',2,'accepted');
+        INSERT INTO council_entries(id,kind,project_id,session_id,run_id,title,body,source_id,updated_at_ms) VALUES('result','result','alpha','a','ra','Cover','Two drafts are available','one',3);
+        INSERT INTO council_handoffs VALUES('one','plan',1),('two','plan',2);
+        INSERT INTO council_controls(work) VALUES('one'),('two');
+        INSERT INTO council_turn_limits VALUES('a','plan',0),('b','plan',0);").unwrap();
+    let mut req = task("lookup", "What is waiting?");
+    req["projectId"] = "alpha".into();
+    let (_, turn) = send(&who, req).await.unwrap();
+    let mut turn = turn.unwrap();
+    let s = json!({"id":"a","title":"Cover","cwd":"/private/alpha","runId":"ra","status":"waiting","question":{"title":"How many?","id":"private-question-id","mode":"multi","options":[{"label":"Short"},{"label":"Long"}]}});
+    let mut other = s.clone();
+    other["id"] = "b".into();
+    other["runId"] = "rb".into();
+    other["title"] = "Private item".into();
+    let view = snapshot_view(&mut db, &who.scope, true, "", vec![s, other], &[]).unwrap();
+    turn.input["cards"] = Value::Array(context::cards(Some(&view), Some("alpha")));
+    let offered = scheduler::records_for_test(&db, &turn, &view);
+    let wire = offered.to_string();
+    for hidden in [
+        "private-question-id",
+        "Private item",
+        "/private/alpha",
+        "Other report",
+        "submitStamp",
+    ] {
+        assert!(!wire.contains(hidden), "{wire}");
+    }
+    let item = offered["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["kind"] == "session")
+        .unwrap();
+    assert_eq!(item["phase"], "waiting");
+    assert_eq!(item["verified"], false);
+    assert_eq!(item["question"]["options"], json!(["Short", "Long"]));
+    assert_eq!(item["unverifiedExcerpt"], "Two drafts are available");
+    assert!(item.get("action").is_none());
+    sign_out().await;
+}
+
+#[tokio::test]
+async fn clarification_is_one_user_turn_not_a_hidden_prompt_or_a_global_draft() {
+    let _home = TestHome::new("schedule-ask");
+    let (server, _mock, who) = start().await;
+    answer(&server, r#"{"clarify":"Which cover?"}"#);
+    let reply = send_turn(&who, task("first", "Shorten the cover note.")).await;
+    assert_eq!(reply["text"], "Which cover?");
+    answer(&server, "Waiting.");
+    send_turn(&who, task("two", "The second cover.")).await;
+    answer(&server, "Done checking.");
+    send_turn(&who, task("three", "Something unrelated")).await;
+    let calls = posts(&server);
+    let input = |i: usize| {
+        serde_json::from_str::<Value>(calls[i]["messages"][1]["content"].as_str().unwrap()).unwrap()
+    };
+    assert_eq!(
+        input(1)["pendingOriginalRequest"],
+        "Shorten the cover note."
+    );
+    assert_eq!(input(1)["text"], "The second cover.");
+    assert!(input(2).get("pendingOriginalRequest").is_none());
+    sign_out().await;
+}
