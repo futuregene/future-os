@@ -55,6 +55,7 @@ pub(super) fn discussion_only(text: &str) -> bool {
 pub(in crate::council) struct Handoff {
     turn: Arc<Turn>,
     index: usize,
+    model: Option<String>,
     mode: bot::Mode,
     destination: Destination,
     revision_of: Option<Box<Value>>,
@@ -89,10 +90,11 @@ pub(super) async fn route(who: &Account, turn: Arc<Turn>, route: Route) -> Resul
             return Err(EXPIRED.into());
         }
     }
-    let mut origin = Handoff::new(turn, 0, bot::Mode::Once);
+    let mut origin = Handoff::new(turn, 0, bot::Mode::Once, None);
     match route {
         Route::Create {
             project,
+            model,
             workspace,
             title,
         } => {
@@ -103,6 +105,7 @@ pub(super) async fn route(who: &Account, turn: Arc<Turn>, route: Route) -> Resul
                 return Err(INVALID.into());
             }
             origin.index = project;
+            origin.model = model;
             origin.destination = Destination::Create { workspace, title };
         }
         Route::Continue { work, session } | Route::Revise { work, session } => {
@@ -123,10 +126,16 @@ pub(super) async fn route(who: &Account, turn: Arc<Turn>, route: Route) -> Resul
 }
 
 impl Handoff {
-    pub(super) fn new(turn: Arc<Turn>, index: usize, mode: bot::Mode) -> Self {
+    pub(super) fn new(
+        turn: Arc<Turn>,
+        index: usize,
+        mode: bot::Mode,
+        model: Option<String>,
+    ) -> Self {
         Self {
             turn,
             index,
+            model,
             mode,
             destination: Destination::Legacy,
             revision_of: None,
@@ -181,6 +190,19 @@ impl Handoff {
             } => req["cwd"] = json!(cwd),
             Destination::Continue(worker) => worker.submit(&mut req)?,
             _ => (),
+        }
+        // Pin new workers before policy selection. A continuation already has
+        // a model bound to its session and must never be retargeted.
+        if !matches!(self.destination, Destination::Continue(_)) {
+            if let Some(model) = &self.model {
+                if !items(&turn.input, "workerModels")?
+                    .iter()
+                    .any(|m| m == model)
+                {
+                    return Err(MODEL.into());
+                }
+            }
+            req["model"] = json!(self.model.as_ref().unwrap_or(&turn.model));
         }
         if let Some(pid) = &turn.project {
             req["projectId"] = json!(pid);

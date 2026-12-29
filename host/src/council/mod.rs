@@ -671,10 +671,7 @@ async fn snapshot(
     view["agentAvailable"] = available.into();
     view["readIncomplete"] = read_incomplete.into();
     view["partial"] = (read_incomplete || page > 0 || view["moreHistory"] == true).into();
-    view["chat"]["models"] = json!(models
-        .iter()
-        .filter(|m| future_agent::rpc::council::tool_free_model(m))
-        .collect::<Vec<_>>());
+    view["chat"]["models"] = json!(models);
     view["models"] = json!(models);
     if let Some(receipt) = receipt {
         view["receipt"] = receipt;

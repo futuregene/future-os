@@ -31,6 +31,7 @@ struct Read {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Dispatch {
     action: String,
+    model: Option<String>,
     project: Option<String>,
     workspace: Option<String>,
     title: Option<String>,
@@ -115,6 +116,10 @@ pub(super) async fn decide(
     })
     .await?;
     let mut input = json!({"text":turn.input["text"],"recent":recent,"quotes":bot::excerpts(&turn.input,"quotes")?,"recentWork":directory.recent(),"dispatchAvailable":turn.input["automatic"]});
+    if turn.input["automatic"] == true {
+        input["workerModels"] = turn.input["workerModels"].clone();
+        input["mainModel"] = turn.input["mainModel"].clone();
+    }
     if let Some(r) = turn.input.get("review") {
         input["review"] = json!({"mode":r["mode"],"version":r["version"],"title":gateway::history::clean_label(field(r,"title")?),"notes":r["notes"]});
     }

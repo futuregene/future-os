@@ -450,13 +450,15 @@ impl Catalog {
                     .or_else(|| Some(short(&turn.input["text"])).filter(|s| !s.is_empty()))
                     .unwrap_or_else(|| "Council".to_string());
                 Route::Create {
+                    model: request.model,
                     project,
                     workspace,
                     title,
                 }
             }
             "continue" | "follow_up"
-                if request.project.is_none()
+                if request.model.is_none()
+                    && request.project.is_none()
                     && request.workspace.is_none()
                     && request.title.is_none() =>
             {

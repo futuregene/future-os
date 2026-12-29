@@ -190,3 +190,52 @@ async fn clarification_is_one_user_turn_not_a_hidden_prompt_or_a_global_draft() 
     assert!(input(2).get("pendingOriginalRequest").is_none());
     sign_out().await;
 }
+
+#[tokio::test]
+async fn create_pins_an_enabled_worker_or_inherits_the_lead_never_the_computer_default() {
+    use crate::test_support::agent::Reply;
+    let _home = TestHome::new("chat-worker-model");
+    let (server, mock, who) = start().await;
+    let mut cli = model("gpt-6.3-astra");
+    cli["provider"] = "codex-cli".into();
+    let codex = "codex-cli/gpt-6.3-astra";
+    mock.default_data("list_models",json!({"models":[model("worker"),model("lead"),cli],"defaultModel":"future/worker","isScoped":false}));
+    let target = bot::resolve(codex).await.unwrap();
+    assert_eq!(target.route.base_url, "stdio://codex");
+    call(
+        &who,
+        json!({"op":"setChatModel","revision":1,"model":"future/lead","requestId":"lead"}),
+    )
+    .await
+    .unwrap();
+    for (i, choice) in [None, Some(codex), Some("disabled/missing")]
+        .into_iter()
+        .enumerate()
+    {
+        let mut args = json!({"action":"create","title":"Report"});
+        if let Some(name) = choice {
+            args["model"] = name.into();
+        }
+        batch(&server, vec![tool("dispatch", args)]);
+        if i < 2 {
+            mock.push("new_session", Reply::Reject("stop at creation".into()));
+        }
+        let mut req = task(&format!("create-{i}"), "Write a report");
+        req["revision"] = 2.into();
+        send_turn(&who, req).await;
+        let commands = mock.requests_of("new_session");
+        assert_eq!(commands.len(), (i + 1).min(2));
+        if i < 2 {
+            assert_eq!(commands[i].model_id, choice.unwrap_or("future/lead"));
+        }
+    }
+    let sent = posts(&server);
+    let input: Value =
+        serde_json::from_str(sent[0]["messages"][1]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        input["workerModels"],
+        json!(["future/worker", "future/lead", codex])
+    );
+    assert_eq!(input["mainModel"], "future/lead");
+    sign_out().await;
+}
