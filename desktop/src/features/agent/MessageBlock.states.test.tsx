@@ -18,13 +18,14 @@ import { MessageBlock } from "./MessageBlock";
  * standalone divider have their own files.
  */
 const h = vi.hoisted(() => ({
+  copyText: vi.fn(async () => {}),
   openPath: vi.fn(async () => {}),
   previews: [] as { kind: string; open: boolean; path: string }[],
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({ convertFileSrc: (path: string) => `asset://${path}` }));
 vi.mock("../../integrations/storage/threadStore", () => ({ openPath: h.openPath }));
-vi.mock("../../lib/clipboard", () => ({ copyText: vi.fn(async () => {}) }));
+vi.mock("../../lib/clipboard", () => ({ copyText: h.copyText }));
 vi.mock("../filepreview/FilePreviewOverlay", () => ({
   FilePreviewOverlay: (props: { kind: string; open: boolean; path: string }) => {
     h.previews.push({ kind: props.kind, open: props.open, path: props.path });
@@ -358,8 +359,8 @@ it("right-aligns a user message that carries attachments", () => {
 
 const header = "[future-goal] goal g: 1 event(s). Reconcile current status before acting; events may be stale. Read `future goal supervisor events --goal g` for full evidence.";
 
-it("renders coalesced worker deliveries as Markdown, retaining the raw prompts", () => {
-  const batch = (name: string) => `${header}\n${JSON.stringify({
+function batch(name: string) {
+  return `${header}\n${JSON.stringify({
     type: "task_delivery",
     goal_id: "g",
     todo_id: "t1",
@@ -369,6 +370,9 @@ it("renders coalesced worker deliveries as Markdown, retaining the raw prompts",
     evidence_markdown: name === "worker-a" ? "**Findings**\n\n- `result.md`" : undefined,
     evidence_tail: name === "worker-a" ? "…tail" : "**Legacy**\n\n- `result.md`",
   })}`;
+}
+
+it("renders coalesced worker deliveries as Markdown, retaining the raw prompts", () => {
   const content = `${batch("worker-a")}\n\n${batch("worker-b")}`;
   render(message({ role: "user", content }));
   expect(container.querySelectorAll("li code")).toHaveLength(2);
@@ -383,4 +387,37 @@ it("keeps plain prompts and malformed deliveries visible without a worker card",
     expect(container.querySelector("details")).toBeNull();
     expect(container.textContent).toContain(content.includes("broken") ? "{broken" : "hello");
   }
+});
+
+it("separates interleaved worker batches from user bubbles without splitting message actions", async () => {
+  const pair = `${batch("worker-a").replace("1 event", "2 event")}\n${batch("worker-b").split("\n")[1]}`;
+  const last = `${batch("worker-c")}\n\n${header}\n[future-goal] goal g: todo t completed`;
+  const content = ["**Before**\n\nsecond paragraph", pair, "[Which? → This] middle", last, "**After**"].join("\n\n");
+  const attachment = { kind: "file", name: "notes.ts", path: "/tmp/notes.ts" } as MessageAttachment;
+  render(message({ role: "user", authorKey: "author.you", content, attachments: [attachment] }), { hovered: true });
+  const frames = [...container.querySelectorAll("article")];
+  expect(frames.map(frame => frame.querySelector("details pre")?.textContent ?? frame.querySelector("strong, [data-choice-answer]")?.textContent))
+    .toEqual(["Before", pair, "Which?→This", last, "After"]);
+  expect(frames[0]?.textContent).toContain("second paragraph");
+  expect(frames[1]?.querySelectorAll("section strong")).toHaveLength(2);
+  expect(frames[2]?.textContent).toContain("middle");
+  expect(frames[3]?.textContent).toContain("todo t completed");
+  expect(container.querySelectorAll("[data-message-id]")).toHaveLength(1);
+  expect(buttons().filter(button => button.textContent?.includes("notes.ts")).map(button => button.closest("article"))).toEqual([frames[4]]);
+  const copies = buttons().filter(button => button.title === "Copy");
+  expect(copies).toHaveLength(1);
+  await act(async () => copies[0]!.click());
+  expect(h.copyText).toHaveBeenCalledWith(content);
+});
+
+it.each(["````", "~~~"])("leaves %s fenced examples and incomplete batches in the user bubble", (fence) => {
+  const sample = batch("worker-a");
+  const real = batch("worker-b");
+  const content = [real, `${fence}text\n\n${sample}\n\n${fence}`, sample.replace("1 event", "2 event"), `${sample}\nsuffix`, real].join("\n\n");
+  render(message({ role: "user", content }));
+  expect([...container.querySelectorAll("details pre")].map(pre => pre.textContent)).toEqual([real, real]);
+  const frames = container.querySelectorAll("article");
+  expect(frames).toHaveLength(3);
+  expect(frames[1]?.textContent).toContain("worker-a");
+  expect(frames[1]?.textContent).toContain("suffix");
 });
