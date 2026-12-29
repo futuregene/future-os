@@ -7,6 +7,9 @@ use crate::llm::{agy, codex, opencode};
 use serde::{Deserialize, Serialize};
 
 pub mod builtin;
+mod cli_catalog;
+pub(crate) use cli_catalog::probe_adapters;
+pub use cli_catalog::CliCatalog;
 mod future;
 pub(crate) mod gpt;
 #[cfg(test)]
