@@ -5,6 +5,7 @@ import { ChevronRight, Package } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { formatDateTime } from "../../lib/date";
+import { VersionBadge } from "./ArtifactReview";
 import { BriefState } from "./BriefState";
 import { briefEntries } from "./orbitState";
 
@@ -24,6 +25,7 @@ function Deliveries({ desk, entries }: { desk: Desk; entries: CouncilEntry[] }) 
           <span className="cc-grow">
             <span className="cc-row">
               <b dir="auto">{entry.title}</b>
+              <VersionBadge entry={entry} />
               <BriefState tone={entry.status} />
             </span>
             <span className="cc-excerpt" dir="auto">{entry.evidence}</span>
@@ -82,7 +84,10 @@ export function Results({ desk, active }: { desk: Desk; active: boolean }) {
             {available.map(entry => (
               <button className="cc-item" type="button" key={entry.id} onClick={() => desk.go({ kind: "entry", entry })}>
                 <span className="cc-grow">
-                  <b dir="auto">{entry.title}</b>
+                  <span className="cc-row">
+                    <b dir="auto">{entry.title}</b>
+                    <VersionBadge entry={entry} />
+                  </span>
                   <span className="cc-excerpt" dir="auto">{entry.artifacts!.map(item => item.title).join(" · ")}</span>
                   <small>{context(desk, entry).filter(Boolean).join(" · ")}</small>
                 </span>

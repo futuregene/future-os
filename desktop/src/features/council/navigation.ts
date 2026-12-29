@@ -21,6 +21,7 @@ export interface Desk {
   go: (detail: Detail) => void;
   back: () => void;
   quote?: (message: Pick<CouncilChatMessage, "id" | "revision">) => void;
+  chat?: () => void;
   conversation: (sessionId: string, opener: HTMLElement) => void;
 }
 
