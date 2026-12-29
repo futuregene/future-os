@@ -18,7 +18,7 @@ export interface ReviewDraft {
   general?: string;
 }
 
-const emptyDraft: ReviewDraft = { mode: "ask", notes: [] };
+const emptyDraft: ReviewDraft = { mode: "revise", notes: [] };
 const MAX_NOTES = 12;
 
 function clamp01(value: number) {
@@ -321,7 +321,7 @@ export function ArtifactReader({ desk, entry, preview, canRevise = true, compact
   // include an open element editor until the user explicitly adds it.
   const zh = i18n.language.toLowerCase().startsWith("zh");
   const trimmed = notes.map(note => ({ ...note, comment: note.comment.trim() }));
-  const { notes: batch, text } = councilReviewBatch(trimmed, general, safePage + 1, mode, zh);
+  const { notes: batch, text } = councilReviewBatch(trimmed, general, safePage + 1, mode, zh, preview.title, entry.series?.number ?? 1);
   const complete = batch.length > 0 && batch.length <= MAX_NOTES && batch.every(note => note.comment.length > 0 && chars(note.comment) <= 600);
   const change: CouncilMutation | undefined = supported && chat && complete && entry.runId
     ? {

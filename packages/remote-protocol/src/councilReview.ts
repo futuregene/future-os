@@ -73,20 +73,27 @@ export function councilEntirePage(n: CouncilAnchor) {
 
 // With anchored notes, the composer is a batch instruction, not another
 // point on whichever page happens to be open when Send is pressed.
-export function councilReviewBatch(notes: CouncilNote[], general: string, page: number, mode: 'ask' | 'revise', zh: boolean) {
+export function councilReviewBatch(notes: CouncilNote[], general: string, page: number, mode: 'ask' | 'revise', zh: boolean, title: string, version: number) {
   const extra = general.trim();
   const batch = !notes.length && extra ? [councilGeneralNote(page, extra)] : notes;
   const instruction = notes.length && extra ? `\n\n${zh ? '整体要求：' : 'Overall: '}${extra}` : '';
-  return { notes: batch, text: councilReviewText(batch, mode, zh) + instruction };
+  return { notes: batch, text: councilReviewText(batch, mode, zh, title, version) + instruction };
 }
 
-export function councilReviewText(notes: CouncilNote[], mode: 'ask' | 'revise', zh: boolean) {
+export function councilReviewText(notes: CouncilNote[], mode: 'ask' | 'revise', zh: boolean, title: string, version: number) {
+  const source = `${zh ? '成果：' : 'Result: '}${title.replace(/\s+/g, ' ').trim()} · V${version}`;
   const lead = mode === 'ask'
     ? (zh ? '请回答这些批注中的问题，不要修改成果。' : 'Please answer these notes without changing the result.')
-    : (zh ? '请按以下批注调整这份成果，保留原版。' : 'Revise this result using these notes. Keep the original version.');
-  return [lead, ...notes.map((n, i) => {
-    const point = councilEntirePage(n) ? '' : ` (${Math.round(100 * n.x)}%, ${Math.round(100 * n.y)}%)`;
-    return `${i + 1}. ${zh ? `第 ${n.page} 页` : `Page ${n.page}`}${point} · ${n.comment}`;
+    : (zh ? '请按批注生成完整新版，保留原版，并通过成果卡片交付新版。' : 'Create a complete new version from these notes. Keep the original and deliver the update as a result card.');
+  const point = (x: number, y: number) => `${Math.round(100 * x)}%, ${Math.round(100 * y)}%`;
+  return [source, lead, ...notes.map((n, i) => {
+    const page = zh ? `第 ${n.page} 页` : `Page ${n.page}`;
+    const quote = Array.from(n.quote.trim().replace(/\s+/g, ' '));
+    const excerpt = quote.slice(0, 80).join('') + (quote.length > 80 ? '…' : '');
+    const end = !excerpt && (n.width || n.height) ? ` → ${point(n.x + n.width, n.y + n.height)}` : '';
+    const location = councilEntirePage(n) ? (zh ? '整页' : 'whole page') : point(n.x, n.y) + end;
+    const citation = excerpt ? (zh ? `「${excerpt}」` : ` “${excerpt}”`) : '';
+    return `${i + 1}. ${page}${citation} (${location}) · ${n.comment}`;
   })].join('\n');
 }
 

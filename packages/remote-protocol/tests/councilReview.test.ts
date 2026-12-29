@@ -40,12 +40,12 @@ describe('Council review', () => {
     const point = { ...general, x: 0.1, y: 0.2, width: 0, height: 0, comment: 'Clarify' };
     expect(councilEntirePage(general)).toBe(true);
     expect(councilEntirePage(point)).toBe(false);
-    const text = councilReviewText([general, point], 'ask', false);
-    expect(text).toContain('1. Page 1 · Keep it concise\n2. Page 1 (10%, 20%) · Clarify');
-    expect(councilReviewBatch([point], 'All pages', 4, 'revise', false)).toEqual({
-      text: councilReviewText([point], 'revise', false) + '\n\nOverall: All pages', notes: [point],
+    const text = councilReviewText([general, point], 'ask', false, 'Cover', 1);
+    expect(text).toContain('1. Page 1 (whole page) · Keep it concise\n2. Page 1 (10%, 20%) · Clarify');
+    expect(councilReviewBatch([point], 'All pages', 4, 'revise', false, 'Cover', 2)).toEqual({
+      text: councilReviewText([point], 'revise', false, 'Cover', 2) + '\n\nOverall: All pages', notes: [point],
     });
-    expect(councilReviewBatch([], general.comment, 1, 'ask', true).notes).toEqual([general]);
+    expect(councilReviewBatch([], general.comment, 1, 'ask', true, '封面', 1).notes).toEqual([general]);
     const frame = councilReviewHtml('<h1>Header</h1>', [general, point]);
     expect(frame).toContain('[null,[0.1,0.2]]');
     expect(frame).not.toContain('Keep it concise');
@@ -57,8 +57,13 @@ describe('Council review', () => {
     expect(pick({ ...a, comment: 'not the user', workId: 'forged' })).toEqual(a);
     for (const bad of [{ page: 2 }, { x: NaN }, { height: -1 }, { width: 1 }, { quote: 'a'.repeat(301) }, { selector: 'x[]' }]) expect(pick({ ...a, ...bad })).toBeUndefined();
     const notes = [{ ...a, comment: '解释数字' }, { ...a, page: 3, comment: '调整图例' }];
-    expect(councilReviewText(notes, 'ask', true)).toContain('不要修改');
-    expect(councilReviewText(notes, 'revise', false)).toContain('Page 3 (10%, 20%) · 调整图例');
+    expect(councilReviewText(notes, 'ask', true, '封面', 1)).toContain('不要修改');
+    expect(councilReviewText(notes, 'revise', false, 'Cover', 2)).toContain('Page 3 “42” (10%, 20%) · 调整图例');
+    const batch = councilReviewBatch(notes, '', 1, 'revise', true, '季度简报', 3);
+    expect(batch.text).toContain('成果：季度简报 · V3');
+    expect(batch.text).toContain('第 1 页「42」 (10%, 20%) · 解释数字');
+    expect(batch.text).toContain('成果卡片');
+    expect(batch.notes).toEqual(notes);
     const html = councilReviewHtml('</script><script>untrusted()</script>', notes);
     expect(html).not.toContain('<script>untrusted');
     const script = html.match(/<script>([\s\S]*?)<\/script>/)![1]!;
