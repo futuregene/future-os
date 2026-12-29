@@ -69,7 +69,7 @@ export function Outcome({ entry, board, previews, preselect }: { entry: CouncilE
 }
 
 /** At most two run-bound previews are held, only for this detail and connection. */
-export function WorkEvidence({ desk, entry, preview }: { desk: Desk; entry: CouncilEntry; preview?: CouncilPreview }) {
+export function WorkEvidence({ desk, entry, preview, compact }: { desk: Desk; entry: CouncilEntry; preview?: CouncilPreview; compact?: boolean }) {
   const { board } = desk;
   const question = workQuestion(board, entry);
   const { t } = useTranslation("council");
@@ -99,59 +99,69 @@ export function WorkEvidence({ desk, entry, preview }: { desk: Desk; entry: Coun
       setBusy("");
     }
   }
+  const files = (
+    <section className={compact ? "cc-stack" : "cc-stack cc-divider"}>
+      {!compact && <h3>{t("files")}</h3>}
+      {!entry.buildId?.trim() && <small>{t("noBuild")}</small>}
+      {artifactDigest && <RecordDetails text={t("boundDigest", { digest: artifactDigest })} />}
+      {(!available.length || (artifactId && !bound)) && <small>{t("noPreview")}</small>}
+      {!!available.length && (
+        <>
+          <div className="cc-row">
+            {available.map((item) => {
+              const opened = previews.some(p => p.id === item.id);
+              // A third preview must not replace a version the reader is comparing.
+              const action = !board.writable || busy || (!opened && previews.length >= 2)
+                ? undefined
+                : () => opened ? close(item.id) : void open(item);
+              return (
+                <button type="button" key={item.id} className="cc-sub" aria-pressed={opened} disabled={!action} onClick={action}>
+                  {busy === item.id ? t("checking") : t(bound === item ? "openBound" : "openPreview", { title: item.title })}
+                </button>
+              );
+            })}
+          </div>
+          <small>{t(available.length > 1 ? "compareHint" : "fileHint")}</small>
+        </>
+      )}
+      {error && <small role="alert" className="cc-warn">{t("invalidPreview")}</small>}
+      {!!previews.length && (
+        <div className="cc-previews">
+          {previews.map(item => (
+            <figure key={item.id} className="cc-stack">
+              <figcaption><b>{item.title}</b></figcaption>
+              {item.mime === "text/plain"
+                ? <pre dir="auto">{item.content}</pre>
+                : item.mime === "text/html" || item.mime === PAGES_MIME
+                  ? <ArtifactReader desk={desk} entry={entry} preview={item} compact />
+                  : (
+                      <img
+                        src={`data:${item.mime};base64,${item.content}`}
+                        alt={item.title}
+                        onLoad={() => setLoaded(ids => [...ids, item.id])}
+                        onError={() => {
+                          close(item.id);
+                          setError(true);
+                        }}
+                      />
+                    )}
+              <RecordDetails text={t("digest", { digest: item.digest })} />
+            </figure>
+          ))}
+        </div>
+      )}
+    </section>
+  );
   return (
     <>
-      <section className="cc-stack cc-divider">
-        <h3>{t("files")}</h3>
-        {!entry.buildId?.trim() && <small>{t("noBuild")}</small>}
-        {artifactDigest && <RecordDetails text={t("boundDigest", { digest: artifactDigest })} />}
-        {(!available.length || (artifactId && !bound)) && <small>{t("noPreview")}</small>}
-        {!!available.length && (
-          <>
-            <div className="cc-row">
-              {available.map((item) => {
-                const opened = previews.some(p => p.id === item.id);
-                // A third preview must not replace a version the reader is comparing.
-                const action = !board.writable || busy || (!opened && previews.length >= 2)
-                  ? undefined
-                  : () => opened ? close(item.id) : void open(item);
-                return (
-                  <button type="button" key={item.id} className="cc-sub" aria-pressed={opened} disabled={!action} onClick={action}>
-                    {busy === item.id ? t("checking") : t(bound === item ? "openBound" : "openPreview", { title: item.title })}
-                  </button>
-                );
-              })}
-            </div>
-            <small>{t(available.length > 1 ? "compareHint" : "fileHint")}</small>
-          </>
-        )}
-        {error && <small role="alert" className="cc-warn">{t("invalidPreview")}</small>}
-        {!!previews.length && (
-          <div className="cc-previews">
-            {previews.map(item => (
-              <figure key={item.id} className="cc-stack">
-                <figcaption><b>{item.title}</b></figcaption>
-                {item.mime === "text/plain"
-                  ? <pre dir="auto">{item.content}</pre>
-                  : item.mime === "text/html" || item.mime === PAGES_MIME
-                    ? <ArtifactReader desk={desk} entry={entry} preview={item} compact />
-                    : (
-                        <img
-                          src={`data:${item.mime};base64,${item.content}`}
-                          alt={item.title}
-                          onLoad={() => setLoaded(ids => [...ids, item.id])}
-                          onError={() => {
-                            close(item.id);
-                            setError(true);
-                          }}
-                        />
-                      )}
-                <RecordDetails text={t("digest", { digest: item.digest })} />
-              </figure>
-            ))}
-          </div>
-        )}
-      </section>
+      {compact
+        ? !!available.length && (
+            <details className="cc-result-files">
+              <summary>{t("files")}</summary>
+              {files}
+            </details>
+          )
+        : files}
       {question
         ? (
             <div className="cc-stack">

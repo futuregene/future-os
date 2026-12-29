@@ -115,7 +115,11 @@ function Body({ desk, tab, navigate, detail, hidden, reading = false, orbit }: {
   if (!detail && tab === "chat" && board.snapshot.chat)
     return <Chat desk={desk} chat={board.snapshot.chat} hidden={hidden} />;
   const result = detail?.kind === "entry" && detail.result;
-  const compose = !detail ? tab !== "results" : !result && (!entry?.control && (projectId || (session && !session.question && session.status !== "approval")));
+  const compose = !detail
+    ? tab !== "results"
+    : result && entry
+      ? projectId && currentEntry(entry, board.snapshot)
+      : !entry?.control && (projectId || (session && !session.question && session.status !== "approval"));
   return (
     <>
       {detail && (

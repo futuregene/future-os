@@ -7,7 +7,6 @@ import { useTranslation } from "react-i18next";
 import { formatDateTime } from "../../lib/date";
 import { ArtifactReader, VersionBar } from "./ArtifactReview";
 import { BriefState } from "./BriefState";
-import { Composer } from "./Composer";
 import { delivered, entryTone, sourceWork } from "./navigation";
 import { Outcome, WorkEvidence } from "./Preview";
 import { canPreview, checkedPreview, currentEntry, PAGES_MIME, previewVersion } from "./proof";
@@ -59,7 +58,6 @@ export function ResultPage({ desk, entry, options }: { desk: Desk; entry: Counci
               </button>
             )}
             <div className="cc-stack" ref={setTools} />
-            {!entry.control && entry.projectId && !stale && <Composer desk={desk} projectId={entry.projectId} entry={entry} />}
           </div>
         </div>
       </div>
@@ -272,23 +270,33 @@ function EntryDetailBody({ desk, entry, preview, mode = "full" }: { desk: Desk; 
     if (receipt?.status === "saved")
       update("");
   }
+  const metadata = (
+    <div className="cc-row">
+      <BriefState tone={entryTone(entry)} />
+      <small>{[project?.name ?? projectId, buildId, formatDateTime(new Date(entry.updatedAtMs).toISOString(), i18n.language)].filter(Boolean).join(" · ")}</small>
+    </div>
+  );
+  const facts = (
+    <>
+      <Fact label={t("accept")} text={entry.accept} />
+      <Fact label={t("evidence")} text={entry.evidence} />
+      {board.snapshot.entries.filter(item => item.sourceId === id && item.projectId === projectId && item.sessionId === sessionId && item.runId === runId).map(report => <Row key={report.id} title={report.title} note={report.buildId} onClick={() => desk.go({ kind: "entry", entry: report })} />)}
+    </>
+  );
+  const control = !final && <WorkControl desk={desk} entry={entry} hideSource={mode !== "full"} />;
   return (
     <>
-      <div className="cc-row">
-        <BriefState tone={entryTone(entry)} />
-        <small>{[project?.name ?? projectId, buildId, formatDateTime(new Date(entry.updatedAtMs).toISOString(), i18n.language)].filter(Boolean).join(" · ")}</small>
-      </div>
+      {mode === "full" && metadata}
       {mode === "full" && <h1>{entry.title}</h1>}
       {stale && <p role="alert">{t("conflict")}</p>}
       {excerpt && <small>{t("excerpt")}</small>}
       {mode === "full" && <p>{entry.text}</p>}
       {!stale && original && <Row title={original.title} note={t("originalWork")} onClick={() => desk.go({ kind: "entry", entry: original })} />}
-      <Fact label={t("accept")} text={entry.accept} />
-      <Fact label={t("evidence")} text={entry.evidence} />
-      {mode !== "report" && !stale && !board.problem && entry.kind === "work" && <WorkEvidence key={board.peer?.bridgeInstanceId} preview={preview} entry={entry} desk={desk} />}
-      {!final && <WorkControl desk={desk} entry={entry} />}
-      {entry.kind === "result" && !excerpt && <small>{t("noPreview")}</small>}
-      {sessionId && !(board.snapshot.workControl && board.snapshot.entries.find(row => row.id === id)?.control && entry.kind === "work" && runId && !stale) && <SourceLink desk={desk} sessionId={sessionId} disabled={stale} />}
+      {mode === "full" && facts}
+      {mode !== "report" && !stale && !board.problem && entry.kind === "work" && <WorkEvidence key={board.peer?.bridgeInstanceId} preview={preview} entry={entry} desk={desk} compact={mode === "actions"} />}
+      {mode === "full" && control}
+      {mode === "full" && entry.kind === "result" && !excerpt && <small>{t("noPreview")}</small>}
+      {sessionId && (mode !== "full" || !(board.snapshot.workControl && board.snapshot.entries.find(row => row.id === id)?.control && entry.kind === "work" && runId && !stale)) && <SourceLink desk={desk} sessionId={sessionId} disabled={stale} />}
       {buildId?.trim() && ["delivered", "verified", "rework"].includes(entry.status) && (
         <details className="cc-feedback">
           <summary>
@@ -302,9 +310,15 @@ function EntryDetailBody({ desk, entry, preview, mode = "full" }: { desk: Desk; 
           </div>
         </details>
       )}
-      {board.snapshot.entries.filter(item => item.sourceId === id && item.projectId === projectId && item.sessionId === sessionId && item.runId === runId).map(report => <Row key={report.id} title={report.title} note={report.buildId} onClick={() => desk.go({ kind: "entry", entry: report })} />)}
       <details className="cc-organize">
         <summary>{t("organizeEntry")}</summary>
+        {mode !== "full" && (
+          <div className="cc-stack">
+            {metadata}
+            {facts}
+            {control}
+          </div>
+        )}
         <div className="cc-row">
           {(["pinned", "seen", "folded"] as const).map(flag => (
             <button
