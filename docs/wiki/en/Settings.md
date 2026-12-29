@@ -149,11 +149,11 @@ Shows your signed-in FutureOS account: status, balance and **Recharge**. It is a
 
 ### Check for updates
 
-Checks whether a newer version of FutureOS is available, then downloads and installs it; it takes effect after a restart. The page shows **when it last checked** (a cached result is never passed off as a fresh check), and offers a manual download when an installer does not apply. The version number itself is on the **About** page and is not repeated here. See [[Install FutureOS|Installation]] for how to apply an update.
+Checks whether a newer version of FutureOS is available, then downloads and installs it; it takes effect after a restart. The page shows the **current version** and **when it last checked** (a cached result is never passed off as a fresh check), and offers a manual download when an installer does not apply. See [[Install FutureOS|Installation]] for how to apply an update.
 
 ### About
 
-- The app name and the **version number** (the only place it is shown); test builds also carry a **Test build** badge;
+- The app name and the **version number**; test builds also carry a **Test build** badge;
 - the license (MIT), the website and GitHub;
 - the WeChat official account card (QR code, copy the name, read an article) — not shown in the community edition;
 - the open-source software it is built on.

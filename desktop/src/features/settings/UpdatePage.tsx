@@ -7,6 +7,7 @@ import { useTranslation } from "react-i18next";
 import { Button } from "../../components/ui/Button";
 import { openExternalUrl } from "../../integrations/storage/files";
 import { invokeCommand } from "../../integrations/tauri/invoke";
+import { useBuildInfo } from "../../integrations/tauri/useBuildInfo";
 import { useMaintenanceStatus } from "../../integrations/tauri/useMaintenanceStatus";
 import { errorMessage } from "../../lib/errors";
 import { SettingsSection } from "./SettingsPrimitives";
@@ -26,6 +27,7 @@ interface DownloadProgress {
  */
 export function UpdatePage({ cachedStatus, cachedStatusCheckedAt }: { cachedStatus?: UpdateStatus | null; cachedStatusCheckedAt?: number | null }) {
   const { t, i18n } = useTranslation("settings");
+  const build = useBuildInfo();
   const [status, setStatus] = useState<UpdateStatus | null>(cachedStatus ?? null);
   // When `status` was produced. Null when nothing has answered yet: an unchecked
   // state must never be presented as an up-to-date result.
@@ -51,6 +53,9 @@ export function UpdatePage({ cachedStatus, cachedStatusCheckedAt }: { cachedStat
   // platform the updater cannot query answers `hasUpdate: false` without
   // looking, so that answer must not be rendered as "you're up to date".
   const noUpdateLabel = status?.platformSupported === false ? "update.unsupported" : "update.upToDate";
+  // The build reports the running version immediately; a check answers the same
+  // value, so it is only a fallback for when build info has not resolved yet.
+  const currentVersion = build.data?.version ?? status?.currentVersion ?? null;
 
   // Tear down the streamed-progress listener if the page unmounts mid-download
   // (the download command itself still settles in the background).
@@ -180,11 +185,13 @@ export function UpdatePage({ cachedStatus, cachedStatusCheckedAt }: { cachedStat
       <SettingsSection description={t("update.description")}>
         <div className="space-y-3 rounded-lg border border-line-soft p-4">
           <div className="flex items-center gap-4">
-            <div className="min-w-0 flex-1">
-              {/* The installed version lives on 关于, the one page that answers
-                  "what am I running". Here the row says *when* the answer beside
-                  it was produced, which is what keeps a cached result from being
-                  read as a check that just ran. */}
+            <div className="min-w-0 flex-1 space-y-1">
+              {/* The row names the running version beside the time the answer
+                  below was produced; a cached result must not be read as a
+                  check that just ran. */}
+              {currentVersion != null
+                ? <div className="text-sm text-ink">{t("update.currentVersion", { version: currentVersion })}</div>
+                : null}
               <div className="text-xs text-ink-muted">
                 {checkedAt != null ? t("update.lastChecked", { time: formatCheckedAt(checkedAt) }) : t("update.description")}
               </div>

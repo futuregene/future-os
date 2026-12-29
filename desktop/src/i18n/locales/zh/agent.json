@@ -201,6 +201,7 @@
     }
   },
   "composer": {
+    "aiDisclaimer": "内容由AI生成，请仔细甄别",
     "thinkingLevelLabels": {
       "ultra": "超强",
       "persistent": "持续"

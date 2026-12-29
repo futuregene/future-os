@@ -171,6 +171,7 @@
     "upToDate": "You're on the latest version",
     "checkingNow": "Checking for updates…",
     "lastChecked": "Last checked {{time}}",
+    "currentVersion": "Current version: v{{version}}",
     "unsupported": "This platform can't check for updates automatically. Download the latest version from the website.",
     "available": "New version v{{version}} available",
     "install": "Download and install",
