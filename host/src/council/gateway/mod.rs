@@ -119,17 +119,29 @@ struct Source {
 // A session may belong to a non-GUI client and have no mirror. When a mirror
 // exists, respect its lifecycle and database binding without creating a row.
 fn visible(id: &str, source: &Source) -> std::result::Result<bool, crate::Error> {
+    visible_in_archive(id, source, false)
+}
+
+// Project filing and snapshot listings also count archived conversations:
+// shelving a chat hides it from the live rail, not from its project history.
+fn fileable(id: &str, source: &Source) -> std::result::Result<bool, crate::Error> {
+    visible_in_archive(id, source, true)
+}
+
+fn visible_in_archive(
+    id: &str,
+    source: &Source,
+    include_archived: bool,
+) -> std::result::Result<bool, crate::Error> {
     if store::is_agent_session_tombstoned(id)? {
         return Ok(false);
     }
     let Some(thread) = store::find_thread_by_agent_session(id)? else {
         return Ok(true);
     };
-    if thread.status != "active"
-        || thread.readonly
-        || thread.deleted_at.is_some()
-        || thread.archived_at.is_some()
-    {
+    let live = thread.status == "active" && thread.archived_at.is_none();
+    let shelved = include_archived && thread.status == "archived";
+    if (!live && !shelved) || thread.readonly || thread.deleted_at.is_some() {
         return Ok(false);
     }
     if let Some((database, _)) = store::thread_source(&thread.id)? {
@@ -138,7 +150,7 @@ fn visible(id: &str, source: &Source) -> std::result::Result<bool, crate::Error>
         }
     }
     Ok(store::get_workspace(&thread.workspace_id)?
-        .is_some_and(|w| w.archived_at.is_none() && w.deleted_at.is_none()))
+        .is_some_and(|w| w.deleted_at.is_none() && (include_archived || w.archived_at.is_none())))
 }
 
 async fn state(agent: &mut AgentClient, id: &str, run: &str) -> Result<State> {
@@ -251,7 +263,7 @@ async fn project_with_template(
     row: Summary,
     format: &mut Option<&'static str>,
 ) -> Result<Option<Value>> {
-    if !visible(&row.id, source).map_err(|_| UNAVAILABLE)? {
+    if !fileable(&row.id, source).map_err(|_| UNAVAILABLE)? {
         return Ok(None);
     }
     let current = match state(&mut agent, &row.id, "").await {

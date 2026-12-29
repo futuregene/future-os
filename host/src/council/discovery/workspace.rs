@@ -7,7 +7,7 @@ pub(super) fn active() -> HashSet<String> {
     crate::store::list_workspaces()
         .unwrap_or_default()
         .into_iter()
-        .filter(|w| w.kind == "user" && w.deleted_at.is_none() && w.archived_at.is_none())
+        .filter(|w| w.kind == "user" && w.deleted_at.is_none())
         .map(|w| w.path)
         .collect()
 }

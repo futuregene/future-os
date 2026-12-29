@@ -525,7 +525,12 @@ async fn never_publish_removed_foreign_or_replaced_histories() {
     let workspace = seed_workspace(home.path(), "archive");
     let thread = seed_thread(&workspace.id, Some("s"));
     crate::store::archive_thread(&thread.id).unwrap();
-    assert!(verify("s").await.unwrap().is_none());
+    let archived = verify("s").await.unwrap().expect("archived stays fileable");
+    assert_eq!(archived.0, "Typed Session");
+    assert!(archived.1.is_some() || archived.2.is_some());
+    crate::store::restore_thread(&thread.id).unwrap();
+    crate::store::archive_workspace(&workspace.id, &[]).unwrap();
+    assert!(verify("s").await.unwrap().is_some());
 }
 
 #[tokio::test]

@@ -1,8 +1,8 @@
 //! Passive project discovery. Only the bounded sample leaves this module; a
 //! storage version identifies the read even when submission isn't permitted.
 use super::{
-    catalog, client, cmd, execute, identity, key_ok, normal, reply_text, revision, scheduled,
-    state, visible, AgentClient, Entry, Result, Source, State, INVALID, NOT_FOUND, STALE,
+    catalog, client, cmd, execute, fileable, identity, key_ok, normal, reply_text, revision,
+    scheduled, state, AgentClient, Entry, Result, Source, State, INVALID, NOT_FOUND, STALE,
     UNAVAILABLE,
 };
 use future_agent::rpc::council::assignment_revision;
@@ -71,7 +71,7 @@ async fn source(agent: &mut AgentClient, id: &str) -> Result<Option<Source>> {
         return Ok(None);
     };
     // Presence also covers unpublished placeholders, unlike list_sessions.
-    if source.revision.ok_or(UNAVAILABLE)? < 0 || !visible(id, &source).map_err(|_| UNAVAILABLE)? {
+    if source.revision.ok_or(UNAVAILABLE)? < 0 || !fileable(id, &source).map_err(|_| UNAVAILABLE)? {
         return Ok(None);
     }
     Ok(Some(source))

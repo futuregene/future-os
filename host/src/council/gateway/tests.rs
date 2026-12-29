@@ -251,7 +251,7 @@ async fn stale_or_partial_history_and_competing_agent_turns_never_dispatch() {
 }
 
 #[tokio::test]
-async fn archive_source_and_automation_exclusions_also_apply_to_direct_submit() {
+async fn filing_counts_archived_but_source_and_automation_exclusions_also_apply_to_direct_submit() {
     let home = TestHome::new("council-visibility");
     let mock = mock_agent();
     let workspace = seed_workspace(home.path(), "one");
@@ -268,15 +268,18 @@ async fn archive_source_and_automation_exclusions_also_apply_to_direct_submit() 
         json!("You are an executor working under a deterministic control plane.\nGOAL: example");
     let mut approval = current("approval");
     approval["pendingApprovals"] = json!([{"secret":"do-not-send"}]);
+    let archived_current = current("archived");
     mock.default_data("list_sessions",json!({"sessions":[task,summary("bot"),summary("worker"),summary("archived"),summary("foreign"),summary("approval")]}));
-    for s in [&bot, &goal, &approval] {
+    for s in [&bot, &goal, &approval, &archived_current] {
         mock.push_state_for_session(s["sessionId"].as_str().unwrap(), Reply::Data(s.to_string()));
     }
     let visible = sessions().await.unwrap();
-    assert_eq!(visible.len(), 1);
-    assert_eq!(visible[0]["status"], "approval");
-    assert!(visible[0].get("question").is_none());
-    assert!(!visible[0].to_string().contains("do-not-send"));
+    assert_eq!(visible.len(), 2);
+    assert!(visible.iter().any(|s| s["id"] == "archived"));
+    let approval = visible.iter().find(|s| s["id"] == "approval").unwrap();
+    assert_eq!(approval["status"], "approval");
+    assert!(approval.get("question").is_none());
+    assert!(!approval.to_string().contains("do-not-send"));
     mock.push_data("get_state", bot);
     mock.push_data("get_state", goal);
     for id in ["archived", "foreign", "task", "bot", "worker", "missing"] {
@@ -843,7 +846,9 @@ async fn workspace_archive_and_pending_deletion_override_a_live_agent_mirror() {
     mock.default_data("get_state", waiting);
     assert_eq!(sessions().await.unwrap()[0]["status"], "waiting");
     store::archive_workspace(&workspace.id, &[]).unwrap();
-    assert!(sessions().await.unwrap().is_empty());
+    let archived = sessions().await.unwrap();
+    assert_eq!(archived.len(), 1);
+    assert_eq!(archived[0]["id"], "s");
     assert_eq!(
         submit("s", "archived", "go", None).await.unwrap_err(),
         NOT_FOUND
@@ -857,7 +862,7 @@ async fn workspace_archive_and_pending_deletion_override_a_live_agent_mirror() {
         submit("s", "deleted", "go", None).await.unwrap_err(),
         NOT_FOUND
     );
-    assert_eq!(mock.requests_of("get_state").len(), 2);
+    assert_eq!(mock.requests_of("get_state").len(), 3);
     assert!(mock.requests_of("prompt").is_empty());
 }
 
