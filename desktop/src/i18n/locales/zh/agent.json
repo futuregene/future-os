@@ -68,6 +68,7 @@
       "review": "待主会话复核",
       "original": "查看原始通知"
     },
+    "scheduledTask": "定时任务",
     "councilInstructions": {
       "summary": "军机处附加说明",
       "autonomy": "执行范围",

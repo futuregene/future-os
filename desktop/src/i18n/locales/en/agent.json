@@ -72,6 +72,7 @@
       "review": "Awaiting review",
       "original": "View original notification"
     },
+    "scheduledTask": "Scheduled task",
     "councilInstructions": {
       "summary": "Council instructions",
       "autonomy": "Scope of work",
