@@ -5269,6 +5269,7 @@ it("shows a delivered report as one plain HTML page, with no bookkeeping around 
   expect(find(".cc-result-toggle").getAttribute("aria-expanded")).toBe("false");
   expect(find(".cc-detail iframe").closest("[hidden]")).toBeNull();
   const editor = find<HTMLTextAreaElement>(".cc-scroll + .cc-footer textarea");
+  expect(editor.placeholder).toBe(en.resultPrompt);
   await change(text, "Make the summary shorter");
   await tap(".cc-result-toggle");
   expect(find(".cc-result-options .cc-feedback")).toBeDefined();

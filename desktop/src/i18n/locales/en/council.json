@@ -476,6 +476,7 @@
   "decisionCount": "Decisions: {{n}}",
   "inviteCount": "Invitations: {{n}}",
   "approvalCount": "Permissions: {{n}}",
+  "resultPrompt": "What would you like to change about this result?",
   "resultOptions": "Options for {{title}}",
   "resultPreview": "Preview",
   "resultReply": "Reply excerpt",

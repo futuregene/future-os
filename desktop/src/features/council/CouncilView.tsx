@@ -154,7 +154,7 @@ function Body({ desk, tab, navigate, detail, hidden, reading = false, orbit }: {
                   )}
             </div>
           )}
-      {!hidden && compose && <Composer key={JSON.stringify([group, sessionId])} desk={desk} projectId={group} sessionId={sessionId} entry={entry} />}
+      {!hidden && compose && <Composer key={JSON.stringify([group, sessionId])} desk={desk} projectId={group} sessionId={sessionId} entry={entry} result={!!result} />}
     </>
   );
 }

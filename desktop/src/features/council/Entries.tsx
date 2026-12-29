@@ -206,7 +206,12 @@ export function EntryDetail({ desk, entry, artifactId, projectOutput, tools, clo
         {tools
           ? createPortal(
               <>
-                {versions}
+                {series?.id && series.versions.length > 1 && (
+                  <details className="cc-result-versions">
+                    <summary>{t("margins.versions")}</summary>
+                    {versions}
+                  </details>
+                )}
                 {outcome}
                 {current && <EntryDetailBody desk={desk} entry={entry} mode="report" />}
               </>,
@@ -280,9 +285,9 @@ function EntryDetailBody({ desk, entry, preview, mode = "full" }: { desk: Desk; 
     <>
       <Fact label={t("accept")} text={entry.accept} />
       <Fact label={t("evidence")} text={entry.evidence} />
-      {board.snapshot.entries.filter(item => item.sourceId === id && item.projectId === projectId && item.sessionId === sessionId && item.runId === runId).map(report => <Row key={report.id} title={report.title} note={report.buildId} onClick={() => desk.go({ kind: "entry", entry: report })} />)}
     </>
   );
+  const related = board.snapshot.entries.filter(item => item.sourceId === id && item.projectId === projectId && item.sessionId === sessionId && item.runId === runId).map(report => <Row key={report.id} title={report.title} note={report.buildId} onClick={() => desk.go({ kind: "entry", entry: report })} />);
   const control = !final && <WorkControl desk={desk} entry={entry} hideSource={mode !== "full"} />;
   return (
     <>
@@ -310,6 +315,7 @@ function EntryDetailBody({ desk, entry, preview, mode = "full" }: { desk: Desk; 
           </div>
         </details>
       )}
+      {mode === "full" && related}
       <details className="cc-organize">
         <summary>{t("organizeEntry")}</summary>
         {mode !== "full" && (
@@ -317,6 +323,7 @@ function EntryDetailBody({ desk, entry, preview, mode = "full" }: { desk: Desk; 
             {metadata}
             {facts}
             {control}
+            {related}
           </div>
         )}
         <div className="cc-row">
