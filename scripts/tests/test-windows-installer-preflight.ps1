@@ -252,28 +252,11 @@ try {
         Assert-Equal (Invoke-Preflight $cleanupFailure) 0 'Upgrade releases installation lease'
     }
 
-    Write-Host 'Testing interactive cancellation...'
-    # Interactive Cancel never stops processes or replaces files.
-    $ui = Start-Installer $target ''
-    Click-Dialog $ui 2 'Save your work'
-    Assert-Equal (Wait-Exit $ui) 32 'Cancel exits setup'
-    Assert-Equal $agent.HasExited $false 'Cancel preserves tasks'
-    Assert-Unchanged $target
-
-    Write-Host 'Testing Chinese guidance and explicit close consent...'
-    # Chinese dialog + No recheck + Yes consent closes only this installation.
+    Write-Host 'Testing interactive manual upgrade closes a running installation...'
+    # The manual UI closes only this installation before Tauri's Restart Manager
+    # check; no close-consent dialog is needed for an explicit upgrade.
     $ui = Start-Installer $target '/ZH'
-    Click-Dialog $ui 7 ([string][char]0x672A)
-    Click-Dialog $ui 6 'future.exe'
-    $deadline = [DateTime]::UtcNow.AddSeconds(30)
-    while (-not (Test-Path (Join-Path $target 'installed.marker'))) {
-        if ($ui.HasExited -or [DateTime]::UtcNow -gt $deadline) {
-            $dialog = [PreflightDialogs]::Click($ui.Id, 2)
-            throw "Consented install did not finish (agent exited=$($agent.HasExited), desktop exited=$($desktop.HasExited)): $dialog"
-        }
-        Start-Sleep -Milliseconds 100
-    }
-    Assert-Equal (Wait-Exit $ui) 0 'Consent continues installation'
+    Assert-Equal (Wait-Exit $ui) 0 'Interactive upgrade closes the old installation and completes'
     Assert-Equal $agent.HasExited $true 'Target agent closed'
     Assert-Equal $legacyAgent.HasExited $true 'Target legacy agent closed'
     Assert-Equal $desktop.HasExited $true 'Target desktop closed'
