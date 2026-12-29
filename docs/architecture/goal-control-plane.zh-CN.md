@@ -48,8 +48,8 @@ Agent 执行一个有界回合（gRPC）→ 写证据 → 内核据此决定下�
 | 交付闭环 delivery | `delivery status/record/followthrough` | 完成 = `delivered` 待验证态；操作者用 `verified/failed/rework` 结案；3 回合未验证自动派生跟进任务 |
 | 终局与前沿 terminal | `frontier show` | 验证式闭环：todos 完成/被取代 + 闭环意图 + 无验收缺口 + 无待决 deferred 工作，并给出缺口明细；同时投影成果连续段（outcome segments）、结构化 replan 规则与有界语义历史（N=50） |
 | 仪表盘 dashboard | `ui` | 本地只读 Web 仪表盘，监听 127.0.0.1：目标卡片、关注队列、内核决策、todo DAG、worker/成本、运行/事件账本——经 SSE 实时更新；所有变更仍留在 CLI |
-| 配额 quota | `quota should-run/usage/spend/decisions` | 确定性 should-run 内核：每个回合的调度、拒绝原因、花费全部可审计 |
-| 调度器 scheduler | `scheduler tick/show/record-host-failure/ack/liveness` | 监视器节奏、宿主故障记录、活性心跳 |
+| 配额 quota | `quota should-run/usage/spend/decisions/evaluate` | 确定性 should-run 内核：每个回合的调度、拒绝原因、花费全部可审计 |
+| 调度器 scheduler | `scheduler tick/show/record-host-failure/ack/liveness/relay` | 监视器节奏、宿主故障记录、活性心跳 |
 | 多 agent | `agent onboard/list` | 注册并行 worker 身份与 workspace 写集合，通过 owner、依赖和租约协作 |
 | worker 可观测 | `worker tail` | 把 worker 的实时回合日志（`.live.jsonl`）渲染成浓缩 tool/用量视图（`--raw` 看原始）——编排者观察 worker 实际在做什么的窗口，据此 steer / stop / 放行 |
 
@@ -128,6 +128,23 @@ resolve、cancel 等）仍留在 CLI——页面只显示对应的 `future goal`
   语义历史；Events —— 原始事件账本。
 - 所有状态在每次请求时都从 `.future/goal/` 投影出来；仪表盘不持有独立状态，也不写入
   任何内容。
+
+## 有界接力与离线评测
+
+```sh
+future goal quota evaluate --goal G --compare G2,G3
+future goal report --goal G --agent-id A --to B --message "See table.md"
+future goal report --goal G --agent-id A --kind blocker --message "Waiting for data"
+future goal scheduler relay --goal G --agents A,B --todos T,U --max-turns 2 --max-parallel 2 --execute
+```
+
+前三条不调用模型。评测以第一个目标为基准，比较账本记录的运行、耗时、失败、推断重试、交付和费用；缺计量时总额与差值为 `null`，局部金额见 `observed`。这不是因果评估，也不是账单。`--compare` 可省略。
+
+`--to` 定向消息及 `--kind finding|blocker` 报告在下一轮读取，不强制中断或唤醒。路由不等于保密；消息、任务快照与增量记录是待核实的信息，不授予权限。交付保留旧摘要，并带有界 Markdown 和完整日志指针。
+
+最后一条会消耗模型额度，必须显式指定已注册智能体、任务、总轮数（1–64）、并行上限（1–16）和 `--execute`。写入范围须在目标授权内；推荐给并行写任务分配互不重叠的工作树。前台调度器按优先级和依赖深度选择可运行任务，保留指定负责人，空闲身份可承接共享工作，但不自动复用旧会话。每项最多尝试一次；失败后停止补位，等待在途任务收尾。没有合格任务时可返回空列表，不代表目标已完成。
+
+同一存储下同模型的限流或网关故障触发共享冷却。无法确认已接收运行的结果时，先查看原运行和产物，不自动重发。明确的上下文窗口溢出可在现有轮数内换一次新会话，不删除原历史。监视器合并普通通知（500 ms），紧急通知无需等待此窗口；进程内用变更事件，跨进程检查文件元数据，15 秒兜底巡检。增量回放仍校验完整文件前缀。
 
 ## 完成回执与契约执行
 
