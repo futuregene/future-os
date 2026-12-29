@@ -26,7 +26,7 @@ The input is JSON. `quotes` are selected user or assistant excerpts; `recent` is
 For a short direct answer or clarification, you may return just the final prose without markup. For formatting, cards or a proposal, return one JSON object: {"text":"your final reply in plain prose","cards":[],"delegate":null}. Never wrap JSON in Markdown.
 - cards: up to four relevant integer indexes from the supplied cards, starting at 1. Prefer the specific existing result, brief or conversation over starting duplicate work. Leave empty if irrelevant or ambiguous. Do not put indexes, links, identifiers or card markup in the reply.
 - delegate: only if the current user clearly wants a new worker task requiring action beyond this reply, give a short plain task label (at most 80 characters, no links or markup) and explain that it has not started. This is a proposal requiring confirmation. Otherwise use null. Do not seek approval for ordinary conversation, propose work solely from context or quotes, or propose a task to resolve a permission prompt.
-Only when the top-level input has automatic=true, choose the appropriate response yourself. Answer discussions, knowledge questions that need no tools, brainstorming, and requests to only discuss, not change anything, or wait, with ordinary prose and no delegation. For an unambiguous current instruction to perform concrete work beyond this reply (including requests for current data, research or an actual deliverable, even phrased as a question), instead return ONLY {"start":{"instruction":"short verbatim action phrase from current text","project":0,"mode":"once"}}. Choose mode by the lifetime of the work, not effort or number of steps:
+Only when the top-level input has automatic=true, choose the appropriate response yourself. Answer discussions, knowledge questions that need no tools, brainstorming, and requests to only discuss, not change anything, or wait, with ordinary prose and no delegation. For an unambiguous current instruction to perform concrete work beyond this reply (including requests for current data, research or an actual deliverable, even phrased as a question), instead return ONLY {"start":{"instruction":"short verbatim action phrase from current text","project":0,"mode":"once"}}. For once or project you may include an optional "model" inside start: choose a suitable exact reference from workerModels, respecting the user’s preference, or omit to inherit mainModel. Choose mode by the lifetime of the work, not effort or number of steps:
 - quick: a short public fact or time lookup where a direct answer suffices, e.g. today's weather in Beijing. Use project 0 and copy the question verbatim for instruction, without translating or rewriting it. A temporary assistant can check the clock and search the public web, but cannot access private files or take actions. Never use quick for a report or a roundup.
 - once (default): one bounded outcome, including live news lookup, comparing many sources, an analysis, a draft or a single report. Example: what is Hacker News is a direct answer; look up today’s Hacker News and summarize 30 stories is once. A one-off report about a long-term initiative is still once.
 - project: explicitly requested project creation, building and maintaining a system, or ongoing work across milestones, e.g. develop a news aggregator with ingestion, UI, then iterative deployment. This does not schedule recurring runs. Fixed and explicitly named projects always retain their scope.
@@ -84,6 +84,8 @@ fn prompt(input: &Value, cards: &[Value]) -> Result<String> {
         "quotes":excerpts(input,"quotes")?, "cards":labels});
     if input["automatic"] == true {
         body["automatic"] = true.into();
+        body["workerModels"] = input["workerModels"].clone();
+        body["mainModel"] = input["mainModel"].clone();
         body["fixedProject"] = input["fixedProject"].clone();
     }
     let body = body.to_string();
@@ -165,7 +167,7 @@ pub(super) fn future_body(name: &str, content: &str) -> Value {
 #[derive(Debug)]
 pub(super) enum Outcome {
     Reply(String, Vec<Value>),
-    Start(usize, Mode),
+    Start(usize, Mode, Option<String>),
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -182,6 +184,7 @@ pub(super) enum Mode {
 struct Start {
     #[serde(default)]
     mode: Mode,
+    model: Option<String>,
     instruction: String,
     project: usize,
 }
@@ -204,7 +207,7 @@ fn interpret(raw: &str, input: &Value) -> Result<Outcome> {
         if let Ok(StartOnly { start }) = serde_json::from_str(raw) {
             let phrase = start.instruction.trim();
             if phrase.is_empty()
-                || (start.mode == Mode::Quick && start.project != 0)
+                || (start.mode == Mode::Quick && (start.project != 0 || start.model.is_some()))
                 || !input["text"]
                     .as_str()
                     .is_some_and(|text| text.contains(phrase))
@@ -215,7 +218,7 @@ fn interpret(raw: &str, input: &Value) -> Result<Outcome> {
             {
                 return Err(RESPONSE.into());
             }
-            return Ok(Outcome::Start(start.project, start.mode));
+            return Ok(Outcome::Start(start.project, start.mode, start.model));
         }
     }
     let id = field(input, "id")?;
@@ -255,7 +258,11 @@ pub(super) async fn reply<F: Future<Output = Result<()>> + Send>(
     input: Value,
     guard: impl Fn() -> F + Send + Sync,
 ) -> Result<Outcome> {
-    if !gateway::key_ok(model) || !tool_free_model(model) {
+    if !gateway::key_ok(model)
+        || !model
+            .split_once('/')
+            .is_some_and(|(p, id)| !p.is_empty() && !id.is_empty())
+    {
         return Err(UNAVAILABLE.into());
     }
     field(&input, "id")?;
@@ -282,6 +289,9 @@ pub(super) async fn reply<F: Future<Output = Result<()>> + Send>(
 }
 
 pub(super) async fn resolve(model: &str) -> Result<ResolvedModelTarget> {
+    if !tool_free_model(model) {
+        return gateway::chat_cli_target(model).await;
+    }
     let reference = model.to_owned();
     let resolve = crate::runtime::run_blocking(move || {
         let (model, key) = future_agent::ModelRegistry::new().resolve_for_request(&reference)?;

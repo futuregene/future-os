@@ -98,7 +98,7 @@ async fn exercise_handoff(ongoing: bool) {
     answer(
         &server,
         if ongoing {
-            r#"{"start":{"instruction":"Build a news aggregator","project":0,"mode":"project"}}"#
+            r#"{"start":{"instruction":"Build a news aggregator","project":0,"mode":"project","model":"future/worker"}}"#
         } else {
             r#"{"start":{"instruction":"Compare 30 Hacker News stories","project":0,"mode":"once"}}"#
         },
@@ -121,7 +121,14 @@ async fn exercise_handoff(ongoing: bool) {
         .unwrap()
         .unwrap();
     let command = &mock.requests_of("new_session")[0];
-    assert_eq!(command.model_id, "future/worker");
+    assert_eq!(
+        command.model_id,
+        if ongoing {
+            "future/worker"
+        } else {
+            "future/lead"
+        }
+    );
     let mut state = get_state_payload("fresh", false);
     state["queryCount"] = 0.into();
     state["createdBy"] = "council".into();
@@ -131,7 +138,7 @@ async fn exercise_handoff(ongoing: bool) {
     state["permissionLevel"] = "workspace".into();
     state["sandboxTier"] = "auto".into();
     mock.default_data("get_state", state.clone());
-    mock.default_data("list_sessions",json!({"sessions":[{"id":"fresh","cwd":command.cwd,"model":"future/worker","queryCount":0,"isStreaming":false,"updatedAtMs":123}]}));
+    mock.default_data("list_sessions",json!({"sessions":[{"id":"fresh","cwd":command.cwd,"model":command.model_id,"queryCount":0,"isStreaming":false,"updatedAtMs":123}]}));
     mock.default_data("get_session_presence",json!({"databaseId":"test-agent-database","restoreGeneration":"test-generation","sessions":[{"sessionId":"fresh","status":"present","revision":7}]}));
     respond.send(state).unwrap();
     tokio::time::timeout(Duration::from_secs(15), started)
@@ -240,13 +247,15 @@ async fn old_clients_stay_conversational_and_ambiguous_or_changed_targets_never_
     let (_, turn) = send(&who, input).await.unwrap();
     let mut turn = turn.unwrap();
     turn.input["cards"] = Value::Array(context::cards(Some(&board), None));
-    let origin = Handoff::new(std::sync::Arc::new(turn), 1, bot::Mode::Once);
+    let origin = Handoff::new(std::sync::Arc::new(turn), 1, bot::Mode::Once, None);
     let mut db = open(&who.path).unwrap();
     let mut req = origin.request().unwrap();
     mutate(&mut db, |tx| origin.resolve(tx, &mut req)).unwrap();
     assert_eq!(req["projectId"], board["projects"][0]["id"]);
     assert!(
-        req.get("sessionId").is_none() && req.get("model").is_none() && req.get("cwd").is_none()
+        req.get("sessionId").is_none()
+            && req["model"] == "future/worker"
+            && req.get("cwd").is_none()
     );
     db.execute("UPDATE council_projects SET revision=revision+1", [])
         .unwrap();

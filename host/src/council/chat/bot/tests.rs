@@ -77,13 +77,13 @@ fn start_requires_an_explicit_capability_and_exact_current_instruction() {
     input["automatic"] = true.into();
     assert!(matches!(
         interpret(&start.to_string(), &input),
-        Ok(Outcome::Start(0, Mode::Once))
+        Ok(Outcome::Start(0, Mode::Once, None))
     ));
     let mut ongoing = start.clone();
     ongoing["start"]["mode"] = "project".into();
     assert!(matches!(
         interpret(&ongoing.to_string(), &input),
-        Ok(Outcome::Start(0, Mode::Project))
+        Ok(Outcome::Start(0, Mode::Project, None))
     ));
     ongoing["start"]["mode"] = "unknown".into();
     assert!(interpret(&ongoing.to_string(), &input).is_err());

@@ -73,9 +73,6 @@ pub(super) async fn validate_setting(req: &Value) -> Result<()> {
         return Ok(());
     }
     let model = field(req, "model")?;
-    if !future_agent::rpc::council::tool_free_model(model) {
-        return Err(MODEL.into());
-    }
     gateway::review_model(model).await
 }
 
@@ -107,6 +104,7 @@ pub(super) struct Turn {
 pub(super) enum Route {
     Create {
         project: usize,
+        model: Option<String>,
         workspace: Option<String>,
         title: String,
     },
@@ -206,9 +204,6 @@ pub(super) async fn send(who: &Account, req: Value) -> Result<(Value, Option<Tur
         gateway::review_model(&configured).await?;
         configured
     };
-    if !future_agent::rpc::council::tool_free_model(&model) {
-        return Err(MODEL.into());
-    }
     let scope = who.scope.clone();
     database(who, move |db| mutate(db, |tx| {
         bound(tx,&scope)?;
@@ -286,6 +281,13 @@ pub(super) fn launch(who: Account, mut turn: Turn, view: Option<&Value>) {
     if view.is_none_or(|v| v["agentAvailable"] != true) {
         turn.input["automatic"] = false.into();
     }
+    if turn.input["automatic"] == true {
+        turn.input["workerModels"] = view
+            .and_then(|v| v.get("models"))
+            .cloned()
+            .unwrap_or_else(|| json!([]));
+        turn.input["mainModel"] = json!(turn.model);
+    }
     let routing = turn.input["routing"] == true;
     let board = if routing { view.cloned() } else { None };
     let mut turn = std::sync::Arc::new(turn);
@@ -337,14 +339,14 @@ pub(super) fn launch(who: Account, mut turn: Turn, view: Option<&Value>) {
             )
             .await
         };
-        if matches!(result, Ok(Ok(bot::Outcome::Start(_, bot::Mode::Quick)))) {
+        if matches!(result, Ok(Ok(bot::Outcome::Start(_, bot::Mode::Quick, _)))) {
             stage = "lookup";
             result = tokio::time::timeout(
                 Duration::from_secs(55),
                 Box::pin(quick::answer(&who, turn.clone())),
             )
             .await;
-        } else if let Ok(Ok(bot::Outcome::Start(index, mode))) = &result {
+        } else if let Ok(Ok(bot::Outcome::Start(index, mode, model))) = &result {
             // Admission links the worker atomically. Never retry an unknown
             // dispatch or turn an admission failure into an ordinary reply.
             stage = "handoff";
@@ -352,7 +354,7 @@ pub(super) fn launch(who: Account, mut turn: Turn, view: Option<&Value>) {
                 Err(reason) => result = Ok(Err(reason)),
                 Ok(()) => match Box::pin(dispatch::from_chat(
                     &who,
-                    Handoff::new(turn.clone(), *index, *mode),
+                    Handoff::new(turn.clone(), *index, *mode, model.clone()),
                 ))
                 .await
                 {

@@ -103,31 +103,19 @@ fn session(target: ResolvedModelTarget, skill: &str) -> Loop {
 }
 
 pub(super) async fn answer(who: &Account, turn: Arc<Turn>) -> Result<bot::Outcome> {
-    let reference = turn.model.clone();
-    let platform = if reference.starts_with("future/") {
-        Some(who.platform_auth()?)
+    let target = if let Some(name) = turn.model.strip_prefix("future/") {
+        let (origin, key) = who.platform_auth()?;
+        let mut url = reqwest::Url::parse(&origin).map_err(|_| MODEL)?;
+        url.set_path("/api/v1");
+        ResolvedModelTarget::openai_chat_compatible(name, url.as_str(), &key, None, Some(2048))
     } else {
-        None
+        let mut target = bot::resolve(&turn.model).await?;
+        target.generation.max_output_tokens = Some(2048);
+        target
     };
-    let (target, skill) = crate::runtime::run_blocking(move || {
-        let target = if let (Some(name), Some((origin, key))) =
-            (reference.strip_prefix("future/"), platform)
-        {
-            let mut url = reqwest::Url::parse(&origin).ok()?;
-            url.set_path("/api/v1");
-            ResolvedModelTarget::openai_chat_compatible(name, url.as_str(), &key, None, Some(2048))
-        } else {
-            let (m, key) = future_agent::ModelRegistry::new().resolve_for_request(&reference)?;
-            if format!("{}/{}", m.provider, m.id) != reference {
-                return None;
-            }
-            ResolvedModelTarget::from_model(&m, key, None, Some(2048)).ok()?
-        };
-        Some((target, web_skill()))
-    })
-    .await
-    .map_err(|_| MODEL)?
-    .ok_or(MODEL)?;
+    let skill = crate::runtime::run_blocking(web_skill)
+        .await
+        .map_err(|_| MODEL)?;
     let agent = session(target, &skill);
     let input = json!({"question":turn.input["text"],"quotes":turn.input["quotes"],"recent":turn.input["recent"]});
     guard(who, turn.clone()).await?;
