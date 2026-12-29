@@ -18,6 +18,7 @@ import { hasReplyMeta, isCompletedWithoutReply } from "./agentMessageFormatters"
 import { MessageMeta } from "./MessageMeta";
 import { AttachmentChip } from "./messages/AttachmentChip";
 import { ChoiceAnswerTags } from "./messages/ChoiceAnswerTags";
+import { splitCouncilPrompt } from "./messages/councilPrompt";
 import { MessageFrame } from "./messages/MessageFrame";
 import { CompactionDivider, StatusDivider } from "./messages/MessageStatus";
 import { PreviewSyncBadge } from "./PreviewSyncBadge";
@@ -275,15 +276,28 @@ function MessageBlockImpl({
   // the words. The text is only classified, never rewritten — the copy button
   // still yields the sentence that was sent.
   const promptEcho = isUser && message.content ? splitChoiceAnswerEcho(message.content) : null;
-  const promptProse = promptEcho && promptEcho.echoes.length > 0 ? promptEcho.rest : null;
-  const userPrompt = promptEcho && promptEcho.echoes.length > 0
-    ? (
-        <>
-          <ChoiceAnswerTags className={promptProse ? "mb-2" : undefined} echoes={promptEcho.echoes} />
-          {promptProse ? <MarkdownContent content={promptProse} workspaceId={workspaceId} /> : null}
-        </>
-      )
-    : null;
+  const promptProse = promptEcho?.echoes.length ? promptEcho.rest : message.content;
+  const council = isUser && promptProse ? splitCouncilPrompt(promptProse) : null;
+  const userPrompt = isUser && (
+    <>
+      {promptEcho && promptEcho.echoes.length > 0 && (
+        <ChoiceAnswerTags className={promptProse ? "mb-2" : undefined} echoes={promptEcho.echoes} />
+      )}
+      {promptProse && <MarkdownContent content={council?.task ?? promptProse} workspaceId={workspaceId} />}
+      {council?.rest && <MarkdownContent content={council.rest} workspaceId={workspaceId} />}
+      {council && (
+        <details className="mt-2 border-t border-accent/20 pt-2">
+          <summary className="cursor-pointer text-13 text-ink-muted hover:text-ink">{t("thread.councilInstructions.summary")}</summary>
+          {council.sections.map(section => (
+            <div className="mt-3" key={section.index}>
+              <div className="mb-1 font-semibold">{t(`thread.councilInstructions.${section.key}`)}</div>
+              <MarkdownContent content={section.markdown} workspaceId={workspaceId} />
+            </div>
+          ))}
+        </details>
+      )}
+    </>
+  );
 
   // One rendered slice of the reply.
   const renderBlocks = (list: readonly ReplyBlock[]) => list.map((block) => {
@@ -341,14 +355,7 @@ function MessageBlockImpl({
           )
         : message.content
           ? isUser
-            // A prompt is markdown like a reply: the same pipeline renders the
-            // user's `@` file mentions (their `[name](./path)` link form), `#`
-            // conversation references and `[label](http…)` links — and a
-            // heading, list or code block they typed arrives formatted instead
-            // of as its own source. A prompt never streams, so it takes the
-            // static parse rather than the streaming one. A prompt that picked
-            // a choice card's row goes through `userPrompt` instead (above).
-            ? (userPrompt ?? <MarkdownContent content={message.content} workspaceId={workspaceId} />)
+            ? userPrompt
             : (
                 <StreamingMarkdownContent
                   choiceAnswer={choiceAnswer}
