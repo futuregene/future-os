@@ -152,6 +152,15 @@ impl Job {
     }
 }
 
+pub(super) fn chat_home(db: &Connection) -> Result<bool> {
+    db.query_row(
+        "SELECT state IN ('ready','skipped') FROM council_discovery WHERE singleton=1",
+        [],
+        |row| row.get(0),
+    )
+    .map_err(storage)
+}
+
 pub(super) fn summary(db: &Connection) -> Result<Value> {
     Ok(Job::load(db)?.summary())
 }

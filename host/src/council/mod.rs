@@ -719,7 +719,7 @@ async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
         return discovery::request(who, req, local).await;
     }
     let probe = op == "status";
-    let (on, keys, offer) = if who.path.is_file() {
+    let (on, keys, offer, chat_home) = if who.path.is_file() {
         let scope = who.scope.clone();
         database(&who, move |db| {
             let on = enabled(db)?;
@@ -728,15 +728,21 @@ async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
             } else {
                 None
             };
-            Ok((on, keys, probe && !on && first_start(db)?))
+            // A passive status probe carries no messages. Only advertise the
+            // scoped chat fast path when first-run discovery isn't the home.
+            let chat_home = on && probe && discovery::chat_home(db)?;
+            Ok((on, keys, probe && !on && first_start(db)?, chat_home))
         })
         .await?
     } else {
-        (false, None, true)
+        (false, None, true, false)
     };
     if probe {
         who.check()?;
         let mut view = status(&who.scope, on);
+        if chat_home {
+            view["chatHome"] = true.into();
+        }
         if offer {
             view["automationDefaults"] = true.into();
         }
