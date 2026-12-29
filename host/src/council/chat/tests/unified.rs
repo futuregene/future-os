@@ -105,7 +105,7 @@ async fn exercise_handoff(ongoing: bool) {
     );
     mock.default_data(
         "set_sandbox_policy",
-        json!({"tier":"sandbox","effectiveMode":"auto","reviewer":"model","sandboxAvailable":true}),
+        json!({"tier":"off","effectiveMode":"off","reviewer":"user","sandboxAvailable":false}),
     );
     mock.push_data("new_session", json!({"sessionId":"fresh"}));
     let (entered, wait) = oneshot::channel();
@@ -135,8 +135,8 @@ async fn exercise_handoff(ongoing: bool) {
     state["model"] = json!(command.model_id);
     state["sourceMeta"] = serde_json::from_str(&command.source_meta).unwrap();
     state["cwd"] = json!(command.cwd);
-    state["permissionLevel"] = "workspace".into();
-    state["sandboxTier"] = "auto".into();
+    state["permissionLevel"] = "all".into();
+    state["sandboxTier"] = "off".into();
     mock.default_data("get_state", state.clone());
     mock.default_data("list_sessions",json!({"sessions":[{"id":"fresh","cwd":command.cwd,"model":command.model_id,"queryCount":0,"isStreaming":false,"updatedAtMs":123}]}));
     mock.default_data("get_session_presence",json!({"databaseId":"test-agent-database","restoreGeneration":"test-generation","sessions":[{"sessionId":"fresh","status":"present","revision":7}]}));

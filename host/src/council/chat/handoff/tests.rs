@@ -143,7 +143,7 @@ async fn registered_create_uses_title_only_for_display_and_preserves_clarificati
     .await;
     mock.default_data(
         "set_sandbox_policy",
-        json!({"tier":"sandbox","effectiveMode":"auto","reviewer":"model","sandboxAvailable":true}),
+        json!({"tier":"off","effectiveMode":"off","reviewer":"user","sandboxAvailable":false}),
     );
     mock.push_data("new_session", json!({"sessionId":"s2"}));
     let (entered, wait) = oneshot::channel();
@@ -168,8 +168,8 @@ async fn registered_create_uses_title_only_for_display_and_preserves_clarificati
         state["createdBy"] = "council".into();
         state["sourceMeta"] = serde_json::from_str(&command.source_meta).unwrap();
         state["cwd"] = json!(command.cwd);
-        state["permissionLevel"] = "workspace".into();
-        state["sandboxTier"] = "auto".into();
+        state["permissionLevel"] = "all".into();
+        state["sandboxTier"] = "off".into();
         mock.default_data("get_state", state.clone());
         mock.default_data("list_sessions", json!({"sessions":[{"id":"s2","cwd":command.cwd,"model":"future/test","queryCount":0,"isStreaming":false,"updatedAtMs":123}]}));
         mock.default_data("get_session_presence",json!({"databaseId":"db","restoreGeneration":"gen","sessions":[{"sessionId":"s2","status":"present","revision":7}]}));

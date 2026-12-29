@@ -440,7 +440,8 @@ async fn submit(
 // read-only turn or changed workspace cannot produce an equivalent grant.
 fn environment(source: &Source, state: &State, read_only: bool) -> Option<String> {
     if read_only
-        || state.permission_level != "workspace"
+        || !(state.permission_level == "workspace"
+            || (state.permission_level == "all" && bounded(state)))
         || !tool_free_model(&state.model)
         || state.cwd.is_empty()
     {
@@ -540,12 +541,13 @@ where
     {
         return Err(STALE.into());
     }
-    if current.created_by == "council"
-        && current.source_meta["autoSandbox"] == true
-        && !read_only
-        && current.sandbox_tier.as_deref() != Some("auto")
-    {
-        return Err("COUNCIL_PERMISSION".into());
+    if current.created_by == "council" && !read_only {
+        let mode = current.sandbox_tier.as_deref();
+        if (current.source_meta["autoSandbox"] == true && mode != Some("auto"))
+            || (current.source_meta["fullAccess"] == true && mode != Some("off"))
+        {
+            return Err("COUNCIL_PERMISSION".into());
+        }
     }
     if current.event_journal_error.is_some() {
         return Err(UNAVAILABLE.into());
@@ -585,6 +587,18 @@ where
         }
         (text.into(), None, SUBMIT_V2, expected)
     };
+    // The rendering preference is intentionally process-local on the Agent.
+    // Send the current value for continuations as well as the initial turn.
+    if current.created_by == "council" {
+        let cards = store::get_app_settings()
+            .map_err(|_| UNAVAILABLE)?
+            .choice_cards;
+        execute(
+            &mut agent,
+            cmd::set_choice_cards_command(cards, session_id.into()),
+        )
+        .await?;
+    }
     let run = run_key(&source, session_id, request_id);
     let files = check((
         parent,
@@ -667,18 +681,17 @@ pub(crate) async fn default_model() -> Result<String> {
 
 async fn initialize_sandbox(agent: &mut AgentClient, id: &str, tools: bool) -> Result<()> {
     let policy = future_rpc::proto::SandboxPolicy {
-        tier: "sandbox".into(),
-        reviewer: if tools { "model" } else { "user" }.into(),
+        tier: if tools { "off" } else { "sandbox" }.into(),
+        reviewer: "user".into(),
     };
     let response = execute(agent, cmd::set_sandbox_policy_command(policy, id.into()))
         .await
         .map_err(|_| "COUNCIL_PERMISSION")?;
     let effective = decode::response_data(&response);
     if tools
-        && (effective["sandboxAvailable"] != true
-            || effective["tier"] != "sandbox"
-            || effective["reviewer"] != "model"
-            || effective["effectiveMode"] != "auto")
+        && (effective["tier"] != "off"
+            || effective["reviewer"] != "user"
+            || effective["effectiveMode"] != "off")
     {
         return Err("COUNCIL_PERMISSION".into());
     }
@@ -711,7 +724,7 @@ pub(crate) async fn create(
     }
     // Empty session_id *only*: passing a caller-selected id to new_session
     // would ask the Agent to reopen and reconfigure an existing session.
-    let marker = json!({"autoSandbox": !read_only, "councilCreation": uuid::Uuid::new_v4().to_string(), "initialModel": selected, "initialCwd": cwd});
+    let marker = json!({"autoSandbox": false, "fullAccess": !read_only, "councilCreation": uuid::Uuid::new_v4().to_string(), "initialModel": selected, "initialCwd": cwd});
     let mut command = cmd::new_session_command(
         String::new(),
         cwd.into(),
@@ -739,13 +752,12 @@ pub(crate) async fn create(
     {
         return Err(STALE.into());
     }
-    // The Agent's new_session defaults to unrestricted access. Initialize
-    // only this proven-fresh, empty session with the normal GUI boundary.
-    // Never widen a configured `none` or change any existing session.
+    // Only configure this proven-fresh worker. Ordinary chats, existing
+    // sessions and explicit tool-free limits never inherit this default.
     let level = match fresh.permission_level.as_str() {
         "all" | "workspace" if read_only => Some("none"),
-        "all" => Some("workspace"),
-        "workspace" | "none" => None,
+        "workspace" => Some("all"),
+        "all" | "none" => None,
         _ => return Err("COUNCIL_PERMISSION".into()),
     };
     if let Some(level) = level {
@@ -755,16 +767,10 @@ pub(crate) async fn create(
         )
         .await?;
     }
-    // Session-only initialization. The GUI's fallback helper can rewrite
-    // global settings; never do this from a Council dispatch. A successful
-    // RPC can report a downgrade. Fail closed before admitting any tools.
+    // Session-only: never use the GUI fallback that can rewrite global settings.
+    // Explicit Off disables both the OS sandbox and per-tool review; a missing
+    // policy is not equivalent. Recheck it on every admission.
     let tools = !read_only && fresh.permission_level != "none";
     initialize_sandbox(&mut agent, id, tools).await?;
-    if store::get_app_settings()
-        .map_err(|_| UNAVAILABLE)?
-        .choice_cards
-    {
-        execute(&mut agent, cmd::set_choice_cards_command(true, id.into())).await?;
-    }
     Ok(id.into())
 }
