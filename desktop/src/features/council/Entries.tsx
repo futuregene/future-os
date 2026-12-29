@@ -17,6 +17,7 @@ import { WorkControl } from "./WorkControl";
 export function ResultPage({ desk, entry, options }: { desk: Desk; entry: CouncilEntry; options: boolean }) {
   const { t } = useTranslation("council");
   const [open, setOpen] = useState(options);
+  const [editSlot, setEditSlot] = useState<HTMLDivElement | null>(null);
   const [tools, setTools] = useState<HTMLDivElement | null>(null);
   const toggleRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -46,6 +47,7 @@ export function ResultPage({ desk, entry, options }: { desk: Desk; entry: Counci
     <>
       <div className="cc-row cc-result-title">
         <h1 className="cc-grow" dir="auto">{entry.title}</h1>
+        <div className="cc-result-edit" ref={setEditSlot} />
         <button ref={toggleRef} type="button" className="cc-result-toggle" aria-label={t("resultOptions", { title: entry.title })} aria-expanded={open} onClick={() => setOpen(!open)}>
           <Ellipsis size={20} />
         </button>
@@ -61,7 +63,7 @@ export function ResultPage({ desk, entry, options }: { desk: Desk; entry: Counci
           </div>
         </div>
       </div>
-      {tools && <EntryDetail desk={desk} entry={entry} tools={tools} closeTools={() => setOpen(false)} />}
+      {tools && <EntryDetail desk={desk} entry={entry} tools={tools} editSlot={editSlot ?? undefined} closeTools={() => setOpen(false)} />}
     </>
   );
 }
@@ -83,7 +85,7 @@ function reportArtifacts(entry: CouncilEntry, stale: boolean, blocked: boolean, 
   return available.filter(item => item.mime === undefined);
 }
 
-export function EntryDetail({ desk, entry, artifactId, projectOutput, tools, closeTools }: { desk: Desk; entry: CouncilEntry; artifactId?: string; projectOutput?: boolean; tools?: HTMLElement; closeTools?: () => void }) {
+export function EntryDetail({ desk, entry, artifactId, projectOutput, tools, editSlot, closeTools }: { desk: Desk; entry: CouncilEntry; artifactId?: string; projectOutput?: boolean; tools?: HTMLElement; editSlot?: HTMLElement; closeTools?: () => void }) {
   const { board } = desk;
   const stale = !currentEntry(entry, board.snapshot);
   const candidates = useMemo(() => {
@@ -222,7 +224,7 @@ export function EntryDetail({ desk, entry, artifactId, projectOutput, tools, clo
           ? <p role="status">{t("checking")}</p>
           : historicError
             ? <p role="alert">{t("invalidPreview")}</p>
-            : shown && <ArtifactReader key={`${shown.preview.id}:${shown.preview.digest}`} desk={desk} entry={shown.entry} preview={shown.preview} canRevise={latest} tools={tools} closeTools={closeTools} />}
+            : shown && <ArtifactReader key={`${shown.preview.id}:${shown.preview.digest}`} desk={desk} entry={shown.entry} preview={shown.preview} canRevise={latest} editSlot={editSlot} closeTools={closeTools} />}
         {!tools && outcome}
       </>
     );

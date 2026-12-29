@@ -127,7 +127,7 @@
 .cc-result-options summary { color: var(--cc-ink); }
 .cc-result-options .cc-source { order: -1; }
 .cc-result-options .cc-organize > .cc-stack { margin-bottom: .75rem; }
-.cc-result-options .cc-arev-bar { order: -1; }
+.cc-result-edit:empty, .cc-arev-bar:empty { display: none; }
 .cc-footer { flex: none; padding: .75rem 4vw 1.1rem; max-height: 50%; overflow: auto; }
 .cc-compose-advanced { max-height: 23vh; overflow: auto; scrollbar-width: thin; overscroll-behavior: contain; }
 .cc-compose-options > .cc-grow { flex-basis: 12rem; }

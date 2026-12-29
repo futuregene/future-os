@@ -252,11 +252,11 @@ interface ReaderProps {
   preview: CouncilPreview;
   canRevise?: boolean;
   compact?: boolean;
-  tools?: HTMLElement;
+  editSlot?: HTMLElement;
   closeTools?: () => void;
 }
 
-export function ArtifactReader({ desk, entry, preview, canRevise = true, compact, tools, closeTools }: ReaderProps) {
+export function ArtifactReader({ desk, entry, preview, canRevise = true, compact, editSlot, closeTools }: ReaderProps) {
   const { t, i18n } = useTranslation("council");
   const { board } = desk;
   const chat = board.snapshot.chat;
@@ -373,23 +373,26 @@ export function ArtifactReader({ desk, entry, preview, canRevise = true, compact
   if (pages && !doc)
     return <p role="alert">{t("invalidPreview")}</p>;
 
+  const toggle = (
+    <button
+      type="button"
+      className="cc-sub cc-arev-toggle"
+      aria-pressed={annotating}
+      disabled={busy}
+      onClick={() => {
+        setError("");
+        setAnnotating(value => !value);
+        closeTools?.();
+      }}
+    >
+      <PenLine size={15} />
+      {annotating ? t("margins.done") : t(editSlot && canRevise ? "edit" : "margins.annotate")}
+    </button>
+  );
   const bar = supported
     ? (
         <div className="cc-arev-bar">
-          <button
-            type="button"
-            className="cc-sub cc-arev-toggle"
-            aria-pressed={annotating}
-            disabled={busy}
-            onClick={() => {
-              setError("");
-              setAnnotating(value => !value);
-              closeTools?.();
-            }}
-          >
-            <PenLine size={15} />
-            {annotating ? t("margins.done") : t("margins.annotate")}
-          </button>
+          {editSlot ? createPortal(toggle, editSlot) : toggle}
           {!!notes.length && <small className="cc-arev-count">{t("margins.noteCount", { n: notes.length, max: MAX_NOTES })}</small>}
           {annotating && <small className="cc-arev-hint">{t(pages ? "margins.pickPage" : "margins.pickHtml")}</small>}
           {!canRevise && <small className="cc-arev-version">{t("margins.oldOnly")}</small>}
@@ -505,7 +508,7 @@ export function ArtifactReader({ desk, entry, preview, canRevise = true, compact
 
   return (
     <div className={`cc-arev${annotating ? " is-annotating" : ""}${compact ? " cc-arev-compact" : ""}`}>
-      {tools && !annotating ? createPortal(bar, tools) : bar}
+      {bar}
       <div className="cc-arev-body">
         <div className="cc-arev-main">
           {content}
