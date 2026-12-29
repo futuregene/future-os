@@ -216,6 +216,27 @@ pub(crate) fn repair_dangling_tool_calls(entries: &mut Vec<SessionEntry>) -> boo
                     // the call and its result, so nobody knows whether the tool
                     // ran.
                     let placeholder = interrupted_tool_placeholder(&tc.function.name);
+                    let mut meta = serde_json::Map::new();
+                    // The invented ID above never reaches the journal, so it
+                    // cannot be a checkpoint boundary. The range this
+                    // message belongs to is the assistant entry that issued
+                    // the call, which recovery keeps it adjacent to.
+                    meta.insert(
+                        crate::types::AgentMessage::JOURNAL_BOUNDARY_ID_KEY.into(),
+                        serde_json::json!(entry.id),
+                    );
+                    // The lost result belongs to the run that issued the call.
+                    // Carrying its id lets the display projection and readers
+                    // attribute the run outcome to this synthetic row too.
+                    if let Some(run_id) = entry
+                        .meta
+                        .as_ref()
+                        .and_then(|meta| meta.get("run_id"))
+                        .and_then(|id| id.as_str())
+                        .filter(|id| !id.is_empty())
+                    {
+                        meta.insert("run_id".into(), serde_json::json!(run_id));
+                    }
                     SessionEntry {
                         id: format!("missing-tool:{}:{}", entry.id, tc.id),
                         entry_type: ENTRY_TYPE_TOOL.to_string(),
@@ -227,13 +248,7 @@ pub(crate) fn repair_dangling_tool_calls(entries: &mut Vec<SessionEntry>) -> boo
                         name: tc.function.name.clone(),
                         tool_args: String::new(),
                         thinking: String::new(),
-                        // The invented ID above never reaches the journal, so it
-                        // cannot be a checkpoint boundary. The range this
-                        // message belongs to is the assistant entry that issued
-                        // the call, which recovery keeps it adjacent to.
-                        meta: Some(serde_json::json!({
-                            crate::types::AgentMessage::JOURNAL_BOUNDARY_ID_KEY: entry.id.clone()
-                        })),
+                        meta: Some(serde_json::Value::Object(meta)),
                     }
                 })
                 .collect();
@@ -315,6 +330,47 @@ mod tests {
             Some("assistant-1"),
             "compaction boundaries must remain journal identities"
         );
+    }
+
+    #[test]
+    fn a_recovered_placeholder_carries_the_run_that_issued_its_call() {
+        use crate::types::{ToolCall, ToolCallFn};
+        let mut assistant = SessionEntry::new_assistant(serde_json::json!("reading"), Vec::new());
+        assistant.id = "assistant-1".into();
+        assistant.meta = Some(serde_json::json!({"run_id": "run-1"}));
+        assistant.tool_calls = vec![ToolCall {
+            id: "call-1".into(),
+            call_type: "function".into(),
+            function: ToolCallFn {
+                name: "read".into(),
+                arguments: serde_json::json!({}),
+            },
+        }];
+        // The run outcome and the placeholder share one projection: the lost
+        // result must read as the interrupted run it belonged to.
+        let mut entries = vec![
+            assistant,
+            SessionEntry::run_terminal("run-1", "incomplete", 0, 0, None),
+        ];
+        assert!(repair_dangling_tool_calls(&mut entries));
+        let placeholder = entries
+            .iter()
+            .find(|entry| entry.id == "missing-tool:assistant-1:call-1")
+            .expect("placeholder inserted");
+        assert_eq!(
+            placeholder
+                .meta
+                .as_ref()
+                .and_then(|meta| meta.get("run_id"))
+                .and_then(serde_json::Value::as_str),
+            Some("run-1")
+        );
+        let projected = crate::session::history::project_entries(&entries);
+        let row = projected
+            .iter()
+            .find(|row| row["id"] == "missing-tool:assistant-1:call-1")
+            .expect("placeholder projected");
+        assert_eq!(row["run"]["status"], "interrupted");
     }
 }
 

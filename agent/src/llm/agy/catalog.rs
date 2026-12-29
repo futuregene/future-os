@@ -56,6 +56,9 @@ static SPECS: LazyLock<HashMap<String, Spec>> = LazyLock::new(|| {
 });
 
 fn base_id(id: &str) -> Option<&str> {
+    if SPECS.contains_key(id) {
+        return Some(id);
+    }
     match id.rsplit_once('-') {
         Some((base, "low" | "medium" | "high" | "xhigh")) if SPECS.contains_key(base) => Some(base),
         _ => None,

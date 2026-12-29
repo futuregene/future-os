@@ -117,6 +117,15 @@ pub struct AgentPromptRequest {
     /// reads it, which needs the options the card offered and the sentence drops.
     #[serde(default)]
     pub choice: Option<future_rpc::payloads::QueuedRunChoice>,
+    /// A new conversation's Computer Use opt-in, carried by its first prompt.
+    ///
+    /// The new-conversation composer draws the switch before any Agent session
+    /// exists, so there is nothing to write the opt-in to until the prompt
+    /// creates the session. Absent on every other send, and absent on a first
+    /// send whose switch was left off, so the session's own default (off) is not
+    /// overwritten by a stale client.
+    #[serde(default)]
+    pub computer_use_enabled: Option<bool>,
 }
 #[cfg(any(test, feature = "test-support"))]
 pub async fn agent_prompt(
@@ -139,6 +148,7 @@ pub async fn agent_prompt(
         thinking_level,
         busy_policy: String::new(),
         choice: None,
+        computer_use_enabled: None,
     })
     .await
 }
@@ -302,6 +312,7 @@ pub(super) async fn agent_prompt_inner(
         thinking_level,
         busy_policy,
         choice,
+        computer_use_enabled,
     } = request;
     // The persisted thread binding is the identity authority. The webview's
     // session id is only an optimistic assertion and may be stale for one
@@ -408,6 +419,14 @@ pub(super) async fn agent_prompt_inner(
         // whether that prompt teaches the fence at all.
         set_agent_choice_cards(&mut command_client, &session_id).await;
         seg.step("choice_cards");
+        // A new conversation's draft opt-in arrives with its first prompt: apply
+        // it to the session now, before the run builds its tool gate and system
+        // prompt. Required, not best-effort — the reader explicitly asked for
+        // Computer Use, and a refusal must not silently run without it.
+        if let Some(enabled) = computer_use_enabled {
+            set_agent_computer_use(&mut command_client, &session_id, enabled).await?;
+            seg.step("computer_use");
+        }
 
         // new_session already receives model and thinking level atomically. Do
         // not repeat two RPCs and their durable metadata writes before the prompt.

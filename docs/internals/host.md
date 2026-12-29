@@ -14,10 +14,7 @@ and shutdown. Its crate header states the boundary: entry points own runtime
 creation and presentation, and the library does not depend on Desktop, Tauri or
 the CLI (`host/src/lib.rs:1-4`).
 
-`host/src/lib.rs` declares 41 modules — 35 `pub mod` and 6 private
-(`error`, `git_diff_parse`, `proc`, `home`, `remote_host`, `remote_platform`);
-`test_support` is gated on `test` / the `test-support` feature. The tables below
-cover all of them.
+For the module list see [host/src/lib.rs](../../host/src/lib.rs). `test_support` is gated on `test` or the `test-support` feature.
 
 Note the two file layouts. `store`, `shadow_review`, `shutdown`, `tasks`,
 `agent_host` and `test_support` keep their module root in `host/src/`, e.g.
@@ -42,6 +39,10 @@ data, Agent bridging or remote belongs here, not there.
 | `agent_bridge/` | The application-side bridge: consume a prompt's event stream, per-session observers, persistence projection, session/approval/run-control commands, headless prompt pipeline | `host/src/agent_bridge/mod.rs`, `host/src/agent_bridge/stream.rs`, `host/src/agent_bridge/observer.rs`, `host/src/agent_bridge/persist.rs`, `host/src/agent_bridge/headless.rs` |
 | `agent_events.rs` | Host event outlet; observers know only this sink, not remote transport | `host/src/agent_events.rs` |
 | `agent_providers/` | Reads/writes the Agent's model and provider configuration for the Providers settings page | `host/src/agent_providers/mod.rs` |
+| `agent_recovery.rs` | Version mismatch recovery for a stale local Agent | [host/src/agent_recovery.rs](../../host/src/agent_recovery.rs) |
+| `computer_use.rs` | Per-session Computer Use opt-in | [host/src/computer_use.rs](../../host/src/computer_use.rs) |
+| `persistent.rs` | Retained bridge for the shelved Persistent Mode | [host/src/persistent.rs](../../host/src/persistent.rs) |
+| `fusion.rs` | Executes durable Fusion consultations | [host/src/fusion.rs](../../host/src/fusion.rs) |
 | `request_scope.rs` | Per-host command admission and exact-run ownership | `host/src/request_scope.rs` |
 
 ## Local data and Desktop operations
@@ -52,6 +53,8 @@ data, Agent bridging or remote belongs here, not there.
 | `conversations.rs` | One meaning for "delete a conversation", wherever it is asked for | `host/src/conversations.rs` |
 | `workspaces.rs` | Workspace application services | `host/src/workspaces.rs` |
 | `files.rs` | File/attachment business and path-access boundaries | `host/src/files.rs` |
+| `apps/` | Local app service, setup and manifests | [host/src/apps/mod.rs](../../host/src/apps/mod.rs) |
+| `git_history.rs` | Read-only commit graph and patches for the phone | [host/src/git_history.rs](../../host/src/git_history.rs) |
 | `git_review.rs` | Working-tree diff review | `host/src/git_review.rs` |
 | `shadow_review.rs` (+ `shadow_review/`) | Last-run delta, snapshotted into an isolated bare git repository | `host/src/shadow_review.rs`, `host/src/shadow_review/policy.rs`, `host/src/shadow_review/snapshot.rs` |
 | `git_diff_parse.rs` | Splitting a unified patch per file and parsing `--numstat`, shared by both review paths | `host/src/git_diff_parse.rs` |
@@ -99,6 +102,10 @@ signal.
 | `instance.rs` | One backend per data directory; the file and its OS lock stay open for the process lifetime | `host/src/instance.rs` |
 | `startup.rs` | Startup steps plus a watchdog that keeps a stalled launch diagnosable | `host/src/startup.rs` |
 | `shutdown.rs` (+ `shutdown/`) | One process-wide stop operation shared by every exit/reset/update caller | `host/src/shutdown.rs`, `host/src/shutdown/services.rs` |
+| `terminal_service.rs` | Embedded terminal interface for remote callers | [host/src/terminal_service.rs](../../host/src/terminal_service.rs) |
+| `telemetry.rs` | Usage reporting hooks and settings | [host/src/telemetry.rs](../../host/src/telemetry.rs) |
+| `crash_log.rs` | Panic diagnostics | [host/src/crash_log.rs](../../host/src/crash_log.rs) |
+| `fd.rs` | File descriptor budgets at startup | [host/src/fd.rs](../../host/src/fd.rs) |
 | `runtime.rs` | Shared task ownership, bounded cleanup; entry points install the runtime | `host/src/runtime.rs` |
 | `terminal/` | The embedded terminal: the process's PTY registry, shared by the window and `future host`, plus the remote control plane's adapter for it | `host/src/terminal/mod.rs`, `host/src/terminal/service.rs`, `host/src/terminal_service.rs` |
 | `scheduler.rs` | Process-lifetime scheduler primitives and the fixed-interval jobs (app update, Future balance, Future models) | `host/src/scheduler.rs` |
@@ -118,7 +125,7 @@ signal.
 |---|---|---|
 | `future_login.rs` | FutureGene device-code OAuth; stateless, the caller polls | `host/src/future_login.rs` |
 | `future_platform.rs` | Resolves the platform/model-API base URL from `auth.json` | `host/src/future_platform.rs` |
-| `tasks.rs` (+ `tasks/`) | The Desktop's tick loop and `Executor` wiring for `future-tasks` | `host/src/tasks.rs` |
+| `tasks.rs` (+ `tasks/`) | Shared desktop/headless tick loop and prompt/command execution | `host/src/tasks.rs` |
 | `skills.rs` | The unauthenticated platform skills guide used by Skills onboarding | `host/src/skills.rs` |
 | `test_support.rs` (+ `test_support/`) | Test fixtures shared by library and entry tests | `host/src/test_support.rs` |
 

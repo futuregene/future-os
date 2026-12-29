@@ -52,6 +52,7 @@ const {
   listRemoteWorkspaces,
   localizedSkill,
   pinRemoteConversation,
+  prepareRemoteAppModify,
   probeRemoteThinkingLevel,
   promptRemoteConversation,
   remoteModelProvider,
@@ -1703,6 +1704,42 @@ describe("an unusable prompt receipt", () => {
     ]) {
       invokeMock.mockResolvedValue(answer);
       await expect(getRemotePromptReceipt("desktop_a", "cmd_1")).resolves.toBeNull();
+    }
+  });
+});
+
+describe("prepareRemoteAppModify", () => {
+  it("asks the host where the app's modification belongs", async () => {
+    invokeMock.mockResolvedValue({
+      workspace: { id: "ws-apps", name: "应用", path: "/host/apps" },
+      sessionId: "sess_app",
+      threadId: "thread_app",
+    });
+
+    await expect(prepareRemoteAppModify("desktop_a", "trade-os")).resolves.toEqual({
+      workspace: { id: "ws-apps", name: "应用", path: "/host/apps", description: null },
+      sessionId: "sess_app",
+      threadId: "thread_app",
+    });
+    expect(lastCall()).toEqual({
+      command: "remote_peer_request",
+      args: {
+        desktopId: "desktop_a",
+        command: { type: "prepare_app_modify", appId: "trade-os" },
+        lane: "list",
+      },
+    });
+  });
+
+  it("reports an empty or malformed target instead of guessing a workspace", async () => {
+    for (const answer of [
+      null,
+      {},
+      { workspace: { id: "ws-apps", name: "应用" } },
+      { workspace: { id: 7, name: "应用", path: "/host/apps" } },
+    ]) {
+      invokeMock.mockResolvedValue(answer);
+      await expect(prepareRemoteAppModify("desktop_a", "trade-os")).rejects.toThrow("remote app modification target was empty");
     }
   });
 });

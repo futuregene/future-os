@@ -73,6 +73,18 @@ pub(crate) fn handle_set_session_computer_use(
     RpcResponse::ok(id, "set_session_computer_use", value)
 }
 
+/// The machine-wide Computer Use switch, read from `settings.json` without
+/// probing or launching the helper. The new-conversation composer needs this
+/// before any Agent session exists so it can offer the per-conversation opt-in;
+/// `get_computer_use_status` is the wrong call for that, because it starts the
+/// helper and asks for OS permissions as soon as the switch is on.
+pub(crate) fn handle_get_computer_use_setting(id: &str) -> String {
+    let value = serde_json::json!({
+        "enabled": crate::computer_use::settings_enabled(),
+    });
+    RpcResponse::ok(id, "get_computer_use_setting", value)
+}
+
 pub(crate) fn handle_get_computer_use_status(id: &str) -> String {
     // Reading a disabled switch must never spawn the helper or touch OS
     // permissions. Only an enabled switch probes the live helper.
@@ -403,12 +415,15 @@ pub(crate) fn handle_compact(
                 serde_json::json!({"busy_reason":"run"}),
             );
         }
-    }
-    if in_progress
-        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-        .is_err()
-    {
-        return RpcResponse::build_fail(id, "compact", "context compaction is already running");
+        // Publish the fence before dropping the same guard that observed an
+        // idle runtime. Otherwise a prompt can take the write lock and start
+        // (or check for immediate admission) in between these two steps.
+        if in_progress
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return RpcResponse::build_fail(id, "compact", "context compaction is already running");
+        }
     }
 
     let operation_id = crate::utils::generate_entry_id();

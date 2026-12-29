@@ -9,8 +9,8 @@ FutureOS 的多数持久用户状态存放在 `~/.future/` 下（Windows 为
 ├── agent/                     # agent 后端（future-agent）
 │   ├── settings.json          # agent 设置（模型默认值、沙箱等）
 │   ├── models.json            # provider/模型目录：apiKey、baseUrl、models[]
-│   ├── auth.json              # 凭据，按模型 id 或 provider 键控
-│   ├── agent.db               # 会话、运行和事件的 SQLite 权威存储
+│   ├── auth.json              # 按提供商 ID 保存的凭据
+│   ├── agent.db               # 会话、运行、事件和技能清单的 SQLite 权威存储
 │   ├── session-backups/       # `future session reset` 的无损重置前历史快照
 │   ├── sessions/              # 保留的旧 JSONL 迁移来源
 │   ├── run-events/            # 保留的旧事件迁移来源
@@ -20,6 +20,8 @@ FutureOS 的多数持久用户状态存放在 `~/.future/` 下（Windows 为
 │   ├── browser/               # CLI 浏览器工具状态（config.json、profile/、artifacts/）
 │   ├── images/                # CLI 图片工具输出目录
 │   └── logs/agent.log         # Agent JSONL 诊断（内嵌与独立）
+├── tasks/tasks.db             # 定时任务定义、提示词版本和运行记录
+├── apps/                      # 本地应用、共享代码及各应用的数据
 ├── fusion/                    # 共享只读讨论控制面
 │   ├── fusion.db              # 设置及版本、运行、阶段、参与者、议题与正文引用
 │   └── snapshots/             # 有界且带哈希的讨论文件快照
@@ -31,8 +33,7 @@ FutureOS 的多数持久用户状态存放在 `~/.future/` 下（Windows 为
 ├── tui/                       # 终端界面（future-tui）
 │   ├── settings.json          # defaultModel、defaultThinkingLevel 等（见 tui.zh-CN.md）
 │   ├── keybindings.json       # 按键绑定覆盖（由 /keymap 写入，启动时读取）
-│   ├── skill_reco.json        # 当天技能推荐配额（当天已推荐过的技能与已评估的草稿）
-│   ├── debug.log              # 调试重绘日志（仅 PI_DEBUG_REDRAW=1）
+│   ├── logs/tui.log           # TUI 结构化诊断日志
 │   ├── write.log              # 原始屏幕写入日志（仅 PI_TUI_WRITE_LOG=1）
 │   ├── stderr.log             # TUI 占用终端期间写入的 stderr
 │   └── crash.log              # 崩溃时的 panic 回溯
@@ -42,7 +43,7 @@ FutureOS 的多数持久用户状态存放在 `~/.future/` 下（Windows 为
 │   ├── review/                # 每个 workspace 的影子 git 评审仓库
 │   ├── relay-root-certs.pem   # 中转 TLS 客户端使用的平台信任根快照
 │   ├── remote-previews/       # 从已配对主机取回用于预览的文件（按时间与数量清理）
-│   └── run_events/            # 每个 run 的事件日志（JSONL）
+│   └── run_events/            # 旧版每次运行的 JSONL 日志，仅兼容读取
 ├── workspaces/
 │   └── chat/                  # 每线程聊天工作区（agent 会话 / 线程 id）
 ├── mcp/
@@ -50,6 +51,8 @@ FutureOS 的多数持久用户状态存放在 `~/.future/` 下（Windows 为
 │   └── sandbox/               # MCP 运行时和缓存的可写存储
 ├── remote_pairings.json       # 桌面远程桥凭证簿：每个配对设备一个槽位
 ├── remote_pairing.json        # 旧的单设备桥身份（按单槽位凭证簿读取，保留不删）
+├── remote_pending_revokes.json # 待补偿的远程撤销请求（不含令牌）
+├── relay.json                 # 客户端旧配置，已停用；用 --relay 选择中继
 ├── remote_peers.json          # 客户端角色凭据簿：本机连着的每台远程桌面一条
 ├── approval_rule.json         # 用户级路径审批规则
 ├── windows-capabilities.json  # Windows 沙箱 ACL 清理元数据
@@ -63,19 +66,15 @@ FutureOS 的多数持久用户状态存放在 `~/.future/` 下（Windows 为
 
 ## `~/.future/agent/` — agent 后端
 
-归 `future-agent`（默认每用户本地 IPC 的 gRPC 后端）所有。其配置
-完全从本目录的文件读取——没有任何模型相关的 CLI 旗标或环境变量：
+`future-agent` 在这里保存配置和历史。`future run --model` 选择会话使用的模型，不会替它配置提供商或密钥。
 
 - `settings.json` — agent 设置（compaction、retry、`maxTurns`、
   `defaultPermissionLevel`、`defaultModel`）。用 `future config get` /
   `future config set` 读写；设置在用到时才生效，因此读取不需要重启，`set` 也不会
   动到文件里的其他键。
-- `models.json` — provider 目录，形如
-  `{"providers": {"<provider>": {"apiKey": …, "baseUrl": …, "models": [{"id", "name", "contextWindow"}]}}}`。
-  `future auth login` 会自动同步此文件；也可以手工编辑。
-- `auth.json` — 凭据，先按模型 id、再按 provider、最后按默认条目键控：
-  `{"<provider>": {"type": "api_key", "key": …, "baseUrl": …}}`。
-- `agent.db` — 会话、消息、运行及回放事件的 SQLite 权威存储。
+- `models.json` — 提供商、地址和模型配置。用 `future config` 交互配置，或用 `future models providers` 检查配置。`future auth login` 负责 Future 平台登录。
+- `auth.json` — 按提供商保存凭据，例如 `{"<provider>": {"type": "api_key", "key": "…"}}`。发起请求时先查该提供商的凭据，再查所选模型配置的密钥；不会按模型 ID、名称前缀或全局默认项借用其他密钥。旧文件允许提供商 ID 仅大小写不同。显式配置的本地服务可以不设密钥；CLI 适配器则要求本机 CLI 实际检测到了该模型。见 [请求解析](../../agent/src/models/mod.rs) 中的 `resolve_for_request`。
+- `agent.db` — 会话、条目、运行、回放事件及技能清单的权威存储。`skills` 保存技能历史和卸载标记，`skill_installations` 记录检测到的安装，`skill_operations` 用于操作恢复。
 - `session-backups/` — 每次真正执行的 `future session reset` 对应一个 JSON 文件：
   重置**之前**该会话的完整条目列表，写在数据库旁边，并由命令打印路径。它按构造就是无损的
   （数组即存储表示，不是投影），也是将来 `--restore` 的输入。只有重置会写这里，也没有任何
@@ -86,7 +85,7 @@ FutureOS 的多数持久用户状态存放在 `~/.future/` 下（Windows 为
   FutureOS home（见[多实例运行](#多实例运行future_home)）；仅更换 TCP 端口无法绕过单例锁。
 - `agent-instance.json` — 记录 PID、主机名、可执行文件路径、FutureOS home，以及
   Windows 上的进程创建时间，供安装器核对进程身份；还记录 `grpcAddr`，即 Agent 实际绑定的
-  地址（TCP 为 `127.0.0.1:50051`，按用户端点则为 `unix://…`），在监听器起来后写入。
+  地址（TCP 为实际绑定的地址与端口，按用户端点则为 `unix://…`），在监听器起来后写入。
   异常退出后文件可能残留；以操作系统锁为准。`auto` 发现顺序先读 `grpcAddr`，找不到才退回
   按用户端点——TCP Agent 不创建 socket，这是 CLI 能找到它的唯一途径；显式设置的
   `FUTURE_AGENT_GRPC_ADDR` 则单独生效。
@@ -135,15 +134,15 @@ FUTURE_HOME=/tmp/futureos-b future agent
 FUTURE_HOME=/tmp/futureos-b future tui
 ```
 
-FutureOS 自己拥有的一切都会随之移动：`<home>/agent`（settings、models、`auth.json`、
+以下实例数据随配置移动：`<home>/agent`（settings、models、`auth.json`、
 `agent.db`、sessions、`agent-instance.lock`、skills、images、logs）、
 `<home>/run/agent.sock`、`<home>/app/`（桌面应用的数据库、图片、评审仓、预览与日志）、
-`<home>/tasks/tasks.db`、`<home>/workspaces/chat/`、`<home>/channels/`、`<home>/tui/`、
+`<home>/apps/`、`<home>/fusion/`、`<home>/tasks/tasks.db`、`<home>/workspaces/chat/`、`<home>/channels/`、`<home>/tui/`、
 `<home>/bin/`、`<home>/mcp/`、`<home>/approval_rule.json`、远程配对凭据簿与
 `<home>/windows-capabilities.json`。因此两个实例不会共享锁、数据库或端点，相互也无需停掉。
 
 **不**随之移动的是操作系统的 home：针对 `~/.ssh` 的沙箱守卫、iMessage 渠道读取的
-Messages.app 数据库，以及共享的 `~/.agents/skills` 目录仍指向真实用户 home。
+Messages.app 数据库、TUI 的 stderr 重定向，以及共享的 `~/.agents/skills` 目录仍指向真实用户 home。
 项目级状态（`<workspace>/.future/approval_rule.json`、`<workspace>/.future/goal/`）
 留在各自项目里。该值必须是绝对路径——相对路径或空值会被忽略；目录不存在时会自动创建。
 客户端通过设置同一个 `FUTURE_HOME` 选择实例，它自己的 UI 状态
@@ -168,18 +167,13 @@ agent 解析 `auth.json` 时会先读 `~/.future/agent/auth.json`，只有该文
 
 `<channel>/` 保存该通道自己持久化的东西：会话映射文件，以及它下载过的附件。
 `feishu/` 是飞书桥的目录，其中还保留了从平台收到的文件。整个目录遵循
-`FUTURE_HOME`（见下文），因此隔离实例拥有自己的渠道配置、队列与状态。
+`FUTURE_HOME`（见上文），因此隔离实例拥有自己的渠道配置、队列与状态。
 
 ## `~/.future/tui/` — 终端界面
 
-归 `future-tui` 所有。`settings.json` 持久化客户端侧设置（`defaultModel`、
-`defaultThinkingLevel`、`defaultPermissionLevel`、`enabledModelIds`、`themeId`、
-`skillRecommend`、`lastWorkspace`——从「环境目录」（家目录、临时目录、根目录）启动
-时打开的工作区）；按键绑定覆盖放在 `keybindings.json`（`/keymap` 写入与默认值不同的
-绑定，启动时读取）；`skill_reco.json` 保存当天技能推荐配额（已推荐过哪些技能、已评估过
-哪些草稿——按天滚动，从不跨天读取）；`debug.log` 在设置 `PI_DEBUG_REDRAW=1` 时写入调试重绘日志，设置 `PI_TUI_WRITE_LOG=1` 时 `write.log` 记录原始屏幕写入；`crash.log` 在 TUI 崩溃时接收 panic 回溯。
-见 [tui.zh-CN.md](tui.zh-CN.md)。整个目录遵循 `FUTURE_HOME`（见下文），
-所以客户端状态与实例其余数据一样按实例隔离。
+`settings.json` 记录模型、思考等级、权限、主题、语言、侧栏布局、置顶会话和上次选择的工作区等。`/keymap` 将非默认快捷键写入 `keybindings.json`。字段见 [TUI 设置](../../tui/src/settings.rs)，操作见 [TUI 指南](tui.zh-CN.md)。
+
+`logs/tui.log` 是诊断日志，`crash.log` 记录崩溃回溯，只有 `PI_TUI_WRITE_LOG=1` 才会把原始屏幕写入记录到 `write.log`。注意：TUI 占用终端时的 [stderr 重定向](../../tui/src/stderr_log.rs) 使用用户主目录下的 `.future/tui/stderr.log`，不跟随 `FUTURE_HOME`。需要隔离这份日志时还要隔离 `HOME` / `USERPROFILE`。
 
 ## `~/.future/app/` — 桌面 GUI
 
@@ -194,18 +188,14 @@ agent 解析 `auth.json` 时会先读 `~/.future/agent/auth.json`，只有该文
   可能清理缓存目录。
 - `review/` — 评审功能使用的影子 git 仓库，每个 workspace 的 run 共享一个
   `<workspace_id>` 子目录。
-- `run_events/` — 每个 run 的事件日志（JSONL），派生自 agent 的 JSONL 会话。
-- `relay.json` —— **已不再写入也不再读取**。它以前用来记录本机的自建中继选择（`url`，
-  可选的 `ca` PEM 路径）。现在自建中继按**每次启动**选择（`--relay` / `--relay-ca`），
-  进程退出即忘，因此不带参数启动永远是官方平台。老版本留下的这个文件不再起作用，
-  可以安全删除；每个配对会把签发它的中继记进 `remote_pairings.json` 的 `controlUrl`，
-  所以官方配对与自建配对仍可共存。这是**客户端**的遗留文件；`future relay init --dir`
-  目录里的 `relay.json` 是另一回事——那是中继服务端自己的配置，仍由
-  `future relay serve` 写入和读取。见
-  [self-hosted-relay.zh-CN.md](self-hosted-relay.zh-CN.md)。
+- `run_events/` — 只兼容读取旧的 `<run_id>.jsonl`。当前版本把新回放事件写入 `agent/agent.db`，见[运行日志](run-journal.zh-CN.md)。
 - `relay-root-certs.pem` — 平台信任根的 PEM 快照，仅作为远程桥连接中转的 TLS 信任库。
   每次连接都会重写，可以安全删除：下次连接会重建。见
   [桌面 NATS 内部说明](../internals/desktop-nats.zh-CN.md)。
+
+## 远程凭据与中继
+
+旧的 `~/.future/relay.json` 已停用。客户端每次启动用 `--relay` / `--relay-ca` 选择中继。不要和 `future relay init --dir` 在服务端目录中创建的同名配置混淆，后者仍由 `future relay serve` 使用。见[自建中继](self-hosted-relay.zh-CN.md)。
 
 桌面远程桥把配对身份（`nkey_seed` + `user_jwt` + NATS 地址）保存在
 `~/.future/remote_pairings.json`（位于 `~/.future` 根，而非 `app/` 下）——每台已配对
@@ -213,6 +203,14 @@ agent 解析 `auth.json` 时会先读 `~/.future/agent/auth.json`，只有该文
 在 `~/.future/remote_pairing.json`，该文件会按单槽位凭证簿读取并保留不删，这样降级
 回旧版本仍能找到一个配对，而不是另发邀请（那会吊销凭证簿里的那一条）。显式解除配对
 会同时删除两个文件。
+
+## `~/.future/tasks/tasks.db` — 定时任务
+
+桌面和 `future host` 从这里读取计划并记录运行。`future task` 读写同一个数据库，但不执行任务。它与项目内的 Goal 账本不同，也不在 `future data backup` 范围内。见[定时任务](../architecture/tasks.zh-CN.md)和[备份范围](data-backup.zh-CN.md)。
+
+## `~/.future/council/` — 军机处
+
+执行主机按平台及账号分别维护 SQLite 账本，保存项目归属、回执、记忆和长期职责等记录。Agent 的原始会话不存放在这里。见[军机处](council.zh-CN.md)。
 
 ## `~/.future/apps/` — 本地应用
 
@@ -285,7 +283,7 @@ GUI 与 TUI 的每线程聊天工作区，每个子目录以 agent 会话 id（�
 
 ## `~/.future/bin/` — CLI 链接
 
-`future init` 会安装内置技能，并在 macOS/Linux 上把 `future`（以及位于
+`future init` 只补装没有安装或卸载记录的内置技能，并在 macOS/Linux 上把 `future`（以及位于
 `future` 可执行文件旁时的 `future-agent`）符号链接到 `~/.future/bin/`，
 同时打印 PATH 配置提示。默认安装只链接 `future`（独立二进制已不再默认安装）。
 Windows 安装版同样安装到 `%USERPROFILE%\.future\bin`。
@@ -294,6 +292,4 @@ Windows 安装版同样安装到 `%USERPROFILE%\.future\bin`。
 
 - `~/.agents/skills/` — 第二个技能发现目录（`AGENTS_SKILLS_DIR`），
   例如存放机器级技能。
-- 项目本地 `.future/` — GUI 聊天工作区与 goal 控制面也会在项目内使用
-  `.future/` 目录（例如 `.future/goal/`、`.future/approval_rule.json`）。
-  该目录应加入 `.gitignore`。
+- 项目内的 `.future/` 保存项目审批规则和 Goal 状态，建议加入 `.gitignore`。临时聊天工作区在用户数据根下，不在项目内。

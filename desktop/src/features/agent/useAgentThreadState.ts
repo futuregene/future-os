@@ -38,6 +38,7 @@ interface UseAgentThreadStateInput {
   streaming?: boolean;
   pendingPrompt: {
     attachments?: MessageAttachment[];
+    computerUseEnabled?: boolean;
     id: string;
     content: string;
     targetThreadId: string;
@@ -354,6 +355,7 @@ export function useAgentThreadState({
     void handleSend({
       attachments: pendingPrompt.attachments ?? [],
       content: pendingPrompt.content,
+      ...(pendingPrompt.computerUseEnabled ? { computerUseEnabled: true } : {}),
     }, () => onPromptConsumed(promptId)).catch(() => {
       // A rejected first send is latched, not retried. Keeping it staged made
       // every later visit resend it with no visible trace of the attempt: the

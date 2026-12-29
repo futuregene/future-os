@@ -4,7 +4,7 @@
 
 It's built for people who are actually pushing multi-step tasks forward — software development, research, data analysis, writing, report generation, debugging — all in one place.
 
-> **You stay in control.** Before the agent does anything risky, it stops and asks for your approval. Every piece of work is visible and reviewable.
+> **The desktop defaults to Full access.** Commands can run with your user privileges without asking. Before working with untrusted content, use the shield in the composer to choose a protected mode. See [[Approvals and sandboxing|Sandbox]] for what prompts each mode can show.
 
 ---
 
@@ -22,7 +22,7 @@ Three steps take you from download to your first answer:
 
 - **Have an agent conversation** that streams its thinking, calls tools, and shows its work as it happens.
 - **Start fast with a Chat**, or bind a folder on your computer as a **Workspace** for real projects.
-- **Stay in control** — the agent pauses for your approval before risky actions like writing files or running commands.
+- **[[Schedule a task|Scheduled-Tasks]]** to run a prompt or a shell command. Scheduled tasks run with full permission and do not wait for approval.
 - **Review the work** in the right-hand panel: the conversation's files (Files), background programs (Runs), and — for workspaces — the file changes made (Review).
 - **Use Skills** — installable capability packs the agent uses automatically when they're relevant.
 
@@ -38,4 +38,4 @@ Three steps take you from download to your first answer:
 
 ---
 
-FutureOS desktop runs on **macOS, Windows and Linux**. Android/iOS clients connect through [[Remote]]. Configure [[approvals and sandboxing|Sandbox]] before running untrusted tasks; the desktop defaults to Full access.
+FutureOS desktop runs on **macOS, Windows and Linux**. Android/iOS clients connect through [[Remote]].

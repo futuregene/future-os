@@ -73,7 +73,7 @@ export interface SendPipelineDeps {
  */
 export async function runSendPipeline(
   { thread, modelId, thinkingLevel, setMessages, setRecentRun, refreshRecentRun, onThreadActivity, isCurrentSend, onAccepted, busyPolicy }: SendPipelineDeps,
-  { attachments, content, choice }: ComposerSendPayload,
+  { attachments, content, choice, computerUseEnabled }: ComposerSendPayload,
 ): Promise<void> {
   // Validate and prepare images before adding optimistic messages. A failed
   // decode rejects the send, leaves the composer draft intact, and surfaces a
@@ -222,6 +222,10 @@ export async function runSendPipeline(
       // the picked option, and this is what the Agent stores so a row still
       // waiting can offer a different one (§5.8).
       ...(choice ? { choice } : {}),
+      // A new conversation's draft opt-in: there is no agent session yet when
+      // its switch is flipped, so the first prompt carries the value and the
+      // Host applies it to the session it creates, before the run starts.
+      ...(computerUseEnabled !== undefined ? { computerUseEnabled } : {}),
     });
     acknowledge();
     await finalizeTemporaryAttachmentSources(preparedAttachments.temporarySources);

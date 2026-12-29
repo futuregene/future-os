@@ -364,6 +364,9 @@ export interface ThreadStore {
  */
 export function useThreadStore(): ThreadStore {
   const [threads, setThreads] = useState<StoredThread[]>([]);
+  // A delete outranks every listing, including incremental pages and active
+  // snapshots that may arrive after the delete's full refresh has finished.
+  const removedThreadIdsRef = useRef(new Set<string>());
   const [threadRunStatuses, setThreadRunStatuses] = useState<ThreadRunStatuses>({});
   const [threadStreamingStatuses, setThreadStreamingStatuses] = useState<ThreadStreamingStatuses>({});
   const [workspaces, setWorkspaces] = useState<StoredWorkspace[]>([]);
@@ -469,16 +472,18 @@ export function useThreadStore(): ThreadStore {
 
   /** Merge fetched rows into the store, newest copy winning. */
   const mergeThreads = useCallback((incoming: StoredThread[]) => {
-    if (incoming.length === 0)
-      return;
+    const accepted = incoming.filter(thread => !removedThreadIdsRef.current.has(thread.id));
+    if (accepted.length === 0)
+      return accepted;
     setThreads((previous) => {
       const byId = new Map(previous.map(thread => [thread.id, thread] as const));
-      for (const thread of incoming) byId.set(thread.id, thread);
+      for (const thread of accepted) byId.set(thread.id, thread);
       const next = [...byId.values()];
       // A row that arrived with a newer state may change order; the rail sorts
       // its own lists, so the array order only has to be stable.
       return next;
     });
+    return accepted;
   }, []);
 
   /**
@@ -503,11 +508,11 @@ export function useThreadStore(): ThreadStore {
     }));
     try {
       const page = await listThreadsPage(scope, cursor, size);
-      mergeThreads(page.threads);
+      const accepted = mergeThreads(page.threads);
       if (scope === RECENT_SCOPE) {
         setRecentIds(previous => new Set([
           ...previous,
-          ...page.threads.map(thread => thread.id),
+          ...accepted.map(thread => thread.id),
         ]));
       }
       setScopes(previous => ({
@@ -594,8 +599,8 @@ export function useThreadStore(): ThreadStore {
   ensureScopeRef.current = ensureScope;
 
   const selectThread = useCallback((thread: StoredThread) => {
-    mergeThreads([thread]);
-    setActiveThreadId(thread.id);
+    if (mergeThreads([thread]).length > 0)
+      setActiveThreadId(thread.id);
   }, [mergeThreads]);
 
   const scopeHasMore = useCallback(
@@ -631,7 +636,6 @@ export function useThreadStore(): ThreadStore {
   // list — briefly resurrecting a just-deleted thread and possibly
   // re-selecting it. Newest call wins.
   const refreshStoreGenRef = useRef(0);
-  const removedThreadIdsRef = useRef(new Set<string>());
 
   /**
    * Re-read the scopes the reader has opened, at the depth they were loaded.
@@ -691,7 +695,10 @@ export function useThreadStore(): ThreadStore {
           if (generation !== refreshStoreGenRef.current)
             return;
           rows.push(...page.threads);
-          for (const thread of page.threads) streamed.add(thread.id);
+          for (const thread of page.threads) {
+            if (!removed.has(thread.id))
+              streamed.add(thread.id);
+          }
           roots += size;
           totalRoots = page.totalRoots;
           cursor = page.nextCursor;

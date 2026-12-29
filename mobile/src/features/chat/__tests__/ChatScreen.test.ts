@@ -355,6 +355,14 @@ beforeEach(async () => {
   // remember to flush it before asserting.
   await act(async () => { await Promise.resolve(); });
 });
+test("a caller-supplied return action appears only in the originating chat and does not submit a message", () => {
+  const action = createElement(Text, { testID: "return-to-brief" }, "Back to brief");
+  expect(tree.root.findAllByProps({ testID: "return-to-brief" })).toHaveLength(0);
+  act(() => tree.update(createElement(ChatScreen, { returnAction: action })));
+  expect(tree.root.findAllByProps({ testID: "return-to-brief" })[0]!.props.children).toBe("Back to brief");
+  expect(mockRemote.sendMessage).not.toHaveBeenCalled();
+});
+
 afterEach(async () => {
   // A read started by the last render is still in flight: let it land while the
   // screen is mounted, so its state update happens inside `act` rather than
@@ -1941,7 +1949,14 @@ test("adding a photo to a waiting message edits it in place, keeping its place",
     },
   ]);
   mockRemote.capabilities = new Set(["queued_attachments_v1"]);
-  mockRemote.uploadPromptAttachments.mockResolvedValueOnce([{ uploadId: "upload-1" }]);
+  let serverText = "look";
+  mockRemote.uploadPromptAttachments.mockImplementationOnce(async () => {
+    serverText = "edited on desktop";
+    return [{ uploadId: "upload-1" }];
+  });
+  mockRemote.editQueuedRun.mockImplementationOnce(async (_session, _run, text) => {
+    if (text.trim()) serverText = text;
+  });
   await mountWithQueue([
     queueRow({ attachments: [queuedPhoto], runId: "run_a", text: "look" }),
   ]);
@@ -1957,10 +1972,11 @@ test("adding a photo to a waiting message edits it in place, keeping its place",
   expect(mockRemote.uploadPromptAttachments).toHaveBeenCalledWith([
     expect.objectContaining({ name: "new.png" }),
   ]);
+  expect(serverText).toBe("edited on desktop");
   expect(mockRemote.editQueuedRun).toHaveBeenCalledWith(
     "history",
     "run_a",
-    "look",
+    "",
     undefined,
     [{ uploadId: "upload-1" }],
   );

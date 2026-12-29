@@ -37,12 +37,18 @@ jest.mock("react-i18next", () => ({
  */
 describe("FusionToolRow", () => {
   let tree: ReactTestRenderer | undefined;
+  const initialState = AppState.currentState;
+
+  beforeEach(() => {
+    // The native mock does not start in the foreground, even on first mount.
+    AppState.currentState = "active";
+  });
 
   afterEach(() => {
     if (tree) act(() => tree!.unmount());
     tree = undefined;
     jest.useRealTimers();
-    AppState.currentState = "active";
+    AppState.currentState = initialState;
     jest.restoreAllMocks();
   });
 

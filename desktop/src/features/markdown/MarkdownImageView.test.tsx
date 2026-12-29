@@ -244,6 +244,22 @@ describe("markdown image save menu", () => {
     expect(mocks.downloadImage).toHaveBeenCalledWith({ destinationPath: "/out/saved.png", url: "https://example.com/chart.png" });
   });
 
+  it.each([
+    ["plots%2Ffig%201.png", "fig 1.png"],
+    ["plots%5Cfig.png", "fig.png"],
+    ["100%.png", "100%.png"],
+    ["", "chart.png"],
+  ])("suggests only a filename for a remote image at %s", async (name, expected) => {
+    const src = `https://example.com/${name}?signature=private`;
+    const { container } = mount(<MarkdownImageView alt="results/chart.png" src={src} />);
+    rightClick(container.querySelector("img"));
+    await act(async () => {
+      menuItem("Save Image As…")!.click();
+    });
+    expect(mocks.save).toHaveBeenCalledWith({ defaultPath: expected, title: "Save Image" });
+    expect(mocks.downloadImage).toHaveBeenCalledWith({ destinationPath: "/out/saved.png", url: src });
+  });
+
   it("copies a local image and its link from the same menu", async () => {
     const { container } = mount(<MarkdownImageView alt="chart" sourcePath="/ws/chart.png" src="asset://localhost/ws/chart.png" />);
     rightClick(container.querySelector("button"));

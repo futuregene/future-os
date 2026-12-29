@@ -54,6 +54,8 @@ export interface RemotePeersState {
   /** One entry per connected host that answered a catalogue read. */
   catalogs: RemoteCatalog[];
   loading: boolean;
+  /** Includes the first automatic connection pass, never a later reconnect. */
+  launching: boolean;
   /** A failure of the *local* peer list read (the remote errors ride on `peers`). */
   error: string | null;
   refresh: () => Promise<void>;
@@ -112,6 +114,7 @@ export function useRemotePeers(enabled: boolean): RemotePeersState {
   const [peers, setPeers] = useState<RemotePeer[]>([]);
   const [catalogs, setCatalogs] = useState<RemoteCatalog[]>([]);
   const [loading, setLoading] = useState(false);
+  const [launching, setLaunching] = useState(enabled);
   const [error, setError] = useState<string | null>(null);
   // Read inside callbacks that must not be recreated on every poll.
   const peersRef = useRef<RemotePeer[]>([]);
@@ -334,6 +337,7 @@ export function useRemotePeers(enabled: boolean): RemotePeersState {
         return;
       launchedRef.current = true;
       await holdEveryHost();
+      setLaunching(false);
     })();
     const timer = setInterval(() => void refresh(), PEER_POLL_MS);
     return () => {
@@ -579,6 +583,7 @@ export function useRemotePeers(enabled: boolean): RemotePeersState {
       peers,
       catalogs,
       loading,
+      launching,
       error,
       refresh,
       refreshPeers,
@@ -590,6 +595,7 @@ export function useRemotePeers(enabled: boolean): RemotePeersState {
       peers,
       catalogs,
       loading,
+      launching,
       error,
       refresh,
       refreshPeers,

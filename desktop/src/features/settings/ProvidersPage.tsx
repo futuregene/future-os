@@ -1,5 +1,6 @@
 import type { FutureSessionStatus } from "../../components/layout/hooks/useFutureAccount";
 import type { BuiltinProvider, CustomProvider, ProvidersView } from "../../integrations/agent/providers";
+import type { CliAdapter } from "./useCliAdapter";
 import { Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -41,6 +42,7 @@ export function ProvidersPage({
   onRefreshFutureAuth,
   onOpenAccount,
   onProvidersChanged,
+  onStartCliSetup,
 }: {
   /** Future uses the regular built-in-provider key flow in community edition. */
   communityEdition?: boolean;
@@ -57,6 +59,8 @@ export function ProvidersPage({
    * Models tab (fed by the agent's `list_models`) refreshes immediately.
    */
   onProvidersChanged?: () => void;
+  /** Start a conversation that installs and signs in to a host CLI (codex/opencode/agy). */
+  onStartCliSetup?: (adapter: CliAdapter) => void;
 }) {
   const { t } = useTranslation("settings");
   const { data: loadedProviders, loading, error, reload } = useAsyncResource<ProvidersView | null>(
@@ -253,7 +257,7 @@ export function ProvidersPage({
       <SettingsSection title={t("providers.cliTitle")}>
         <SettingsList>
           {CLI_ADAPTERS.map(adapter => (
-            <CliAdapterSettings key={adapter} adapter={adapter} onChanged={onProvidersChanged} />
+            <CliAdapterSettings key={adapter} adapter={adapter} onChanged={onProvidersChanged} onStartSetup={onStartCliSetup} />
           ))}
         </SettingsList>
       </SettingsSection>

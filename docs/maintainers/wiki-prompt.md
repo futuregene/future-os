@@ -40,7 +40,7 @@ repository guides when necessary for troubleshooting.
 | `Sandbox.md` | Defaults, four approval modes, platform boundaries, Linux setup, escalation, troubleshooting | `agent/src/sandbox/`; `agent/src/rpc/session.rs`, `session_prompt.rs`; `docs/internals/desktop/SANDBOX/`; `useSandboxAvailability.ts` |
 | `Remote.md` | Android/iOS pairing, online requirements, unpair, privacy, troubleshooting | `docs/internals/mobile/README.md`, `mobile/src/remote/`; `desktop/src/features/remote/`, `desktop/src-tauri/src/remote/`; remote locales |
 | `Skills.md` | Browse/install/use, curated capabilities | `skills/builtin/*/SKILL.md`; `cli/src/commands/skills.rs`; desktop Skills view |
-| `Scheduled-Tasks.md` | Create a scheduled task, triggers, runs, full-permission warning | `desktop/src/features/tasks/`; `cli/src/help.rs` (`TASK_HELP`); `host/src/scheduler.rs` |
+| `Scheduled-Tasks.md` | Prompt vs shell command, triggers, runs, full-permission warning | `desktop/src/features/tasks/`; `cli/src/help.rs` (`TASK_HELP`); `host/src/tasks.rs` |
 | `CLI.md` | Optional CLI location, commands, defaults, agent requirements | `cli/src/main.rs`, `cli/src/lib.rs`, `cli/src/commands/{run,auth,configure,tools,skills,doctor}.rs`; `packages/rpc/src/transport.rs` |
 | `Feishu.md` / `DingTalk.md` | Bot setup, access policy, bridge start, commands, troubleshooting | `channels/src/`, especially config and per-channel handlers; provider setup docs if externally reverified |
 | `FAQ.md` | Real failure cases and safe remedies | Corresponding implementation and artifact/channel information |
@@ -66,8 +66,8 @@ repository guides when necessary for troubleshooting.
 3. **Local IPC is default.** Unix socket selection honors `FUTURE_AGENT_SOCKET`,
    otherwise the instance's FutureOS home always owns the endpoint
    (`<home>/run/agent.sock`); Windows uses a per-user
-   pipe. TCP is explicit. TUI/Desktop may start a sidecar; they only own the agent
-   they started, not an externally managed process.
+   pipe. TCP is explicit. The TUI only attaches (`tui/src/agent_attach.rs`).
+   Desktop embeds an agent or attaches to an external one; it only stops its own.
 4. **Release vs test builds.** Formal macOS/Windows release workflows sign;
    macOS also notarizes. Unsigned test artifacts have separate guidance.
    `readme-macos.txt` is injected into unsigned DMGs, not evidence that every

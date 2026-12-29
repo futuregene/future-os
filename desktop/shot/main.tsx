@@ -30,6 +30,7 @@
  * event for a row already in the list, and the rest of a run the reader opened
  * part-way through.
  */
+import { councilTourKey } from "@future-os/remote-protocol";
 import React from "react";
 import ReactDOM from "react-dom/client";
 import { App } from "../src/app/App";
@@ -41,6 +42,11 @@ import "../src/i18n";
 import "../src/styles/globals.css";
 
 const params = new URLSearchParams(location.search);
+if (params.has("council")) {
+  if (params.get("tour") === "1")
+    localStorage.removeItem(councilTourKey);
+  else localStorage.setItem(councilTourKey, "1");
+}
 
 // `?settings=communityEdition:true,bellOnComplete:false`
 const settingsPatch = params.get("settings");

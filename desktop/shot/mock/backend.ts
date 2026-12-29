@@ -1,3 +1,4 @@
+import type { CouncilRequest } from "@future-os/remote-protocol";
 import type { FusionSettingsPatch } from "@future-os/thread-projection";
 import type { MockEntry } from "./data";
 import { fusionProgressFixture } from "../../../scripts/screenshots/fixtures/fusion-progress";
@@ -13,7 +14,8 @@ import { fusionProgressFixture } from "../../../scripts/screenshots/fixtures/fus
  */
 import { applyFusionSettings, fusionSettingsModels, initialFusionSettings } from "../../../scripts/screenshots/fixtures/fusion-settings";
 import fusionFixture from "../../../scripts/screenshots/fixtures/fusion.json";
-import { appsEnabled, appsOpenUrl, appsSetupStatus, appsSnapshot, appsStatus } from "./apps";
+import { appsEnabled, appsOpenUrl, appsSetupStatus, appsSnapshot, appsStatus, remoteAppBundle, remoteAppModifyTarget } from "./apps";
+import { councilShot, exampleCouncil } from "./council";
 import {
   appSettings,
   autoRoundEntries,
@@ -34,6 +36,7 @@ import {
   providersView,
   refreshedSessionUsage,
   remoteConversationState,
+  remoteEntries,
   remoteFileListing,
   remotePeers,
   remoteSessions,
@@ -216,6 +219,24 @@ function slow<T>(answer: T): T | Promise<T> {
   return new Promise(resolve => setTimeout(resolve, 1500, answer));
 }
 const threadList = threads.map(thread => ({ ...thread }));
+// Give the screenshot reader a matching transcript at both source destinations.
+if (typeof window !== "undefined" && new URLSearchParams(window.location.search).has("council")) {
+  const en = new URLSearchParams(window.location.search).get("lang") === "en";
+  const template = threadList.find(item => item.mode === "chat")!;
+  for (const session of exampleCouncil("local", en).sessions) {
+    const { id, title, question, updatedAtMs } = session;
+    const threadId = `th_council_${id}`;
+    threadList.push({ ...template, id: threadId, title, agentSessionId: id });
+    remoteSessions.desktop_studio!.push({ sessionId: id, threadId, title, mode: "chat", pinned: false, streaming: false, lastMessageAt: updatedAtMs });
+    const text = [question!.background, question!.context, question!.title, ...question!.options.map(option => `- ${option.label} · ${option.note}`)].filter(Boolean).join("\n\n");
+    const entries: MockEntry[] = [
+      { id: `${id}-ask`, role: "user", kind: "message", createdAtMs: updatedAtMs - 60000, blocks: [{ kind: "text", text: en ? "Show me the options and their trade-offs." : "让我看看有哪些方案，各有什么取舍。" }] },
+      { id: `${id}-reply`, role: "assistant", kind: "message", createdAtMs: updatedAtMs, blocks: [{ kind: "text", text }] },
+    ];
+    entriesByThread[threadId] = entries;
+    remoteEntries[id] = entries;
+  }
+}
 const workspaceList = workspaces.map(workspace => ({ ...workspace }));
 /** Staged session-history pages, read back in 64 KiB chunks (see `begin_session_history_transfer`). */
 const historyTransfers = new Map<string, Uint8Array>();
@@ -883,6 +904,11 @@ function peerList(): typeof remotePeers {
   if (typeof window === "undefined")
     return remotePeers;
   const params = new URLSearchParams(window.location.search);
+  if (params.has("council")) {
+    return remotePeers.map((peer, index) => index === 0
+      ? { ...peer, features: [...peer.features, "council_v1"], control: params.get("peers") === "held" ? "standby" as const : "active" as const }
+      : peer);
+  }
   if (params.has("remoteApps")) {
     return remotePeers.map((peer, index) => index === 0
       ? { ...peer, features: [...peer.features, "apps_v1", "apps_edit_v1", "apps_manage_v1"] }
@@ -991,6 +1017,7 @@ function demoAdapter(adapter: "codex" | "opencode" | "agy") {
 }
 
 const handlers: Record<string, (args: any) => unknown> = {
+  council_request: ({ input }: { input: CouncilRequest }) => councilShot(input),
   get_fusion_settings: () => fusionSettings,
   update_fusion_settings: args => saveFusionSettings(args.input as FusionSettingsPatch),
   get_fusion: (args) => {
@@ -1032,6 +1059,7 @@ const handlers: Record<string, (args: any) => unknown> = {
     sessionComputerUseEnabled = Boolean(args?.enabled);
     return sessionComputerUseState();
   },
+  get_computer_use_setting: () => ({ enabled: globalComputerUseEnabled }),
   get_computer_use_status: () => globalComputerUseStatus(),
   set_computer_use_enabled: (args) => {
     globalComputerUseEnabled = Boolean(args?.enabled);
@@ -1825,8 +1853,14 @@ const handlers: Record<string, (args: any) => unknown> = {
       return { sessionId: String(command.sessionId ?? ""), threadId: "th_forest" };
     }
     switch (command.type) {
+      case "council_request":
+        return councilShot(command.councilRequest as CouncilRequest, args.desktopId);
       case "list_apps":
         return appsSnapshot();
+      case "open_app":
+        return remoteAppBundle({ appId: command.appId, appTheme: command.appTheme });
+      case "prepare_app_modify":
+        return remoteAppModifyTarget(String(command.appId ?? ""));
       case "app_status":
         return appsStatus(command.appRequest as { ids?: string[] | null } | null | undefined);
       case "get_fusion":
@@ -1840,6 +1874,8 @@ const handlers: Record<string, (args: any) => unknown> = {
       case "set_session_computer_use":
         sessionComputerUseEnabled = command.enabled === true;
         return sessionComputerUseState();
+      case "get_computer_use_setting":
+        return { enabled: globalComputerUseEnabled };
       case "get_computer_use_status":
         return globalComputerUseStatus();
       case "set_computer_use_enabled":

@@ -1,6 +1,5 @@
 // @vitest-environment jsdom
 import { beforeEach, expect, it, vi } from "vitest";
-import { probeLegacyReceipt, probeMark, probeOn, probeRows, probeStart } from "./sendTiming";
 
 const prompt = vi.fn(async () => ({ sessionId: "s", threadId: "t" }));
 const receipt = vi.fn(async () => null);
@@ -12,19 +11,24 @@ vi.mock("./remotePeerClient", () => ({
 }));
 
 beforeEach(() => {
+  // Disabling the probe preserves its last recording. Start each test with a
+  // fresh module, including the instance imported by the outbox.
+  vi.resetModules();
   localStorage.clear();
   prompt.mockClear();
   receipt.mockClear();
 });
 
-it("is silent, and records nothing, unless the flag is set", () => {
+it("is silent, and records nothing, unless the flag is set", async () => {
+  const { probeStart, probeMark, probeOn, probeRows } = await import("./sendTiming");
   probeStart();
   probeMark("hidden");
   expect(probeOn()).toBe(false);
   expect(probeRows()).toEqual([]);
 });
 
-it("records marks relative to the press once switched on", () => {
+it("records marks relative to the press once switched on", async () => {
+  const { probeStart, probeMark, probeRows } = await import("./sendTiming");
   localStorage.setItem("future.sendTiming", "1");
   probeStart();
   probeMark("send-now");
@@ -36,6 +40,7 @@ it("records marks relative to the press once switched on", () => {
 });
 
 it("switches the outbox back to asking for a receipt first", async () => {
+  const { probeLegacyReceipt } = await import("./sendTiming");
   const { sendRemotePrompt } = await import("./remotePromptOutbox");
   localStorage.setItem("future.sendTiming", "1");
 

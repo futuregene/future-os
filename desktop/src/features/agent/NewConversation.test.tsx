@@ -32,11 +32,21 @@ vi.mock("./Composer", () => ({
       data-preparing={String(Boolean(props.preparing))}
       data-send-blocked={String(Boolean(props.sendBlocked))}
       data-draft-key={String(props.draftKey)}
+      data-has-cu-switch={String(Boolean(props.draftComputerUse))}
+      data-cu-enabled={String(Boolean((props.draftComputerUse as { enabled?: boolean } | undefined)?.enabled))}
       data-session-mentions={String((props.sessionMentions as unknown[] | undefined)?.length ?? 0)}
       data-workspace-id={props.workspaceId == null ? "" : String(props.workspaceId)}
     >
       <button data-accept="" onClick={() => (props.onDragStateChange as (s: string) => void)("accept")} type="button" />
       <button data-reject="" onClick={() => (props.onDragStateChange as (s: string) => void)("reject")} type="button" />
+      <button
+        data-cu-toggle=""
+        onClick={() => {
+          const draft = props.draftComputerUse as { enabled: boolean; onChange: (enabled: boolean) => void };
+          draft.onChange(!draft.enabled);
+        }}
+        type="button"
+      />
       <button
         data-install=""
         onClick={() => (props.skillRecommendation as { onInstall: (card: { description: string; name: string }) => void }).onInstall({ description: "web", name: "future-web" })}
@@ -461,6 +471,41 @@ describe("newConversation sending", () => {
     });
   });
 
+  it("offers the Computer Use switch on the new-conversation composer and carries an opt-in with the first message", async () => {
+    // The new-conversation screen has no agent session yet, so its composer
+    // draws the same session-modes switch against a draft value; the first
+    // message carries the opt-in for the session it creates.
+    render();
+    expect(composer().getAttribute("data-has-cu-switch")).toBe("true");
+    expect(composer().getAttribute("data-cu-enabled")).toBe("false");
+    await click("[data-send]");
+    expect(props.onStart).toHaveBeenCalledWith({
+      attachments: [],
+      content: "hello",
+      mode: "workspace",
+      modelId: "m1",
+      thinkingLevel: "high",
+      workspace: { id: "w1", label: "Alpha", path: "/work/w1" },
+    });
+    expect(vi.mocked(props.onStart).mock.calls[0]![0]).not.toHaveProperty("computerUseEnabled");
+
+    vi.mocked(props.onStart).mockClear();
+    await click("[data-cu-toggle]");
+    expect(composer().getAttribute("data-cu-enabled")).toBe("true");
+    await click("[data-send]");
+    expect(props.onStart).toHaveBeenCalledWith(expect.objectContaining({ computerUseEnabled: true }));
+  });
+
+  it("carries the draft Computer Use opt-in into a chat conversation too", async () => {
+    render({ initialMode: "chat" });
+    await click("[data-cu-toggle]");
+    await click("[data-send]");
+    expect(props.onStart).toHaveBeenCalledWith(expect.objectContaining({
+      mode: "chat",
+      computerUseEnabled: true,
+    }));
+  });
+
   it("falls back to the agent's default model while the id is still empty", async () => {
     // boundary: the catalog loaded but the user has not picked a model yet.
     render({ modelId: "" });
@@ -612,6 +657,15 @@ describe("newConversation skill guide", () => {
     render({ onStart: vi.fn(() => Promise.reject(new Error("thread creation failed"))) });
     await click("[data-guide-start]");
     expect(container.querySelector("[data-banner]")?.getAttribute("data-starting")).toBe("false");
+  });
+
+  it("asks for a model before starting the guide when the catalog is empty", async () => {
+    const onNeedsModel = vi.fn();
+    render({ modelOptions: [], modelsLoading: false, onNeedsModel });
+    await click("[data-guide-start]");
+    expect(onNeedsModel).toHaveBeenCalledTimes(1);
+    expect(h.guide.fetchCoachPrompt).not.toHaveBeenCalled();
+    expect(props.onStart).not.toHaveBeenCalled();
   });
 
   it("ignores the guide while the catalog is still loading", async () => {

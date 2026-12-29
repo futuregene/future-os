@@ -111,20 +111,22 @@ function emitProgress(downloaded: number, total: number) {
 }
 
 describe("updatePage version and check", () => {
-  // The installed version has one home — 关于, the page that answers "what am I
-  // running" — so this page does not print it a second time. What it prints in
-  // that slot is when the answer below was produced, which is what keeps a
-  // cached result from being read as a check that just ran (asserted above).
-  it("does not repeat the installed version", async () => {
+  // The page names the running version beside the last-checked time, so the
+  // answer below has something to be read against. Build info answers first;
+  // a check's own `currentVersion` covers the moment before it resolves.
+  it("shows the installed version beside the last check", async () => {
     const container = await renderPage();
-    expect(container.textContent).not.toContain("Current version");
-    expect(container.textContent).not.toContain("v2.0.0");
+    expect(container.textContent).toContain("Current version: v2.0.0");
 
-    // Nothing on the page depends on build info any more: a missing answer from
-    // the build command leaves it rendering as it always does.
+    // Without build info the page still renders, just without a version line.
     mocks.buildVersion = null;
     const withoutBuild = await renderPage();
-    expect(withoutBuild.textContent).toBe(container.textContent);
+    expect(withoutBuild.textContent).not.toContain("Current version");
+    expect(withoutBuild.textContent).toContain("Keep FutureOS up to date");
+
+    // A check reports the same running version, which stands in until then.
+    const fromStatus = await renderPage(UP_TO_DATE);
+    expect(fromStatus.textContent).toContain("Current version: v2.0.0");
   });
 
   it("keeps the check button enabled until a check starts, then reports progress", async () => {

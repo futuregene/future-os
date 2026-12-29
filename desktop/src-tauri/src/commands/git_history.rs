@@ -150,8 +150,12 @@ mod tests {
 
         // A plain directory is not a repository: the answer says so instead of
         // failing, because the phone draws no entry at all.
-        let plain = std::env::temp_dir().join(format!("futureos-plain-{}", std::process::id()));
-        std::fs::create_dir_all(&plain).expect("create plain dir");
+        // TMPDIR can itself live in a checkout. Stop Git's upward search
+        // above the empty directory rather than reading the enclosing repo.
+        let root = tempfile::tempdir().expect("fixture root");
+        std::fs::write(root.path().join(".git"), "gitdir: missing\n").expect("discovery boundary");
+        let plain = root.path().join("plain");
+        std::fs::create_dir(&plain).expect("create plain dir");
         let plain_path = plain.display().to_string();
         let plain_listing = get_git_history(plain_path.clone(), None)
             .await

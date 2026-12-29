@@ -22,7 +22,7 @@ export function reconcileThreadHistory(
   keepOlder: boolean,
   settle: boolean,
   truncated = false,
-): { messages: AgentMessage[]; keptOlder: boolean } {
+): { messages: AgentMessage[]; keptOlder: boolean; gapBeforeId?: string } {
   if (!incoming.length && current.length)
     return { messages: current, keptOlder: true };
   const existing = new Map(current.map(message => [historyMessageKey(message), message]));
@@ -77,6 +77,9 @@ export function reconcileThreadHistory(
       return {
         messages: placeLocalWrites([...prefix, ...tail], pendingWrites(current, incomingKeys, prefixKeys, baseline)),
         keptOlder: true,
+        // A retained prefix is not evidence that the intervening pages are
+        // loaded. Older reads must fill the gap immediately before this tail.
+        gapBeforeId: first.id,
       };
     }
   }

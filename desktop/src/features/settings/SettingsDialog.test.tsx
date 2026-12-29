@@ -98,6 +98,7 @@ vi.mock("./ProvidersPage", () => ({
     >
       <button data-refresh-providers-auth onClick={() => (props.onRefreshFutureAuth as () => void)()} />
       <button data-providers-changed onClick={() => (props.onProvidersChanged as (() => void) | undefined)?.()} />
+      <button data-start-cli-setup onClick={() => (props.onStartCliSetup as ((adapter: string) => void) | undefined)?.(`codex`)} />
     </div>
   ),
 }));
@@ -170,6 +171,7 @@ interface DialogOverrides {
   onClose?: () => void;
   onProvidersChanged?: () => void;
   onRefreshFutureAuth?: () => void;
+  onStartCliSetup?: (adapter: string) => void;
   onRefreshFutureBalance?: () => void;
   onUpdateSeen?: () => void;
   open?: boolean;
@@ -200,6 +202,7 @@ function mount(overrides: DialogOverrides = {}) {
           onClose={current.onClose ?? vi.fn()}
           onProvidersChanged={current.onProvidersChanged}
           onRefreshFutureAuth={current.onRefreshFutureAuth ?? vi.fn()}
+          onStartCliSetup={current.onStartCliSetup}
           onRefreshFutureBalance={current.onRefreshFutureBalance ?? vi.fn()}
           onUpdateSeen={current.onUpdateSeen}
           open={current.open ?? true}
@@ -401,6 +404,7 @@ describe("settingsDialog dev-only environment tab", () => {
       "Models",
       "Skills",
       "Apps",
+      "Council",
       "Computer Use",
       "Fusion",
       "Account",
@@ -785,5 +789,14 @@ describe("settingsDialog settings wiring", () => {
 
     act(() => navButton(container, "Providers").click());
     expect(() => act(() => container.querySelector<HTMLButtonElement>("[data-providers-changed]")!.click())).not.toThrow();
+  });
+
+  it("forwards the CLI setup action from the providers page", () => {
+    const onStartCliSetup = vi.fn();
+    const { container } = mount({ onStartCliSetup });
+
+    act(() => navButton(container, "Providers").click());
+    act(() => container.querySelector<HTMLButtonElement>("[data-start-cli-setup]")!.click());
+    expect(onStartCliSetup).toHaveBeenCalledWith("codex");
   });
 });

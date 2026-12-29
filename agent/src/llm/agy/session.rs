@@ -1,22 +1,13 @@
 //! A live process is an optimization, never a source of FutureOS history.
 //! Keep only hashes of completed prefixes and lease each worker exclusively.
-use super::{
-    acp, command, frame,
-    owned::Owned,
-    protocol::{check_init, Prompt, Reply},
-    settings, stage, Event, Output,
-};
-use crate::{llm::schema::FinishReason, types::Usage};
-use anyhow::{ensure, Context, Result};
+use super::{acp, protocol::Prompt, stage, Event, Output};
+use crate::llm::schema::FinishReason;
+use anyhow::{Context, Result};
 use parking_lot::Mutex;
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::{collections::VecDeque, path::Path, process::Stdio, time::Duration};
-use tokio::{
-    io::{AsyncWriteExt, BufReader},
-    process::{ChildStdin, ChildStdout},
-    sync::oneshot,
-};
+use std::{collections::VecDeque, path::Path, time::Duration};
+use tokio::sync::oneshot;
 
 fn hash<T: serde::Serialize + ?Sized>(value: &T) -> [u8; 32] {
     let mut h = Sha256::new();
@@ -77,122 +68,8 @@ impl Prompt {
     }
 }
 
-struct Text {
-    child: Owned,
-    input: ChildStdin,
-    lines: BufReader<ChildStdout>,
-    conversation: String,
-    previous: Usage,
-}
-impl Text {
-    async fn start(path: &Path, dir: &Path, agent: &str, id: &str) -> Result<Self> {
-        let log = dir.join("print.log");
-        let mut child = command(path, dir)
-            .env("FUTURE_AGY_STAGE", stage::path(dir))
-            .arg("--log-file")
-            .arg(&log)
-            .args([
-                "--no-server",
-                "--print-timeout",
-                "1h",
-                "--disable-slash-commands",
-                "--input-format",
-                "stream-json",
-                "--output-format",
-                "stream-json",
-                "--agent",
-                agent,
-                "--model",
-                id,
-                "--settings",
-                &settings(dir).to_string(),
-            ])
-            .stdin(Stdio::piped())
-            .spawn()?;
-        let mut lines = BufReader::new(child.stdout.take().context("missing stdout")?);
-        let hello = frame(&mut lines)
-            .await?
-            .context("missing init; check agy login and selected model")?;
-        let conversation = check_init(&hello, id, agent)?.to_owned();
-        let input = child.stdin.take().context("missing stdin")?;
-        let startup = super::bounded(tokio::fs::File::open(log).await?, 1024 * 1024).await?;
-        let child = Owned::new(child, path, &startup, &conversation)?;
-        Ok(Self {
-            input,
-            child,
-            lines,
-            conversation,
-            previous: Usage::default(),
-        })
-    }
-    async fn stage(&mut self, body: &str, turn: u64) -> Result<()> {
-        let input = format!("{}\n", json!({"event":"user","message":{"content":body}}));
-        self.input.write_all(input.as_bytes()).await?;
-        while let Some(event) = frame(&mut self.lines).await? {
-            match event["event"].as_str() {
-                Some("result") => {
-                    let r = &event["result"];
-                    ensure!(
-                        r["conversation_id"] == self.conversation
-                            && r["num_turns"] == turn
-                            && r["status"] == "SUCCESS"
-                            && r["response"] == ""
-                            && r["usage"]["total_tokens"]
-                                == self.previous.prompt_tokens
-                                    - self.previous.cache_read_tokens.unwrap_or(0)
-                                    + self.previous.completion_tokens,
-                        "agy did not confirm context staging without generation"
-                    );
-                    return Ok(());
-                }
-                Some("step_update")
-                    if event["step_update"]["conversation_id"] == self.conversation
-                        && event["step_update"]["step_type"] == "user_input" => {}
-                _ => anyhow::bail!("unexpected agy activity during context staging"),
-            }
-        }
-        anyhow::bail!("agy disconnected during context staging")
-    }
-    async fn turn(
-        &mut self,
-        p: &Prompt,
-        body: &str,
-        turn: u64,
-        out: &mut Output,
-    ) -> Result<(Vec<Event>, String)> {
-        let input = format!("{}\n", json!({"event":"user","message":{"content":body}}));
-        self.input.write_all(input.as_bytes()).await?;
-        let mut reply = Reply::default();
-        while let Some(frame) = frame(&mut self.lines).await? {
-            match frame["event"].as_str() {
-                Some("step_update") => {
-                    let step = &frame["step_update"];
-                    ensure!(step["conversation_id"] == self.conversation, "foreign step");
-                    for event in reply.step(step, false)? {
-                        out.send(event).await?;
-                    }
-                }
-                Some("result") => {
-                    let result = &frame["result"];
-                    ensure!(
-                        result["conversation_id"] == self.conversation,
-                        "foreign result"
-                    );
-                    let events = reply.finish(result, p, turn, &mut self.previous)?;
-                    return Ok((events, reply.text));
-                }
-                _ => anyhow::bail!("unexpected agy event"),
-            }
-        }
-        anyhow::bail!("missing final response")
-    }
-}
-enum Transport {
-    Text(Text),
-    Acp(acp::Client),
-}
 struct Worker {
-    transport: Transport,
+    client: acp::Client,
     _dir: tempfile::TempDir,
     workspace: std::path::PathBuf,
     server: String,
@@ -201,7 +78,13 @@ struct Worker {
     replay_bytes: usize,
 }
 impl Worker {
-    async fn start(path: &Path, id: &str, p: &Prompt, acp: bool, key: [u8; 32]) -> Result<Self> {
+    async fn start(
+        path: &Path,
+        id: &str,
+        effort: Option<&str>,
+        p: &Prompt,
+        key: [u8; 32],
+    ) -> Result<Self> {
         let mut builder = tempfile::Builder::new();
         #[cfg(unix)]
         {
@@ -215,13 +98,9 @@ impl Worker {
         std::fs::create_dir_all(&agents)?;
         std::fs::write(agents.join(format!("{agent}.md")), p.agent(&agent))?;
         stage::install(&workspace)?;
-        let transport = if acp {
-            Transport::Acp(acp::Client::start(path, &workspace, &agent, id, p).await?)
-        } else {
-            Transport::Text(Text::start(path, &workspace, &agent, id).await?)
-        };
+        let client = acp::Client::start(path, &workspace, &agent, id, effort, p).await?;
         Ok(Self {
-            transport,
+            client,
             _dir: dir,
             workspace,
             server: p.server.clone(),
@@ -233,18 +112,11 @@ impl Worker {
     async fn stage(&mut self, body: &str) -> Result<()> {
         stage::arm(&self.workspace)?;
         self.turn += 1;
-        match &mut self.transport {
-            Transport::Text(t) => t.stage(body, self.turn).await?,
-            Transport::Acp(c) => c.stage(body, self.turn).await?,
-        }
+        self.client.stage(body, self.turn).await?;
         stage::confirm(&self.workspace)
     }
     fn alive(&mut self) -> bool {
-        let child = match &mut self.transport {
-            Transport::Acp(c) => &mut c.child,
-            Transport::Text(c) => &mut c.child,
-        };
-        child.alive()
+        self.client.child.alive()
     }
 }
 // Evict cheap-to-rebuild sessions before expensive staged contexts. Never
@@ -326,25 +198,23 @@ pub(super) async fn run(
     session: String,
     path: &Path,
     id: &str,
+    effort: Option<&str>,
     mut p: Prompt,
     out: &mut Output,
 ) -> Result<()> {
-    let acp = !p.images.is_empty() || p.tools_enabled();
     let home = crate::utils::home_dir();
     // Never read authentication material. Treat CLI configuration changes
     // as a cold start even when the advertised model ID is unchanged.
     let prefs = home.join(".gemini/antigravity-cli/settings.json");
     let binding = super::account::Binding::current()?;
     binding.verify(path).await?;
-    if acp {
-        acp::check_credits(&prefs)?;
-    }
+    acp::check_credits(&prefs)?;
     let settings_stamp = std::fs::metadata(&prefs).and_then(|m| m.modified()).ok();
     let key = hash(&(
         binding.generation(),
         id,
+        effort,
         path,
-        acp,
         p.agent("host"),
         std::fs::metadata(path)?.modified().ok(),
         home,
@@ -369,7 +239,7 @@ pub(super) async fn run(
         return Err(e);
     }
     let body = p.input_from(start);
-    let parts = match stage::parts(&body, acp, p.images.len() - media) {
+    let parts = match stage::parts(&body, p.images.len() - media) {
         Ok(parts) => parts,
         Err(e) => {
             // A local rejection must not itself destroy the last valid cache.
@@ -386,7 +256,7 @@ pub(super) async fn run(
     let mut worker = match reused {
         Some((w, _)) => w,
         None => {
-            let worker = Worker::start(path, id, &p, acp, key).await?;
+            let worker = Worker::start(path, id, effort, &p, key).await?;
             // A fresh CLI can load a different login during startup. Never send
             // any part of the transcript until its route is still confirmed.
             binding.verify(path).await?;
@@ -394,7 +264,7 @@ pub(super) async fn run(
         }
     };
     // The first ACP prompt may be forwarded to the native title model.
-    // Use an empty-of-data control step before attaching any media.
+    // Use an empty-of-data control step before attaching media or earlier fragments.
     if worker.turn == 0 && (parts.len() > 1 || !p.images.is_empty()) {
         worker.stage("Start isolated FutureOS session.").await?;
     }
@@ -416,10 +286,8 @@ pub(super) async fn run(
         format!("Transcript part {0}/{0}:\n{last}", parts.len())
     };
     worker.turn += 1;
-    let (mut events, text) = match &mut worker.transport {
-        Transport::Text(c) => c.turn(&p, &body, worker.turn, out).await?,
-        Transport::Acp(c) => c.turn(&p, &body, media, worker.turn, out).await?,
-    };
+    let turn = worker.turn;
+    let (mut events, text) = worker.client.turn(&p, &body, media, turn, out).await?;
     for event in &mut events {
         if let Event::Finish { usage: Some(u), .. } | Event::Usage(u) = event {
             let info = u
@@ -466,7 +334,7 @@ mod tests {
             .push(AgentMessage::new_user("user", json!("latest")));
         let p = Prompt::new(&target, &r).unwrap();
         let body = p.input_from(0);
-        let joined = stage::parts(&body, true, 0).unwrap().concat();
+        let joined = stage::parts(&body, 0).unwrap().concat();
         let input: serde_json::Value = serde_json::from_str(&joined).unwrap();
         assert_eq!(input["history"].as_array().unwrap().len(), 3);
         assert_eq!(input["history"][2]["content"][0]["text"], "latest");

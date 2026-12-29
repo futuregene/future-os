@@ -240,7 +240,7 @@ Install the toolchain:
 
 No `make` needed — the PowerShell commands below mirror the make targets step for step. Run them from the repo root.
 
-**Terminal stack** — equivalent to `make install-cli install-skills`: only the unified
+**Terminal stack without the separate Computer Use helper** — only the unified
 `future` CLI is needed (agent/tui/channel/goal are embedded in it); skills are
 installed by the CLI itself:
 
@@ -253,7 +253,7 @@ $bin = "$env:USERPROFILE\.future\bin"
 New-Item -ItemType Directory -Force -Path $bin | Out-Null
 Copy-Item target\release\future.exe $bin
 
-# Built-in skills — make install-skills uses symlinks; on Windows use the CLI instead
+# Built-in skills — make install-skills copies from the submodule on Windows; CLI alternative:
 & "$bin\future.exe" skills install
 ```
 
@@ -335,23 +335,8 @@ long-running goal orchestration (`/future-goal`), and more. These are
 maintained in the [future-skills](https://github.com/futuregene/future-skills)
 repository:
 
-```bash
-make install-skills                          # symlink from the bundled skills/ submodule
-# or install from the platform catalog:
-future skills install                        # install all current built-in future-* skills
-future init                                  # install skills and, on macOS/Linux, link local commands
-```
-
-> Skills are symlinked into `~/.future/agent/skills/` where the agent
-> discovers them automatically. Use `future skills list` to see available
-> skills and `future skills update` to upgrade.
-
-## Verify
-
-```bash
-make test        # all 8 suites: agent, channels, CLI, app-settings, TUI, GUI, GUI Rust, mobile
-make lint        # lint all: agent, channels, TUI, CLI, GUI (+stylelint), mobile
-```
+- **Normal installation:** `future init` or `future skills install-builtin` adds built-ins from the platform catalogue with no install or uninstall history. To restore one you removed, use `future skills install <name>`. See [Skills](../wiki/en/Skills.md).
+- **From source:** `make install-skills` uses the `skills/builtin/` submodule contents. Windows copies files; macOS/Linux replace same-named directories in `~/.future/agent/skills/` with symlinks. Back up local edits under those names first.
 
 ## Development (from source)
 
@@ -359,9 +344,9 @@ Source builds use the repo Makefile from the repo root:
 
 ```bash
 make build          # build GUI + unified CLI (no system install; agent/tui/channel/goal embedded in future, GUI stages its own sidecars)
-make lint           # lint all: agent, channels, TUI, CLI, GUI (+stylelint), mobile
+make lint           # Rust workspace, desktop (including stylelint), mobile
 make fmt            # cargo fmt --all (the whole Rust workspace, desktop/src-tauri included)
-make test           # all 8 suites: agent, channels, CLI, app-settings, TUI, GUI, GUI Rust, mobile
+make test           # run the test targets listed under `test` in the root Makefile
 make clean          # remove build artifacts (use make uninstall for installed binaries)
 ```
 
@@ -414,7 +399,7 @@ make setup
 make run-desktop
 ```
 
-`make setup` installs the JavaScript workspaces and initializes built-in skills.
+`make setup` installs the JavaScript workspaces and initializes the `skills` submodule.
 `make run-desktop` uses the platform launcher to build/stage the real CLI and
 start Desktop in development mode; when no CLI artifact exists the launcher
 writes a compile-only placeholder, which runtime tool discovery rejects.

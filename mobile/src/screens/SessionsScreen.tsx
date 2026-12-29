@@ -32,7 +32,9 @@ import { ErrorBanner } from "../components/ErrorBanner";
 import { DialogSurface } from "../components/DialogSurface";
 import { useAppDialog } from "../components/useAppDialog";
 import { RenameModal } from "../features/chat/components/RenameModal";
-import { useRemoteControls as useRemote } from "../remote/RemoteContext";
+import type { CouncilStartup } from "../features/council/Gate";
+import { CouncilHomeEntry } from "../features/council/HomeEntry";
+import { DesktopScope, useRemoteControls as useRemote } from "../remote/RemoteContext";
 import { useDesktopResource } from "../features/settings/useDesktopResource";
 import { machineStatusKey, machinesConnected, pairedMachines, type MachineSummary } from "../remote/desktopStatus";
 import { mergeSessions, type DesktopFilter } from "../remote/mergeSessions";
@@ -96,7 +98,10 @@ function deferPresentation(action: () => void): void {
   setTimeout(action, Platform.OS === "ios" ? 350 : 0);
 }
 
-export function SessionsScreen({ onManageDesktops, onOpenApps = () => {}, active = true }: {
+export function SessionsScreen({ onManageDesktops, onOpenApps = () => {}, onOpenCouncil, onCouncilStartup, onInteract, active = true }: {
+  onOpenCouncil?(desktopId: string, all?: boolean): void;
+  onCouncilStartup?: CouncilStartup;
+  onInteract?(): void;
   onManageDesktops(): void;
   onOpenApps?(): void;
   active?: boolean;
@@ -281,6 +286,7 @@ export function SessionsScreen({ onManageDesktops, onOpenApps = () => {}, active
    */
   const canCommand = (desktopId: string | null): boolean => commandsFor(desktopId) !== null;
   const setTab = (next: Tab) => {
+    onInteract?.();
     lastTab = next;
     setTabState(next);
   };
@@ -775,6 +781,7 @@ export function SessionsScreen({ onManageDesktops, onOpenApps = () => {}, active
    * nothing else is ever picked) the chat is still created straight away.
    */
   const openNew = () => {
+    onInteract?.();
     newDialogEpochRef.current += 1;
     // More than one machine can take the conversation — the same "can this
     // machine answer" judgement its rows' actions are offered under — so which
@@ -1059,6 +1066,7 @@ export function SessionsScreen({ onManageDesktops, onOpenApps = () => {}, active
    * offered under, so the button never promises a conversation on a machine the
    * list is describing as unreachable.
    */
+  const councilTarget = scopedPeerId ?? activeDesktopId;
   const canStartConversation = scopedPeerId === null ? scopeAnswers : canCommand(scopedPeerId);
   /**
    * Whether the header gives the machine its own line.
@@ -1179,7 +1187,7 @@ export function SessionsScreen({ onManageDesktops, onOpenApps = () => {}, active
             desktops={remote.desktops}
             filter={scopedFilter}
             machines={machines}
-            onChange={setDesktopFilter}
+            onChange={filter => { onInteract?.(); setDesktopFilter(filter); }}
             onManage={onManageDesktops}
             onTakeControl={remote.catalogs.takeControlFor}
             fullWidth={stackHeader}
@@ -1199,21 +1207,28 @@ export function SessionsScreen({ onManageDesktops, onOpenApps = () => {}, active
             appsAvailable={catalogs.appsAvailable}
             canSelect={canSelect}
             onOpenApps={onOpenApps}
-            onSearch={() => listRef.current?.startSearch()}
-            onSelect={() => listRef.current?.startSelecting()}
-            onToggleArchived={() => setArchivedOpen(open => !open)}
+            onSearch={() => { onInteract?.(); listRef.current?.startSearch(); }}
+            onSelect={() => { onInteract?.(); listRef.current?.startSelecting(); }}
+            onToggleArchived={() => { onInteract?.(); setArchivedOpen(open => !open); }}
           />
           <View style={styles.topActions}>
             <Pressable
               accessibilityLabel={t("sessions.settings")}
               accessibilityRole="button"
-              onPress={() => setSettingsOpen(true)}
+              onPress={() => { onInteract?.(); setSettingsOpen(true); }}
               style={({ pressed }) => [styles.settingsButton, pressed && styles.pressed]}
             >
               <Settings color={colors.inkSoft} size={21} />
             </Pressable>
           </View>
         </View>
+        {active && !settingsOpen && onOpenCouncil && councilTarget ? (
+          <DesktopScope desktopId={councilTarget} key={councilTarget}>
+            <CouncilHomeEntry desktopId={councilTarget} onOpen={onOpenCouncil} onInteract={onInteract}
+              all={scopedFilter.kind === "all" && remote.desktops.length > 1}
+              onStartup={scopedPeerId ? undefined : onCouncilStartup} />
+          </DesktopScope>
+        ) : null}
         {remote.error && connection.level === "connected" && (
           <ErrorBanner
             message={remote.error}

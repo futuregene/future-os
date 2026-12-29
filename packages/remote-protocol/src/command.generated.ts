@@ -110,6 +110,8 @@ export interface RemoteCommand {
   reason?: string;
   /** get_event_content_range: session/run scoped immutable event field and UTF-8 page coordinates. */
   contentRequest?: { databaseId: string; restoreGeneration: string; epoch: number; cursor: number; field: string; offset?: number; maxBytes?: number };
+  /** council_request: host-scoped, versioned Council operation (council_v1). */
+  councilRequest?: import("./council").CouncilRequest;
   /** Host-owned Fusion settings patch with expected_revision. */
   fusionSettings?: Record<string, unknown>;
   /** Persistent Mode control payload. On a new-session `prompt`, `{ action: "start" }` arms the first turn (persistent_prompt_v1). */

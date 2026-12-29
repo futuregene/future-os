@@ -826,3 +826,66 @@ fn folded_history_keeps_a_standalone_question_after_the_previous_answer() {
         true
     );
 }
+
+/// A `missing-tool:` placeholder is the last display row of an interrupted
+/// session, yet it has no journal entry of its own. Its stored row (indexed
+/// before placeholders carried their run) must still report the run outcome of
+/// the assistant call it replaces, or the catalogue cannot classify the session.
+#[test]
+fn a_synthetic_missing_tool_tail_reports_the_run_of_the_call_it_replaces() {
+    use crate::types::{ToolCall, ToolCallFn};
+    let dir = tempfile::tempdir().unwrap();
+    let manager = Manager::new(dir.path().join("sessions"));
+    let store = manager.storage().unwrap();
+    store.reserve_segmented("s").unwrap();
+    let mut user = SessionEntry::new_user("user", json!("question"));
+    user.id = "user-1".into();
+    let mut assistant = SessionEntry::new_assistant(
+        json!([{"type":"text","text":"reading"}]),
+        vec![ToolCall {
+            id: "call-1".into(),
+            call_type: "function".into(),
+            function: ToolCallFn {
+                name: "read".into(),
+                arguments: json!({}),
+            },
+        }],
+    );
+    assistant.id = "assistant-1".into();
+    assistant.meta = Some(json!({"run_id":"run-1"}));
+    let mut terminal = SessionEntry::run_terminal("run-1", "incomplete", 0, 0, None);
+    terminal.id = "end-1".into();
+    store
+        .replace(
+            "s",
+            vec![
+                serde_json::to_value(&user).unwrap(),
+                serde_json::to_value(&assistant).unwrap(),
+                serde_json::to_value(&terminal).unwrap(),
+            ],
+        )
+        .unwrap();
+    // Simulate a row indexed before `repair` copied the owning run onto the
+    // placeholder: the stored payload has neither `run` nor `runId`.
+    store
+        .db
+        .call(|db| {
+            let payload: String = db.query_row(
+                "SELECT payload FROM history_display WHERE session_id='s' AND source_position IS NULL ORDER BY ordinal DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )?;
+            assert!(payload.contains("missing-tool:assistant-1:call-1"), "{payload}");
+            db.execute(
+                "UPDATE history_display SET payload=json_remove(payload,'$.run','$.runId') WHERE session_id='s' AND source_position IS NULL",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let page = manager.history_page("s", None, Some(0), Some(10)).unwrap();
+    let tail = page["entries"].as_array().unwrap().last().unwrap();
+    assert_eq!(tail["id"], "missing-tool:assistant-1:call-1");
+    assert_eq!(tail["run"]["status"], "interrupted");
+    assert!(tail.get("usage").is_none(), "{tail}");
+}

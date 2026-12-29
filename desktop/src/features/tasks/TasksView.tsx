@@ -59,6 +59,8 @@ interface DraftTrigger {
   everyValue: number | "";
   /** The unit an interval is stored in; seconds is the shortest offered. */
   everyUnit: IntervalUnit;
+  /** The CLI's grid origin is not an editable field. */
+  anchor?: number;
   days: string[];
   day: number | "";
   month: number | "";
@@ -140,6 +142,7 @@ function triggerFromTask(task: TaskView): DraftTrigger {
     time: String(trigger.time ?? ""),
     everyValue: interval.value,
     everyUnit: interval.unit,
+    anchor: typeof trigger.anchor === "number" ? trigger.anchor : undefined,
     days: Array.isArray(trigger.days) ? (trigger.days as string[]) : ["mon"],
     day: Number(trigger.day ?? 1),
     month: Number(trigger.month ?? 12),
@@ -192,7 +195,13 @@ function triggerPayload(draft: DraftTrigger): { kind: string; trigger: Record<st
       // The form validates both fields before sending the trigger.
       return { kind: "schedule", trigger: { mode: "once", date: draft.date, time: draft.time } };
     case "interval":
-      return { kind: "schedule", trigger: intervalTrigger(Number(draft.everyValue), draft.everyUnit) };
+      return {
+        kind: "schedule",
+        trigger: {
+          ...intervalTrigger(Number(draft.everyValue), draft.everyUnit),
+          ...(draft.anchor ? { anchor: draft.anchor } : {}),
+        },
+      };
     case "weekly":
       return { kind: "schedule", trigger: { mode: "weekly", days: draft.days, time: draft.time } };
     case "monthly":

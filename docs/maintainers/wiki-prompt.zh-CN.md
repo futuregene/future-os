@@ -35,7 +35,7 @@ Wiki 不必单独创建 TUI 页，仓库已有 `docs/guide/tui*.md`；CLI 页可
 | `Sandbox.md` | 默认值、四档批准模式、平台边界、Linux 安装、提权与排障 | `agent/src/sandbox/`；`agent/src/rpc/session.rs`、`session_prompt.rs`；`docs/internals/desktop/SANDBOX/`；`useSandboxAvailability.ts` |
 | `Remote.md` | Android/iOS 配对、在线要求、撤销、隐私与排障 | `docs/internals/mobile/README.md`、`mobile/src/remote/`；`desktop/src/features/remote/`、`desktop/src-tauri/src/remote/`；remote 文案 |
 | `Skills.md` | 浏览/安装/使用及精选能力 | `skills/builtin/*/SKILL.md`；`cli/src/commands/skills.rs`；桌面 Skills 页面 |
-| `Scheduled-Tasks.md` | 创建定时任务、触发方式、运行记录、完全权限提示 | `desktop/src/features/tasks/`；`cli/src/help.rs`（`TASK_HELP`）；`host/src/scheduler.rs` |
+| `Scheduled-Tasks.md` | 提示词与命令任务、触发方式、运行记录、完全权限提示 | `desktop/src/features/tasks/`；`cli/src/help.rs`（`TASK_HELP`）；`host/src/tasks.rs` |
 | `CLI.md` | 可选 CLI 位置、命令、默认值、Agent 要求 | `cli/src/main.rs`、`cli/src/lib.rs`、`cli/src/commands/{run,auth,configure,tools,skills,doctor}.rs`；`packages/rpc/src/transport.rs` |
 | `Feishu.md` / `DingTalk.md` | 机器人配置、访问策略、启动、命令与排障 | `channels/src/` 配置和各渠道处理器；外部步骤另核验平台文档 |
 | `FAQ.md` | 真实故障与安全处理方法 | 对应实现及产物/渠道信息 |
@@ -55,8 +55,8 @@ Wiki 不必单独创建 TUI 页，仓库已有 `docs/guide/tui*.md`；CLI 页可
    Windows 有读取/ACL/删除限制。披露 `auth.json` 例外，不能将可用 probe 或历史 smoke PASS
    写成所有环境已完成发布与安全认证。
 3. **默认本地 IPC。**Unix 依次考虑 `FUTURE_AGENT_SOCKET`，否则始终由实例的
-   FutureOS home 持有端点（`<home>/run/agent.sock`）；Windows 使用每用户命名管道。TCP 显式启用。TUI/Desktop 可启动 sidecar，但只拥有
-   自己启动的 Agent，不负责终止外部管理的进程。
+   FutureOS home 持有端点（`<home>/run/agent.sock`）；Windows 使用每用户命名管道。TCP 显式启用。TUI 只连接（`tui/src/agent_attach.rs`）。
+   桌面端内置 Agent 或连接外部服务，只停止自己托管的 Agent。
 4. **区分正式版和测试包。**正式 macOS/Windows release 工作流签名，macOS 还公证；未签名
    测试产物单独说明。`readme-macos.txt` 注入未签名 DMG，不能证明所有当前 release 都未签名。
    不建议绕过无法解释的签名错误。Linux 有 x86_64/aarch64 deb、portable、静态 CLI 发布包；

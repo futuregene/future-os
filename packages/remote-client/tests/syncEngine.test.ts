@@ -1,5 +1,5 @@
 import { emptyTimeline, timelineFromEntries, commitAcknowledgedUserMessage } from "../src/timeline";
-import { SyncEngine, type ReplayResult } from "../src/syncEngine";
+import { DEFAULT_SYNC_OPTIONS, SyncEngine, type ReplayResult } from "../src/syncEngine";
 import type { HistoryEntry, StreamEvent } from "../src/types";
 
 /** Deterministic run id generator. */
@@ -990,44 +990,54 @@ describe("SyncEngine", () => {
   });
 
   test("coalesces established live deltas into one frame commit", async () => {
+    jest.useFakeTimers();
     const run = nextRunId();
     const h = new Harness(run);
-    h.engine.event("s1", agentStart(run, 0));
-    await h.settle();
+    try {
+      h.engine.event("s1", agentStart(run, 0));
+      await jest.advanceTimersByTimeAsync(0);
 
-    const commits = jest.fn();
-    h.engine.subscribe(commits);
-    h.engine.event("s1", textChunk(run, 1, "a"));
-    // Model separate NATS deliveries while keeping both inside one frame.
-    await Promise.resolve();
-    h.engine.event("s1", textChunk(run, 2, "b"));
-    await h.settle();
+      const commits = jest.fn();
+      h.engine.subscribe(commits);
+      h.engine.event("s1", textChunk(run, 1, "a"));
+      // Separate deliveries in the same frame. A worker pause must not spend
+      // the reducer's time budget and split this batch in two.
+      await Promise.resolve();
+      h.engine.event("s1", textChunk(run, 2, "b"));
+      expect(commits).not.toHaveBeenCalled();
+      await jest.advanceTimersByTimeAsync(DEFAULT_SYNC_OPTIONS.liveEventFrameMs);
 
-    expect(commits).toHaveBeenCalledTimes(1);
-    expect(h.textOf("s1")).toBe("ab");
+      expect(commits).toHaveBeenCalledTimes(1);
+      expect(h.textOf("s1")).toBe("ab");
+    } finally { h.engine.clear(); jest.useRealTimers(); }
   });
 
   test("a failed gap replay preserves queued events and retries automatically", async () => {
+    jest.useFakeTimers();
     const run = nextRunId();
     const h = new Harness(run);
-    h.journal.add(agentStart(run, 0));
-    h.journal.add(textChunk(run, 1, "a"));
-    h.engine.event("s1", agentStart(run, 0));
-    h.engine.event("s1", textChunk(run, 1, "a"));
-    await h.settle();
+    try {
+      h.journal.add(agentStart(run, 0));
+      h.journal.add(textChunk(run, 1, "a"));
+      h.engine.event("s1", agentStart(run, 0));
+      h.engine.event("s1", textChunk(run, 1, "a"));
+      await jest.advanceTimersByTimeAsync(0);
 
-    h.journal.add(textChunk(run, 2, "b"));
-    h.journal.add(textChunk(run, 3, "c"));
-    h.journal.add(agentEnd(run, 4));
-    h.replayFailures = 1;
-    h.engine.event("s1", textChunk(run, 3, "c"));
-    h.engine.event("s1", agentEnd(run, 4));
+      h.journal.add(textChunk(run, 2, "b"));
+      h.journal.add(textChunk(run, 3, "c"));
+      h.journal.add(agentEnd(run, 4));
+      h.replayFailures = 1;
+      h.engine.event("s1", textChunk(run, 3, "c"));
+      h.engine.event("s1", agentEnd(run, 4));
 
-    // The first reconcile fails. The lane-owned retry fires after 500ms and
-    // must retain the gap event plus the terminal event queued behind it.
-    await new Promise((resolve) => setTimeout(resolve, 650));
-    expect(h.textOf("s1")).toBe("abc");
-    expect(h.timelineOf("s1").streaming).toBe(false);
+      // Start the 500ms backoff at the failed replay, not at enqueue time.
+      await jest.advanceTimersByTimeAsync(0);
+      expect(h.failures).toHaveLength(1);
+      expect(h.textOf("s1")).toBe("a");
+      await jest.advanceTimersByTimeAsync(500);
+      expect(h.textOf("s1")).toBe("abc");
+      expect(h.timelineOf("s1").streaming).toBe(false);
+    } finally { h.engine.clear(); jest.useRealTimers(); }
   });
 
   test("agent_end drops are healed by a snapshot-flip reconcile (M11)", async () => {

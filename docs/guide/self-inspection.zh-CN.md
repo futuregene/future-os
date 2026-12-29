@@ -54,12 +54,9 @@ journal**——这段对话包含什么、累计花了多少；`session status` 
 材料，设置文档里也没有存放密钥的字段。account 这两个命令会自己去读该文件——
 Agent 既不需要读，也不应该读。
 
-## 账户是唯一的远端读取
+## 哪些查询需要联网？
 
-`future account profile` 与 `future account balance` 是「这里的一切都在这块磁盘上」
-的例外：它们通过网络访问 Future 平台、需要登录，因此离线会失败、未 `future auth
-login` 会失败——这是要如实报告的配置状态，而不是账户坏了。两条命令都免费（读余额
-不消耗额度），余额偏低应当转达，而不是去创建充值订单。
+`future account profile` 和 `future account balance` 需要登录并访问 Future 平台；查询本身不消耗额度。技能目录查询 `future skills list` 和模型目录刷新 `future models refresh` 也会访问网络。`future models probe` 会向配置的模型端点发出真实请求，可能计费，不是离线配置检查。
 
 ## 找到自己所在的会话
 

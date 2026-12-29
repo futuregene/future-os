@@ -1,20 +1,19 @@
 import type { MessageAttachment } from "@future-os/thread-projection";
-import type { ClipboardEvent, PointerEvent as ReactPointerEvent, Ref } from "react";
+import type { Ref } from "react";
 import type { AppSummary } from "./appsClient";
-import { convertFileSrc } from "@tauri-apps/api/core";
 import { CircleHelp, ExternalLink, Loader2, Maximize2, Pencil, RefreshCw, X } from "lucide-react";
 import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "../../components/ui/Button";
-import { deleteTempAttachment, openExternalUrl, readNativeClipboardImage, savePastedImage } from "../../integrations/storage/files";
+import { openExternalUrl } from "../../integrations/storage/files";
 import { cn } from "../../lib/cn";
-import { useResolvedTheme, useThemePalette } from "../../lib/theme";
-import { imageExtensionFromMime, MAX_IMAGES_PER_TURN, READ_SOURCE_MAX_BYTES } from "../agent/attachments";
+import { useResolvedTheme } from "../../lib/theme";
 import { useCommand } from "../keyboard/commands";
 import { AppHistoryButton, AppHistoryDialog, AppUndoButton } from "./AppHistoryDialog";
 import { appHistory, openApp } from "./appsClient";
 import { AppsGuide } from "./AppsGuide";
 import { APP_MODIFY_GUIDE_KEY, hasSeenGuide, markGuideSeen } from "./appsGuideState";
+import { ModifyBox } from "./ModifyBox";
 
 const STATE_FLUSH_TIMEOUT_MS = 1_000;
 
@@ -35,13 +34,6 @@ interface AppFrameProps {
   onBack: () => void;
   /** Send the collected change requests to the agent as one message. */
   onSendModify: (appId: string, prompt: string, attachments?: MessageAttachment[]) => void | Promise<void>;
-}
-
-interface AppAnnotation {
-  /** Empty for a general request that is not anchored to one element. */
-  selector: string;
-  text: string;
-  comment: string;
 }
 
 /**
@@ -74,44 +66,6 @@ interface AppAnnotation {
  * here, where they collect in the list below. The box at the bottom holds
  * general requests and accepts pasted images.
  */
-/**
- * Semantic tokens the element-comment overlay paints with. Its shadow root
- * lives inside the app iframe (another origin), so it cannot read the app's
- * CSS variables; the app samples them from its own root and ships the values
- * with the annotate message, keeping the overlay on the app's theme and
- * palette (light/dark plus whichever `data-palette` is active).
- */
-const OVERLAY_TOKEN_VARS: Record<string, string> = {
-  surface: "--color-surface",
-  surfaceSubtle: "--color-surface-subtle",
-  ink: "--color-ink",
-  inkMuted: "--color-ink-muted",
-  line: "--color-line",
-  accent: "--color-accent",
-  accentFill: "--color-accent-fill",
-  accentFillHover: "--color-accent-fill-hover",
-  accentFillDisabled: "--color-accent-fill-disabled",
-  focus: "--color-focus",
-  warning: "--color-warning",
-  shadowDialog: "--shadow-dialog",
-};
-
-function readOverlayPalette(): Record<string, string> {
-  const result: Record<string, string> = {};
-  if (typeof document === "undefined" || typeof getComputedStyle !== "function")
-    return result;
-  const style = getComputedStyle(document.documentElement);
-  for (const [key, cssVar] of Object.entries(OVERLAY_TOKEN_VARS)) {
-    const value = style.getPropertyValue(cssVar).trim();
-    if (value)
-      result[key] = value;
-  }
-  const font = style.fontFamily.trim();
-  if (font)
-    result.font = font;
-  return result;
-}
-
 /** The session token inside a freshly minted `apps_open` URL's fragment. */
 function sessionTokenFromUrl(url: string): string {
   try {
@@ -128,18 +82,11 @@ export function AppFrame(
 ) {
   const { t } = useTranslation("apps");
   const theme = useResolvedTheme();
-  const palette = useThemePalette();
   const [url, setUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [nonce, setNonce] = useState(0);
   const [loaded, setLoaded] = useState(false);
   const [modifyOpen, setModifyOpen] = useState(false);
-  /** Where the reader has dragged the modify box, relative to its docked spot. */
-  const [modifyOffset, setModifyOffset] = useState({ x: 0, y: 0 });
-  const [annotations, setAnnotations] = useState<AppAnnotation[]>([]);
-  const [draft, setDraft] = useState("");
-  const [attachments, setAttachments] = useState<MessageAttachment[]>([]);
-  const [attachError, setAttachError] = useState<string | null>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const rootRef = useRef<HTMLElement | null>(null);
   const [appGuideOpen, setAppGuideOpen] = useState(false);
@@ -154,9 +101,6 @@ export function AppFrame(
   const wasInactiveRef = useRef(false);
   const modifyOpenRef = useRef(false);
   const guideOpenedModifyRef = useRef(false);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const attachmentsRef = useRef<MessageAttachment[]>([]);
-  attachmentsRef.current = attachments;
   // The URL is minted once per open/reload; a theme switch must not remint it
   // (that would reload the frame and lose its page state) — the new theme is
   // posted to the live document instead. The ref keeps the open call reading
@@ -255,55 +199,6 @@ export function AppFrame(
       window.clearInterval(timer);
     };
   }, [active, app.id, building, updateReady, watchingModify]);
-
-  // The modify box docks back to the bottom whenever it closes or the app
-  // behind it changes.
-  useEffect(() => {
-    if (!modifyOpen)
-      setModifyOffset({ x: 0, y: 0 });
-  }, [modifyOpen, app.id]);
-
-  /**
-   * The modify box floats over the app, hiding whatever sits beneath it, so
-   * its body can be dragged anywhere over the frame (inputs and buttons keep
-   * their own pointer behaviour). Pointer capture keeps the move stream even
-   * when the pointer is over the app's iframe.
-   */
-  function startModifyDrag(event: ReactPointerEvent<HTMLDivElement>) {
-    if (event.button !== 0)
-      return;
-    const target = event.target as HTMLElement;
-    if (target.closest("input,textarea,button,a,select,[contenteditable='true']"))
-      return;
-    event.preventDefault();
-    const host = event.currentTarget;
-    const startX = event.clientX;
-    const startY = event.clientY;
-    const origin = modifyOffset;
-    const pointerId = event.pointerId;
-    try {
-      host.setPointerCapture(pointerId);
-    }
-    catch {
-      // Capture is a convenience; window listeners still carry the drag.
-    }
-    const onMove = (moveEvent: PointerEvent) => {
-      setModifyOffset({
-        x: origin.x + moveEvent.clientX - startX,
-        y: origin.y + moveEvent.clientY - startY,
-      });
-    };
-    const stop = () => {
-      host.removeEventListener("pointermove", onMove);
-      host.removeEventListener("pointerup", stop);
-      host.removeEventListener("pointercancel", stop);
-      if (host.hasPointerCapture?.(pointerId))
-        host.releasePointerCapture(pointerId);
-    };
-    host.addEventListener("pointermove", onMove);
-    host.addEventListener("pointerup", stop);
-    host.addEventListener("pointercancel", stop);
-  }
 
   // First time this app is opened: introduce the modify flow (modify button →
   // pick an element → paste a screenshot → send), then stay out of the way.
@@ -466,53 +361,6 @@ export function AppFrame(
     return () => window.removeEventListener("message", onMessage);
   }, [isAppMessage]);
 
-  // Element comments arrive from the app's injected runtime. Only the
-  // app's own frame and origin are accepted, so another window cannot forge
-  // one.
-  useEffect(() => {
-    if (!modifyOpen)
-      return;
-    const onMessage = (event: MessageEvent) => {
-      if (!isAppMessage(event))
-        return;
-      const data = event.data as { type?: unknown; selector?: unknown; text?: unknown; comment?: unknown } | null;
-      if (data?.type !== "future-app:comment" || typeof data.selector !== "string" || typeof data.comment !== "string")
-        return;
-      const comment = data.comment.trim();
-      if (!comment)
-        return;
-      setAnnotations(list => [
-        ...list,
-        { selector: data.selector as string, text: typeof data.text === "string" ? data.text : "", comment },
-      ]);
-    };
-    window.addEventListener("message", onMessage);
-    return () => window.removeEventListener("message", onMessage);
-  }, [modifyOpen, isAppMessage]);
-
-  // Tell the iframe when it is in annotation mode, and tell it again after a
-  // reload: the runtime script is re-created with the document. The labels are
-  // sent with it because the element comment box lives inside the frame.
-  useEffect(() => {
-    if (!modifyOpen || !loaded)
-      return;
-    postToFrame({
-      type: "future-app:annotate",
-      enabled: true,
-      // Sampled here, at send time, so a palette or theme switch is picked up.
-      // `palette` sits in the deps below only to re-run this effect on a switch.
-      palette: readOverlayPalette(),
-      labels: {
-        placeholder: t("annotatePlaceholderSelected"),
-        add: t("annotateAdd"),
-        cancel: t("annotateCancel"),
-      },
-    });
-    return () => {
-      postToFrame({ type: "future-app:annotate", enabled: false });
-    };
-  }, [modifyOpen, loaded, url, nonce, palette, postToFrame, t]);
-
   // The live document follows the app's theme without a reload: its runtime
   // flips `data-theme` and dispatches `futureapp:themechange`, so switching
   // light/dark no longer remints the URL and drops the page's state.
@@ -605,31 +453,10 @@ export function AppFrame(
     setModifyOpen(false);
     setHistoryOpen(false);
     setHistoryUndo(false);
-    setAnnotations([]);
-    setDraft("");
-    setAttachError(null);
-    setAttachments((current) => {
-      removeTempAttachments(current);
-      return [];
-    });
   }, [app.id]);
-
-  function removeTempAttachments(list: MessageAttachment[]) {
-    for (const attachment of list) {
-      if (attachment.temporary)
-        void deleteTempAttachment(attachment.path).catch(() => {});
-    }
-  }
 
   const closeModify = useCallback(() => {
     setModifyOpen(false);
-    setAnnotations([]);
-    setDraft("");
-    setAttachError(null);
-    setAttachments((current) => {
-      removeTempAttachments(current);
-      return [];
-    });
   }, []);
 
   const appGuideSteps = useMemo(() => [
@@ -660,8 +487,11 @@ export function AppFrame(
       guideOpenedModifyRef.current = true;
       setModifyOpen(true);
     }
-    if (index >= 2)
-      window.requestAnimationFrame(() => textareaRef.current?.focus());
+    if (index >= 2) {
+      window.requestAnimationFrame(() =>
+        rootRef.current?.querySelector<HTMLTextAreaElement>("[data-testid='app-annotation-input']")?.focus(),
+      );
+    }
   }, []);
 
   const finishAppGuide = useCallback((completed: boolean) => {
@@ -703,132 +533,15 @@ export function AppFrame(
     }
   }, [active, closeModify]);
 
-  function commitDraft() {
-    const comment = draft.trim();
-    if (!comment)
-      return;
-    setAnnotations(list => [...list, { selector: "", text: "", comment }]);
-    setDraft("");
-  }
-
   function openModify() {
     setModifyOpen(true);
-    window.requestAnimationFrame(() => textareaRef.current?.focus());
+    window.requestAnimationFrame(() =>
+      rootRef.current?.querySelector<HTMLTextAreaElement>("[data-testid='app-annotation-input']")?.focus(),
+    );
   }
 
-  async function addSavedImages(saved: Array<{ name: string; path: string }>) {
-    const accepted: Array<{ name: string; path: string }> = [];
-    let limitError: string | null = null;
-    let imageCount = attachmentsRef.current.filter(item => item.kind === "image").length;
-    for (const item of saved) {
-      if (imageCount >= MAX_IMAGES_PER_TURN) {
-        limitError = t("annotateAttachLimit", { max: MAX_IMAGES_PER_TURN });
-        await deleteTempAttachment(item.path).catch(() => {});
-        continue;
-      }
-      imageCount += 1;
-      accepted.push(item);
-    }
-    if (accepted.length > 0) {
-      const next: MessageAttachment[] = accepted.map(item => ({
-        kind: "image",
-        name: item.name,
-        path: item.path,
-        temporary: true,
-      }));
-      attachmentsRef.current = [...attachmentsRef.current, ...next];
-      setAttachments(attachmentsRef.current);
-    }
-    setAttachError(limitError);
-  }
-
-  async function addImageFiles(files: File[]) {
-    const saved: Array<{ name: string; path: string }> = [];
-    let failure: string | null = null;
-    for (const file of files) {
-      if (file.size > READ_SOURCE_MAX_BYTES) {
-        failure = t("annotateAttachTooLarge");
-        continue;
-      }
-      try {
-        const buffer = await file.arrayBuffer();
-        const result = await savePastedImage({
-          bytes: Array.from(new Uint8Array(buffer)),
-          extension: imageExtensionFromMime(file.type) ?? "png",
-        });
-        saved.push(result);
-      }
-      catch {
-        failure = t("annotateAttachFailed");
-      }
-    }
-    if (saved.length > 0)
-      await addSavedImages(saved);
-    if (failure)
-      setAttachError(failure);
-  }
-
-  async function handlePaste(event: ClipboardEvent<HTMLTextAreaElement>) {
-    // Prefer text when the clipboard holds both (e.g. copied rich text with a
-    // rendered image): pasting text should stay text.
-    const text = event.clipboardData?.getData("text/plain") ?? "";
-    const images = Array.from(event.clipboardData?.items ?? [])
-      .filter(item => item.kind === "file")
-      .map(item => item.getAsFile())
-      .filter((file): file is File => file !== null && file.type.startsWith("image/"));
-    if (text.length === 0 && images.length > 0) {
-      event.preventDefault();
-      await addImageFiles(images);
-      return;
-    }
-    if (text.length === 0) {
-      // Empty DataTransfer on an image copy (WebKitGTK): ask the native
-      // pasteboard instead.
-      const saved = await readNativeClipboardImage().catch(() => null);
-      if (saved) {
-        event.preventDefault();
-        await addSavedImages([saved]);
-      }
-    }
-  }
-
-  function removeAttachment(path: string) {
-    const removed = attachmentsRef.current.find(item => item.path === path);
-    const next = attachmentsRef.current.filter(item => item.path !== path);
-    attachmentsRef.current = next;
-    setAttachments(next);
-    if (removed?.temporary)
-      void deleteTempAttachment(path).catch(() => {});
-  }
-
-  function sendModify() {
-    const comment = draft.trim();
-    const items: AppAnnotation[] = comment
-      ? [...annotations, { selector: "", text: "", comment }]
-      : annotations;
-    const files = attachmentsRef.current;
-    if (items.length === 0 && files.length === 0)
-      return;
-    const lines = [t("modifyPromptTitle", { title: app.title, id: app.id })];
-    items.forEach((item, index) => {
-      lines.push("");
-      if (item.selector) {
-        const hint = item.text ? t("modifyElementText", { text: item.text }) : "";
-        lines.push(`${index + 1}. ${t("modifyElementLine", { selector: item.selector, hint })}`);
-      }
-      else {
-        lines.push(`${index + 1}. ${t("modifyGeneralLine")}`);
-      }
-      lines.push(item.comment);
-    });
-    if (items.length === 0)
-      lines.push("", t("modifyImageOnly"));
+  function handleModifySend(appId: string, prompt: string, files?: MessageAttachment[]) {
     setModifyOpen(false);
-    setAnnotations([]);
-    setDraft("");
-    setAttachError(null);
-    attachmentsRef.current = [];
-    setAttachments([]);
     modifyBaselineRef.current = null;
     setUpdateReady(false);
     setWatchingModify(true);
@@ -836,7 +549,7 @@ export function AppFrame(
       if (modifyBaselineRef.current === null && Array.isArray(commits) && commits[0]?.sha)
         modifyBaselineRef.current = commits[0].sha;
     }).catch(() => {});
-    void onSendModify(app.id, lines.join("\n"), files.length > 0 ? files : undefined);
+    void onSendModify(appId, prompt, files);
   }
 
   const clearUpdateReview = () => {
@@ -1030,111 +743,17 @@ export function AppFrame(
               </div>
             )
           : null}
-        {modifyOpen && !building && !error
-          ? (
-              <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex justify-center p-3">
-                <div
-                  className="pointer-events-auto w-full max-w-3xl cursor-grab touch-none rounded-xl border border-line bg-surface/95 p-3 shadow-lg backdrop-blur-sm active:cursor-grabbing"
-                  data-testid="app-modify-app"
-                  onPointerDown={startModifyDrag}
-                  style={{
-                    transform: modifyOffset.x === 0 && modifyOffset.y === 0
-                      ? undefined
-                      : `translate(${modifyOffset.x}px, ${modifyOffset.y}px)`,
-                  }}
-                >
-                  <div className="flex items-start gap-2">
-                    <p className="min-w-0 flex-1 text-xs text-ink-muted">{t("annotateHint")}</p>
-                    <Button aria-label={t("annotateClose")} size="xs" variant="ghost" onClick={closeModify}>
-                      <X className="size-3.5" />
-                    </Button>
-                  </div>
-                  {annotations.length > 0
-                    ? (
-                        <ul className="mt-2 max-h-28 space-y-1 overflow-y-auto" data-testid="app-annotation-list">
-                          {annotations.map((item, index) => (
-                            <li
-                              className="flex items-start gap-2 rounded-md border border-line-soft bg-surface-subtle px-2 py-1 text-[11px]"
-                              data-testid="app-annotation"
-                              key={`${item.selector}-${index}`}
-                            >
-                              <span className="min-w-0 flex-1">
-                                <span className="block truncate font-medium text-ink-soft" title={item.selector}>
-                                  {item.selector || t("annotateGeneralLabel")}
-                                </span>
-                                <span className="block text-ink-muted">{item.comment}</span>
-                              </span>
-                              <button
-                                aria-label={t("annotateRemove")}
-                                className="shrink-0 rounded p-0.5 text-ink-muted hover:bg-surface hover:text-ink"
-                                onClick={() => setAnnotations(list => list.filter((_, at) => at !== index))}
-                                type="button"
-                              >
-                                <X className="size-3" />
-                              </button>
-                            </li>
-                          ))}
-                        </ul>
-                      )
-                    : null}
-                  {attachments.length > 0
-                    ? (
-                        <ul className="mt-2 flex flex-wrap gap-2" data-testid="app-attachment-list">
-                          {attachments.map(item => (
-                            <li
-                              className="relative overflow-hidden rounded-md border border-line-soft bg-surface-subtle"
-                              data-testid="app-attachment"
-                              key={item.path}
-                            >
-                              <img
-                                alt={item.name}
-                                className="size-14 object-cover"
-                                src={convertFileSrc(item.path)}
-                              />
-                              <button
-                                aria-label={t("annotateRemoveAttachment")}
-                                className="absolute right-0.5 top-0.5 inline-flex size-4 items-center justify-center rounded-full bg-black/60 text-white hover:bg-black/80"
-                                onClick={() => removeAttachment(item.path)}
-                                type="button"
-                              >
-                                <X className="size-2.5" />
-                              </button>
-                            </li>
-                          ))}
-                        </ul>
-                      )
-                    : null}
-                  {attachError
-                    ? <p className="mt-1 text-[11px] text-warning">{attachError}</p>
-                    : null}
-                  <div className="mt-2 flex items-end gap-2">
-                    <textarea
-                      className="min-h-9 flex-1 resize-none rounded-md border border-line bg-surface px-2.5 py-1.5 text-xs text-ink outline-none focus-visible:ring-2 focus-visible:ring-focus"
-                      data-testid="app-annotation-input"
-                      onChange={event => setDraft(event.target.value)}
-                      onPaste={event => void handlePaste(event)}
-                      placeholder={t("annotatePlaceholderGeneral")}
-                      ref={textareaRef}
-                      rows={2}
-                      value={draft}
-                    />
-                    <Button disabled={!draft.trim()} size="sm" variant="secondary" onClick={commitDraft}>
-                      {t("annotateAdd")}
-                    </Button>
-                    <Button
-                      data-testid="app-modify-send"
-                      disabled={annotations.length === 0 && !draft.trim() && attachments.length === 0}
-                      size="sm"
-                      variant="primary"
-                      onClick={sendModify}
-                    >
-                      {t("annotateSend")}
-                    </Button>
-                  </div>
-                </div>
-              </div>
-            )
-          : null}
+        <ModifyBox
+          annotate
+          app={app}
+          frameKey={`${url ?? ""}:${nonce}`}
+          frameReady={loaded && url !== null}
+          isFrameMessage={isAppMessage}
+          onClose={closeModify}
+          onSend={handleModifySend}
+          open={modifyOpen && !building && !error}
+          postToFrame={postToFrame}
+        />
       </div>
       {appGuideOpen && active && !fullscreen && !building && !error
         ? (

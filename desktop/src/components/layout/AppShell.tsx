@@ -9,6 +9,7 @@ import type { RemoteComposerHandle } from "../../features/remote-peer/RemoteComp
 import type { RemoteIdentityMemory } from "../../features/remote-peer/remoteConversationIdentity";
 import type { RemotePeer, RemoteWorkspaceRow } from "../../features/remote-peer/remotePeerClient";
 import type { SettingsTab } from "../../features/settings/SettingsDialog";
+import type { CliAdapter } from "../../features/settings/useCliAdapter";
 import type { VibeThreadViewProps } from "../../features/vibe/VibeStage";
 import type { FutureAuthState, ProvidersView } from "../../integrations/agent/providers";
 import type { ApprovalTier } from "../../integrations/storage/appSettings";
@@ -29,6 +30,7 @@ import { actionNeedsConfirmation } from "../../features/apps/appActionConfirm";
 import { AppActionConfirmDialog } from "../../features/apps/AppActionConfirmDialog";
 import { AppActionResultDialog } from "../../features/apps/AppActionResultDialog";
 import { appThreadContext, callAppAction, ensureAppWorkspace, warmApps } from "../../features/apps/appsClient";
+import { sendRemoteAppModify } from "../../features/apps/remoteAppModify";
 import { useApps } from "../../features/apps/useApps";
 import { useAppsSetup } from "../../features/apps/useAppsSetup";
 import { useRemoteApps } from "../../features/apps/useRemoteApps";
@@ -114,6 +116,7 @@ import { useApprovals } from "./hooks/useApprovals";
 import { useAppSettings } from "./hooks/useAppSettings";
 import { useAppStartup } from "./hooks/useAppStartup";
 import { useAutoUpgradeSkills } from "./hooks/useAutoUpgradeSkills";
+import { useCouncilStartup, useCouncilVisit } from "./hooks/useCouncilVisit";
 import { useFutureAccount } from "./hooks/useFutureAccount";
 import { useFutureSubscription } from "./hooks/useFutureSubscription";
 import { useHasProviders } from "./hooks/useHasProviders";
@@ -147,6 +150,7 @@ export type { AgentConnectionState } from "./hooks/useAgentConnection";
  * they are on screen before the first frame can be drawn.
  */
 const SkillsView = lazy(async () => ({ default: (await import("../../features/skills/SkillsView")).SkillsView }));
+const CouncilView = lazy(async () => ({ default: (await import("../../features/council/CouncilView")).CouncilView }));
 const TasksView = lazy(async () => ({ default: (await import("../../features/tasks/TasksView")).TasksView }));
 const RemoteHubView = lazy(async () => ({ default: (await import("../../features/remote/RemoteHubView")).RemoteHubView }));
 const AppsView = lazy(async () => ({ default: (await import("../../features/apps/AppsView")).AppsView }));
@@ -395,6 +399,8 @@ function ReadyAppShell({
   } = useFutureAccount(initialAuth);
   const { appSettings, appSettingsReady, changeSettings } = useAppSettings(futureSessionStatus);
   const { t: tApps } = useTranslation("apps");
+  // Provider setup prompts live beside the CLI rows they explain.
+  const { t: tSettings } = useTranslation("settings");
   // The palette's source caption for a remote app row.
   const { t: tPalette } = useTranslation("palette");
   // The rail's apps entry follows the settings switch, and while apps are
@@ -465,12 +471,20 @@ function ReadyAppShell({
     catalogs: remoteCatalogs,
     error: remotePeersError,
     loading: remotePeersLoading,
+    launching: peersLaunching,
     refresh: refreshRemotePeers,
     refreshPeers: refreshRemotePeerLabels,
     reconnectAll: reconnectRemotePeers,
     sessionsRemaining: remoteSessionsRemaining,
     loadMoreSessions: loadMoreRemoteSessions,
   } = useRemotePeers(true);
+  const councilActive = section === "council" && centerMode !== "new-chat";
+  const authenticated = futureSessionStatus === "authenticated";
+  const { t: tCouncil } = useTranslation("council");
+  useEffect(() => {
+    if (councilActive && !authenticated)
+      setSection("chat");
+  }, [authenticated, councilActive]);
   // Remote apps follow the same gate as local ones and are only listed while
   // the palette is open. The hook shares its short-lived list cache with the
   // Apps view, so choosing a remote row does not ask the host a second time.
@@ -513,7 +527,7 @@ function ReadyAppShell({
   // the two the panel is drawing, `rightPanelOpen` whether it is on screen.
   const rightPanelFloating = !rightPanelAvailable;
   const rightPanelOpen = rightPanelAvailable ? rightExpanded : rightDrawerOpen;
-  const showLeftPanel = leftExpanded && canShowLeftPanel(windowWidth);
+  const showLeftPanel = !councilActive && leftExpanded && canShowLeftPanel(windowWidth);
   const leftPanel = useLeftPanelWidth(rightPanelOpen && rightPanelAvailable);
   const centerRef = useRef<HTMLElement>(null);
   /**
@@ -583,6 +597,7 @@ function ReadyAppShell({
     scopeLoading,
     scopeRemaining,
   } = useThreadStore();
+  const { council, visiting, remember } = useCouncilVisit(authenticated, futureEmail, remotePeers, councilActive, centerMode === "thread" && (section === "chat" || section === "workspace"), activeThread, activeRemote);
 
   // Start observing the active thread's agent session for real-time
   // settings-change events (model, thinking, name, cwd, etc.).
@@ -952,6 +967,20 @@ function ReadyAppShell({
     confirmDelete: confirmWorkspaceDelete,
   } = useWorkspaceDialogs({ refreshStore });
   const unreadThreadIds = useUnreadThreads(threadRunStatuses, activeThreadId);
+  const shellOverlayOpen = settingsOpen || modelSetupOpen || paletteOpen || cheatSheetOpen || vibeOpen
+    || renameDialog !== null || deleteDialog !== null || batchDeleteDialog !== null
+    || archiveDialog !== null || batchArchiveDialog !== null
+    || workspaceRenameDialog !== null || workspaceDeleteDialog !== null
+    || archiveWorkspaceDialog !== null || remoteRename !== null || remoteWorkspaceRename !== null
+    || appActionResult !== null || pendingAppAction !== null
+    || workspaceDeviceChoice || newChatDeviceChoice || remoteWorkspaceHost !== null;
+  const cancelCouncilStartup = useCouncilStartup(
+    council,
+    peersLaunching,
+    authenticated && !showGate && !shellOverlayOpen && !pendingPrompt && !activeRemote && section === "chat" && centerMode === "thread",
+    setSection,
+  );
+
   // Stable identity: an inline `.filter()` would hand NewConversation a fresh
   // array every render (and this component re-renders on every poll tick),
   // re-firing its workspace-adoption effect.
@@ -967,6 +996,7 @@ function ReadyAppShell({
       // beside them would describe whichever conversation happened to be active
       // before, which is not what the tasks view is about.
       || section === "tasks"
+      || councilActive
       // The apps page is a surface of its own; the context panel would
       // describe whichever conversation was last active.
       || section === "apps";
@@ -1141,6 +1171,7 @@ function ReadyAppShell({
   // user's current binding, the palette and the menu converge on one handler. An
   // id this build does not know is ignored rather than guessed at.
   useTauriEvent<string>("menu-command", (id) => {
+    cancelCouncilStartup();
     if (isCommandId(id))
       runCommand(id);
   });
@@ -1221,6 +1252,7 @@ function ReadyAppShell({
   }, []);
 
   function handleSectionChange(nextSection: ActivitySection) {
+    cancelCouncilStartup();
     if (nextSection === "settings") {
       setSettingsTab("appearance");
       setSettingsOpen(true);
@@ -1264,6 +1296,7 @@ function ReadyAppShell({
   }, []);
 
   function handleSelectThread(thread: StoredThread) {
+    cancelCouncilStartup();
     setSection(thread.mode === "workspace" ? "workspace" : "chat");
     setActiveThreadId(thread.id);
     setCenterMode("thread");
@@ -1277,6 +1310,7 @@ function ReadyAppShell({
 
   /// Open the conversation a task run produced (from the Tasks panel).
   function handleOpenTaskThread(threadId: string) {
+    cancelCouncilStartup();
     const thread = threads.find(candidate => candidate.id === threadId);
     if (thread) {
       handleSelectThread(thread);
@@ -1362,6 +1396,22 @@ function ReadyAppShell({
   function handleCreateAppOnRemote(desktopId: string) {
     saveRemoteComposerDraft(desktopId, "", { text: tApps("createPrompt") });
     startRemoteConversation(desktopId);
+  }
+
+  // Apps page in-page modification on a paired desktop: the host resolves the
+  // app workspace and its bound conversation, then the request joins that
+  // conversation's queue as an ordinary remote prompt. Failures surface as a
+  // toast so a closed modify box never swallows the error.
+  async function handleSendRemoteAppModify(desktopId: string, appId: string, content: string, attachments?: MessageAttachment[]) {
+    try {
+      await sendRemoteAppModify(desktopId, appId, content, attachments);
+    }
+    catch (error) {
+      emitFutureEvent("toast", {
+        message: tApps("modifyFailed", { error: errorMessage(error) }),
+        tone: "error",
+      });
+    }
   }
 
   // Apps page in-page modification composer: an app's directory is its
@@ -1468,6 +1518,18 @@ function ReadyAppShell({
   function handleStartCoachConversation(content: string) {
     return startNewConversation({
       content,
+      mode: "chat",
+      modelId: selectedModelId || defaultAgentModelId,
+      thinkingLevel: selectedThinkingLevel,
+    });
+  }
+
+  // Settings → Providers: when a host CLI (codex/opencode/agy) is missing or
+  // signed out, the button opens a conversation that installs it and signs in.
+  function startCliAdapterSetup(adapter: CliAdapter) {
+    setSettingsOpen(false);
+    return startNewConversation({
+      content: tSettings(`providers.${adapter}.setup.autoPrompt`),
       mode: "chat",
       modelId: selectedModelId || defaultAgentModelId,
       thinkingLevel: selectedThinkingLevel,
@@ -1811,6 +1873,7 @@ function ReadyAppShell({
 
   /** Open a shelved conversation read-only (its banner carries the restore). */
   function handleOpenArchivedThread(thread: StoredThread) {
+    cancelCouncilStartup();
     selectThread(thread);
     setSection(thread.mode === "workspace" ? "workspace" : "chat");
     setCenterMode("thread");
@@ -2173,12 +2236,14 @@ function ReadyAppShell({
     create: handleCreateApp,
     createOnRemote: handleCreateAppOnRemote,
     modify: handleSendAppModify,
+    modifyRemote: handleSendRemoteAppModify,
     toggle: handleToggleLeftPanel,
   });
   appActionsRef.current = {
     create: handleCreateApp,
     createOnRemote: handleCreateAppOnRemote,
     modify: handleSendAppModify,
+    modifyRemote: handleSendRemoteAppModify,
     toggle: handleToggleLeftPanel,
   };
   const handleCreateAppAction = useCallback(() => appActionsRef.current.create(), []);
@@ -2189,6 +2254,11 @@ function ReadyAppShell({
   const handleSendAppModifyAction = useCallback(
     (appId: string, content: string, attachments?: MessageAttachment[]) =>
       appActionsRef.current.modify(appId, content, attachments),
+    [],
+  );
+  const handleSendRemoteAppModifyAction = useCallback(
+    (desktopId: string, appId: string, content: string, attachments?: MessageAttachment[]) =>
+      appActionsRef.current.modifyRemote(desktopId, appId, content, attachments),
     [],
   );
   const handleToggleLeftPanelAction = useCallback(() => appActionsRef.current.toggle(), []);
@@ -2365,6 +2435,8 @@ function ReadyAppShell({
     active: section,
     activeThreadId: centerMode === "new-chat" ? null : activeThreadId,
     appsEnabled: appSettings.appsEnabled,
+    councilEnabled: council.enabled,
+    councilNewBriefs: council.newBriefs,
     remotePeers,
     remoteCatalogs,
     remoteSessionsRemaining,
@@ -2564,18 +2636,11 @@ function ReadyAppShell({
   const recycleStreaming = useMemo(() => streamingThreadIds(threadStreamingStatuses), [threadStreamingStatuses]);
   const recycleActiveRuns = useMemo(() => activeRunThreadIds(threadRunStatuses), [threadRunStatuses]);
   const recycleStopping = stoppingThreadIds();
-  const recycleOverlayOpen = settingsOpen || modelSetupOpen || paletteOpen || cheatSheetOpen || vibeOpen
-    || renameDialog !== null || deleteDialog !== null || batchDeleteDialog !== null
-    || archiveDialog !== null || batchArchiveDialog !== null
-    || workspaceRenameDialog !== null || workspaceDeleteDialog !== null
-    || archiveWorkspaceDialog !== null || remoteRename !== null || remoteWorkspaceRename !== null
-    || appActionResult !== null || pendingAppAction !== null
-    || workspaceDeviceChoice || newChatDeviceChoice || remoteWorkspaceHost !== null;
   useRendererRecycle({
     activeThreadId: activeThread?.id ?? null,
     isMacOS,
     localThreadVisible: centerMode === "thread" && (section === "chat" || section === "workspace") && activeRemote === null,
-    overlayOpen: recycleOverlayOpen,
+    overlayOpen: shellOverlayOpen,
     streamingThreadIds: recycleStreaming,
     activeRunThreadIds: recycleActiveRuns,
     stoppingThreadIds: recycleStopping,
@@ -2682,6 +2747,15 @@ function ReadyAppShell({
             scroll positions, a draft and the mounted transcript all survive
             the trip. One display utility or the other, never both: the winner
             would depend on Tailwind's ordering rather than on this comment. */}
+                  {visiting && !terminalMaximized && (
+                    <div className="cc cc-return">
+                      <button type="button" data-testid="council-return" onClick={() => handleSectionChange("council")}>
+                        <span aria-hidden="true">←</span>
+                        {tCouncil("returnBrief")}
+                      </button>
+                      <small>{council.host}</small>
+                    </div>
+                  )}
                   <div className={terminalMaximized ? "hidden" : "flex min-h-0 min-w-0 flex-1"}>
                     <main ref={centerRef} className="min-w-0 flex-1 bg-surface">
                       {centerMode === "new-chat"
@@ -2718,7 +2792,7 @@ function ReadyAppShell({
                               subscriptionActive={subscriptionActive}
                             />
                           )
-                        : section === "apps"
+                        : section === "apps" || councilActive
                           ? null
                           : section === "skill"
                             ? (
@@ -2954,6 +3028,36 @@ function ReadyAppShell({
                                           onRestoreArchived={handleRestoreThread}
                                         />
                                       )}
+                      {(councilActive || visiting) && authenticated && (
+                        <Suspense fallback={null}>
+                          <CouncilView
+                            parked={visiting}
+                            covered={shellOverlayOpen}
+                            council={council}
+                            workspacePaths={council.target
+                              ? (remoteCatalogs.find(catalog => catalog.desktopId === council.peer?.desktopId)?.workspaces ?? [])
+                                  .filter(workspace => workspace.kind === "user" && !workspace.archived)
+                                  .map(workspace => workspace.path)
+                              : userWorkspaces.filter(workspace => !workspace.archivedAt && !workspace.deletedAt).map(workspace => workspace.path)}
+                            onExit={() => handleSectionChange(activeRemote || activeThread?.mode !== "workspace" ? "chat" : "workspace")}
+                            onSettings={() => {
+                              setSettingsTab("council");
+                              setSettingsOpen(true);
+                            }}
+                            onRemote={() => handleSectionChange("remote")}
+                            onTakeOver={takeOverRemotePeer}
+                            onOpenRemote={(desktopId, sessionId) => {
+                              remember({ desktopId, sessionId });
+                              openRemoteSession(desktopId, sessionId);
+                            }}
+                            onOpenLocal={(thread) => {
+                              remember({ threadId: thread.id, sessionId: thread.agentSessionId! });
+                              selectThread(thread);
+                              handleSelectThread(thread);
+                            }}
+                          />
+                        </Suspense>
+                      )}
                       {appsMounted || section === "apps"
                         ? (
                             <div
@@ -2971,6 +3075,7 @@ function ReadyAppShell({
                                   onCreateApp={handleCreateAppAction}
                                   onCreateAppOnRemote={handleCreateAppOnRemoteAction}
                                   onSendModify={handleSendAppModifyAction}
+                                  onSendRemoteModify={handleSendRemoteAppModifyAction}
                                   onReload={apps.reload}
                                   onToggleLeftPanel={handleToggleLeftPanelAction}
                                   openRequest={appOpenRequest}
@@ -3202,6 +3307,7 @@ function ReadyAppShell({
         />
         <Suspense fallback={null}>
           <SettingsDialog
+            council={council}
             appSettings={appSettings}
             appsSetup={{
               status: appsSetup.status,
@@ -3225,6 +3331,7 @@ function ReadyAppShell({
             onChangeSettings={changeSettings}
             onClose={() => setSettingsOpen(false)}
             onProvidersChanged={() => void refreshAgentModels()}
+            onStartCliSetup={adapter => void startCliAdapterSetup(adapter).catch(() => {})}
             onUpdateSeen={markUpdateSeen}
             open={settingsOpen}
           />

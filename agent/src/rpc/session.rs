@@ -100,6 +100,14 @@ pub fn thinking_budget_for(level: &str) -> i32 {
     }
 }
 
+/// A legacy AGY model reference encodes the thinking level in its suffix.
+fn legacy_agy_level(model: &crate::models::Model, reference: &str) -> Option<String> {
+    if model.provider != crate::llm::agy::PROVIDER || model.base_url != crate::llm::agy::ENDPOINT {
+        return None;
+    }
+    crate::llm::agy::legacy_variant_level(reference, &model.id).map(str::to_owned)
+}
+
 // ─── ServerSession ────────────────────────────────────────────────────────
 
 /// In-memory representation of one agent session.
@@ -1364,6 +1372,12 @@ impl ServerSession {
         // The level this session ran at before the switch: a switch that clamps
         // it is a change clients have to hear about (and that persists).
         let original_level = self.thinking_level.clone();
+        // Legacy AGY references name a combined model/level variant; its suffix
+        // is the requested level and replaces the session's stored level.
+        let requested_level = resolved
+            .as_ref()
+            .and_then(|model_config| legacy_agy_level(model_config, model))
+            .unwrap_or_else(|| self.thinking_level.clone());
         // Construct the selected provider before changing any session state.
         // This keeps the switch atomic from the next run's perspective. Context
         // fit is deliberately NOT checked here: a selector click must not write
@@ -1391,8 +1405,8 @@ impl ServerSession {
         // announces the change to clients.
         let clamped_level = resolved
             .as_ref()
-            .map(|model_config| model_config.clamp_thinking_level(&self.thinking_level))
-            .unwrap_or_else(|| self.thinking_level.clone());
+            .map(|model_config| model_config.clamp_thinking_level(&requested_level))
+            .unwrap_or(requested_level);
         if !clamped_level.is_empty() {
             client = client.with_thinking_level(&clamped_level);
         }
@@ -2187,6 +2201,14 @@ impl ServerSession {
             } else {
                 session.model.clone()
             };
+            let legacy_level = if session.model.is_empty() {
+                None
+            } else {
+                self.model_registry
+                    .read()
+                    .resolve(&session.model)
+                    .and_then(|model| legacy_agy_level(&model, &session.model))
+            };
             let supports_images = self
                 .model_registry
                 .read()
@@ -2252,6 +2274,12 @@ impl ServerSession {
                     // here, so a hydrated session never runs at a level its own
                     // model does not offer.
                     self.thinking_level = self.normalize_thinking_level(tl);
+                }
+                if let Some(level) = legacy_level {
+                    // The combined variant reference remains authoritative when
+                    // the stored level predates the split or was written by an
+                    // older client as the implicit `default`.
+                    self.set_thinking_level(&level);
                 }
                 // NOTE: no session_name fallback here — load_path derives
                 // session.name from this same last session_info entry, so
@@ -3415,6 +3443,82 @@ mod tests {
         session.set_thinking_level("low");
         session.set_model("gpt-4o").unwrap();
         assert_eq!(session.thinking_level, "default");
+    }
+
+    fn agy_test_registry() -> Arc<parking_lot::RwLock<crate::models::Registry>> {
+        let model = crate::models::Model {
+            id: "gemini-helium".into(),
+            name: "Antigravity · Gemini Helium".into(),
+            provider: crate::llm::agy::PROVIDER.into(),
+            base_url: crate::llm::agy::ENDPOINT.into(),
+            api: "openai-completions".into(),
+            reasoning: true,
+            input: vec!["text".into(), "image".into()],
+            output: vec!["text".into()],
+            context_window: 512_000,
+            max_tokens: 65536,
+            declared_output_limit: Some(65536),
+            thinking_levels: vec!["low".into(), "medium".into(), "high".into(), "xhigh".into()],
+            default_thinking_level: Some("high".into()),
+            ..Default::default()
+        };
+        Arc::new(parking_lot::RwLock::new(
+            crate::models::Registry::from_models_and_auth(vec![model], "{}"),
+        ))
+    }
+
+    #[test]
+    fn set_model_migrates_legacy_agy_variant_reference_to_base_and_level() {
+        let mut session = make_test_session("agy-legacy-model");
+        session.model_registry = agy_test_registry();
+        session.set_thinking_level("medium");
+        session.set_model("agy-cli/gemini-helium-xhigh").unwrap();
+        assert_eq!(session.model, "agy-cli/gemini-helium");
+        assert_eq!(session.thinking_level, "xhigh");
+    }
+
+    #[test]
+    fn switch_session_restores_legacy_agy_variant_level() {
+        let cwd = test_workspace();
+        let session_dir = std::path::Path::new(&cwd).join("sessions");
+        let manager = Arc::new(Manager::new(session_dir));
+        let reference = "agy-cli/gemini-helium-xhigh";
+        let info = crate::session::SessionEntry::session_info(
+            serde_json::json!({
+                "cwd": cwd,
+                "model": reference,
+                "thinking_level": "default",
+            }),
+            reference.to_string(),
+            "default".to_string(),
+        );
+        let snapshot = crate::session::Session::snapshot(
+            "agy-legacy-restore".to_string(),
+            cwd.clone(),
+            reference.to_string(),
+            String::new(),
+            String::new(),
+            vec![
+                info,
+                crate::session::SessionEntry::new_user("user", serde_json::json!("hi")),
+            ],
+        );
+        manager.save(&snapshot).unwrap();
+        let mut session = ServerSession::new(
+            "agy-legacy-restore".to_string(),
+            Arc::new(tokio::sync::RwLock::new(Loop::new(
+                Arc::new(EmptyProvider),
+                "mock",
+            ))),
+            manager,
+            &cwd,
+            Arc::new(SseBroadcaster::new()),
+            ApprovalGate::default(),
+            agy_test_registry(),
+        );
+        session.switch_session("agy-legacy-restore").unwrap();
+        assert_eq!(session.model, "agy-cli/gemini-helium");
+        assert_eq!(session.thinking_level, "xhigh");
     }
 
     #[test]

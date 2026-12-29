@@ -12,10 +12,12 @@ import { SettingsRow, Switch } from "./SettingsPrimitives";
 import { useCliAdapter } from "./useCliAdapter";
 
 /** One host-owned switch, whether this page addresses our Agent or a paired one. */
-export function CliAdapterSettings({ adapter, desktopId, onChanged }: {
+export function CliAdapterSettings({ adapter, desktopId, onChanged, onStartSetup }: {
   adapter: CliAdapter;
   desktopId?: string;
   onChanged?: () => void;
+  /** Start a conversation that installs and signs in to this CLI on this computer. */
+  onStartSetup?: (adapter: CliAdapter) => void;
 }) {
   const { t, i18n } = useTranslation("settings");
   const { data, error, pending, failed, reload, change } = useCliAdapter(adapter, desktopId, onChanged);
@@ -53,6 +55,7 @@ export function CliAdapterSettings({ adapter, desktopId, onChanged }: {
                   key={`${desktopId ?? "local"}:${state}`}
                   remote={desktopId !== undefined}
                   state={state}
+                  onStartSetup={onStartSetup}
                   onDone={() => {
                     reload();
                     onChanged?.();
@@ -83,7 +86,13 @@ export function CliAdapterSettings({ adapter, desktopId, onChanged }: {
   );
 }
 
-function CliSetup({ adapter, remote, state, onDone }: { adapter: CliAdapter; remote: boolean; state: string; onDone: () => void }) {
+function CliSetup({ adapter, remote, state, onDone, onStartSetup }: {
+  adapter: CliAdapter;
+  remote: boolean;
+  state: string;
+  onDone: () => void;
+  onStartSetup?: (adapter: CliAdapter) => void;
+}) {
   const { t } = useTranslation("settings");
   const { copy, copiedKey } = useCopyState();
   const [waiting, setWaiting] = useState(false);
@@ -98,6 +107,9 @@ function CliSetup({ adapter, remote, state, onDone }: { adapter: CliAdapter; rem
   const help = login
     ? remote ? "providers.agy.setup.paired" : `providers.${adapter}.setup.local`
     : `providers.${adapter}.state.${state}`;
+  // A paired host runs its CLIs elsewhere, so the local assistant cannot fix it.
+  const canSetupWithAssistant = !remote && onStartSetup !== undefined;
+  const showSignIn = (!remote && adapter !== "opencode") || !login;
 
   async function start() {
     setFailed(false);
@@ -126,15 +138,25 @@ function CliSetup({ adapter, remote, state, onDone }: { adapter: CliAdapter; rem
     <div className="space-y-1.5 py-1">
       <p>{t(help)}</p>
       <div className="flex flex-wrap items-center gap-2">
-        {((!remote && adapter !== "opencode") || !login) && (
-          <Button disabled={waiting} onClick={() => void start()} size="xs" variant={login ? "primary" : "secondary"}>
-            {login ? t(`providers.${adapter}.setup.${waiting ? "waiting" : "signIn"}`) : t("providers.agy.setup.guide")}
-          </Button>
-        )}
-        <Button size="xs" onClick={() => void copy(command)} variant="ghost">
-          <code className="select-text text-ink">{command}</code>
-          {copiedKey ? t("common:copied") : t("providers.agy.setup.copy")}
-        </Button>
+        {canSetupWithAssistant
+          ? (
+              <Button onClick={() => onStartSetup(adapter)} size="xs" variant="primary">
+                {t(`providers.${adapter}.setup.auto`)}
+              </Button>
+            )
+          : (
+              <>
+                {showSignIn && (
+                  <Button disabled={waiting} onClick={() => void start()} size="xs" variant={login ? "primary" : "secondary"}>
+                    {login ? t(`providers.${adapter}.setup.${waiting ? "waiting" : "signIn"}`) : t("providers.agy.setup.guide")}
+                  </Button>
+                )}
+                <Button size="xs" onClick={() => void copy(command)} variant="ghost">
+                  <code className="select-text text-ink">{command}</code>
+                  {copiedKey ? t("common:copied") : t("providers.agy.setup.copy")}
+                </Button>
+              </>
+            )}
       </div>
       {failed && <p role="alert" className="wrap-break-word text-danger">{login ? t(`providers.${adapter}.setup.fallback`) : install}</p>}
     </div>

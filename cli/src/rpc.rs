@@ -45,21 +45,20 @@ fn now_id() -> String {
 /// `None`. The state names are the agent's
 /// (`agent/src/session/run_journal.rs`).
 fn terminal_outcome(events: &[Value]) -> Option<(String, Option<String>)> {
-    let data = events
+    // `parse_stream_event` spreads the agent's `data` payload over the
+    // envelope at the top level (the TS client's shape), so `type`/`state`/
+    // `error`/`reason` sit directly on the event — there is no `data` key.
+    let end = events
         .iter()
         .rev()
-        .filter_map(|event| event.get("data"))
-        .find(|data| data.get("type").and_then(Value::as_str) == Some("agent_end"))?;
-    let state = data
+        .find(|event| event.get("type").and_then(Value::as_str) == Some("agent_end"))?;
+    let state = end
         .get("state")
         .and_then(Value::as_str)
         .unwrap_or("completed")
         .to_string();
-    let incomplete = data.get("reason").and_then(Value::as_str) == Some("incomplete");
-    let error = data
-        .get("error")
-        .and_then(Value::as_str)
-        .map(str::to_string);
+    let incomplete = end.get("reason").and_then(Value::as_str) == Some("incomplete");
+    let error = end.get("error").and_then(Value::as_str).map(str::to_string);
     let failed = matches!(
         state.as_str(),
         "error" | "incomplete" | "cancelled" | "cancelled_before_start" | "interrupted_by_restart"
@@ -2636,19 +2635,20 @@ mod tests {
 
     /// The terminal record decides the exit status: a run the agent ended with
     /// `state="error"` used to print nothing and exit 0.
+    ///
+    /// The events have the shape `parse_stream_event` really emits: the agent's
+    /// `data` payload spread over the envelope at the top level, no `data` key.
     #[test]
     fn terminal_outcome_reports_only_failures() {
-        let end = |data: serde_json::Value| json!({ "type": "agent_end", "data": data });
-
         assert_eq!(
-            terminal_outcome(&[end(json!({"type": "agent_end", "state": "completed"}))]),
+            terminal_outcome(&[json!({"type": "agent_end", "state": "completed"})]),
             None
         );
-        let (state, reason) = terminal_outcome(&[end(json!({
+        let (state, reason) = terminal_outcome(&[json!({
             "type": "agent_end",
             "state": "error",
             "error": "provider refused"
-        }))])
+        })])
         .expect("an error run is a failure");
         assert_eq!(state, "error");
         assert_eq!(reason.as_deref(), Some("provider refused"));
@@ -2659,18 +2659,17 @@ mod tests {
             "interrupted_by_restart",
             "cancelled_before_start",
         ] {
-            let (reported, _) =
-                terminal_outcome(&[end(json!({ "type": "agent_end", "state": state }))])
-                    .unwrap_or_else(|| panic!("{state} must be reported"));
+            let (reported, _) = terminal_outcome(&[json!({ "type": "agent_end", "state": state })])
+                .unwrap_or_else(|| panic!("{state} must be reported"));
             assert_eq!(reported, state);
         }
 
         // A `completed` whose stream was cut short says so.
-        let (state, reason) = terminal_outcome(&[end(json!({
+        let (state, reason) = terminal_outcome(&[json!({
             "type": "agent_end",
             "state": "completed",
             "reason": "incomplete"
-        }))])
+        })])
         .expect("an incomplete stream is a failure");
         assert_eq!(state, "completed");
         assert_eq!(reason.as_deref(), Some("stream incomplete"));
@@ -2678,9 +2677,58 @@ mod tests {
         // No terminal record at all is not a failure claim.
         assert_eq!(terminal_outcome(&[]), None);
         assert_eq!(
-            terminal_outcome(&[json!({"type": "text", "data": {"type": "text"}})]),
+            terminal_outcome(&[json!({"type": "text_chunk", "text": "hi"})]),
             None
         );
+    }
+
+    /// End-to-end through the real stream parser and `RunClient::run`: a run
+    /// whose `agent_end` carries `state="error"` must fail (so the CLI exits
+    /// non-zero), while a clean `completed` still succeeds.
+    #[tokio::test]
+    async fn run_returns_err_for_error_agent_end_and_ok_for_completed() {
+        let _guard = crate::test_env::lock_env().await;
+        let _home = crate::test_env::EnvGuard::temp_home();
+
+        let mut failing = fresh_run_agent();
+        failing.events = vec![
+            stream_event("error", "{\"error\":\"dns lookup failed\"}"),
+            stream_event(
+                "agent_end",
+                "{\"type\":\"agent_end\",\"state\":\"error\",\"error\":\"provider refused\"}",
+            ),
+        ];
+        let addr = spawn_mock(failing).await;
+        let client = RunClient::new(&addr);
+        let (out, _cap) = Output::memory();
+        let config = RunConfig {
+            mode: "text".to_string(),
+            auto_title: false,
+            ..run_config("hello")
+        };
+        let error = client
+            .run(&config, &out)
+            .await
+            .expect_err("an error run must not exit 0");
+        assert!(error.contains("ended error"), "{error}");
+        assert!(error.contains("provider refused"), "{error}");
+
+        let mut clean = fresh_run_agent();
+        clean.events = vec![
+            stream_event("text_chunk", "{\"text\":\"answer\"}"),
+            stream_event(
+                "agent_end",
+                "{\"type\":\"agent_end\",\"state\":\"completed\"}",
+            ),
+        ];
+        let addr = spawn_mock(clean).await;
+        let client = RunClient::new(&addr);
+        let (out, _cap) = Output::memory();
+        let result = client
+            .run(&config, &out)
+            .await
+            .expect("a clean completed run is Ok");
+        assert_eq!(result.text, "answer");
     }
 
     #[tokio::test]

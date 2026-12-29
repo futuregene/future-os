@@ -1074,9 +1074,10 @@ async fn quit(
                 }
                 "/worktree" | "/worktree " => {
                     let cwd = live.data(frame).session.cwd;
+                    let cli = live.worktree_cli();
                     let result = tokio::task::spawn_blocking(move || {
                         crate::worktree::probe_repo(
-                            &crate::worktree::GitCli::default(),
+                            &cli,
                             &cwd,
                             std::env::current_dir().ok().as_deref(),
                         )
@@ -1151,9 +1152,10 @@ async fn quit(
             if let Some(branch) = command.trim().strip_prefix("/worktree new ") {
                 let cwd = live.data(frame).session.cwd;
                 let branch = branch.to_string();
+                let cli = live.worktree_cli();
                 let created = tokio::task::spawn_blocking(move || {
                     crate::worktree::create_worktree(
-                        &crate::worktree::GitCli::default(),
+                        &cli,
                         &cwd,
                         std::env::current_dir().ok().as_deref(),
                         &branch,
@@ -6213,6 +6215,8 @@ mod driver_tests {
         async fn the_worktree_verbs_plan_create_and_refuse_a_second_copy() {
             let repo = super::workspace_panel::repo_with_two_commits();
             let mut driver = Driver::attach_conversation_in(repo.path()).await;
+            // Clipboard and missing-tool fixtures replace PATH during this test.
+            driver.live.worktree_git = Some(crate::test_env::absolute_tool("git"));
             assert!(!driver.command("/worktree").await, "/worktree left");
             assert_eq!(driver.workbench.overlay, Some(Overlay::Worktree));
             assert!(
@@ -7237,17 +7241,13 @@ mod driver_tests {
         /// each one carries the refusal into its own surface: `/worktree` on the
         /// notice row with its box opened, `d` as the review box's own error.
         ///
-        /// `git` is spawned **by name**, so the refusal is a `PATH` with no
-        /// `git` on it — which is the `Ok(Err(..))` arm (the tool could not be
-        /// started), not the `Err(..)` join arm that only a panicking closure
-        /// reaches.
-        #[allow(clippy::await_holding_lock)]
+        /// A missing executable exercises `Ok(Err(..))` (the tool could not be
+        /// started), not the `Err(..)` join arm of a panicking closure.
         #[tokio::test]
         async fn a_repository_read_that_failed_reaches_its_panel() {
-            let _env = a_peer_may_not_swap_the_environment();
             let empty = tempfile::tempdir().expect("tempdir");
             let mut driver = Driver::attach_conversation().await;
-            let _path = crate::test_env::EnvVarGuard::set("PATH", empty.path());
+            driver.live.worktree_git = Some(empty.path().join("git"));
 
             assert!(!driver.command("/worktree").await, "/worktree left the app");
             let notice = driver

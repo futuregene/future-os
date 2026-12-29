@@ -3,7 +3,7 @@
 > [中文](agent-supervision.zh-CN.md)
 >
 > Design date: 2026-10-21. Source baseline: `a91fcf0ec`.
-> Status: **P1 landed; D6 landed and then reversed by D11 (2026-10-25: the TUI is attach-only and never starts or restarts the Agent).** The supervisor, `Busy` yielding, bounded waiting, the breaker, the Agent-triggered continuation, and headless/desktop wiring remain; [§7.6](#76-reversal-d11--the-tui-stops-hosting-2026-10-25) records the reversal. Product decisions still open are listed in [§2](#2-approved-design-vs-product-decisions), open items in [§12](#12-open-questions) and the measurements in [§13](#13-measured-behaviour).
+> Status: **P1 landed; D6 landed and then reversed by D11 (2026-10-25: the TUI is attach-only and never starts or restarts the Agent).** The supervisor, `Busy` yielding, bounded waiting, the breaker and headless/desktop wiring remain. Restart does **not** resume interrupted work (§9.1); [§7.6](#76-reversal-d11--the-tui-stops-hosting-2026-10-25) records the reversal. Product decisions still open are listed in [§2](#2-approved-design-vs-product-decisions), open items in [§12](#12-open-questions) and the measurements in [§13](#13-measured-behaviour).
 
 Two entry points can bring an Agent up: `future agent` and `future host` (and the desktop window, which embeds the same host). A third, `future tui`, is now a pure client — it attaches or reports what to start. The entries that do host all honour the same instance lock, but **who owns the Agent and what happens when it dies** still needed one shared answer; that layer is what this document adds. It changes neither the instance lock, the storage format, nor the RPC contract.
 
@@ -43,15 +43,7 @@ delay it. A crash during cancellation, a stop racing
 system finalization, or a stop during the startup delay cannot resurrect that work.
 A refused continuation never falls back to a new prompt.
 
-Recovery inspects authoritative tool records before their in-memory repair. A complete
-file write is verified only by a byte-for-byte match and is not written again. Missing
-results, cancelled/timed-out commands and partial failures cannot prove non-execution.
-Unverifiable operations hold the original run as interrupted with its reason in existing
-run error information; no model request is made to blindly continue. Subsequent manual
-and remote prompts retain the mutation fence while reads remain available. Arbitrary
-shell effects and unverifiable edits stay held; a model assertion cannot clear the fence.
-Automatic continuation also rejects identical recorded mutation operations using
-canonical tool/argument fingerprints, even with a new tool-call ID.
+The 2026-10-25 reversal removed automatic continuation and its mutation fence together. Repairing the service does not resend a prompt or retry a tool. Section 9.1 records the old design and why it was removed.
 
 Local and headless hosts and remote conversations share this Agent policy; mobile and
 Peer clients sync the outcome rather than creating another continuation executor.

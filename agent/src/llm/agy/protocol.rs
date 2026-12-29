@@ -227,20 +227,6 @@ impl Prompt {
     }
 }
 
-pub(super) fn check_init<'a>(hello: &'a Value, model: &str, agent: &str) -> Result<&'a str> {
-    let init = &hello["init"];
-    ensure!(
-        hello["event"] == "init"
-            && init["model"] == model
-            && init["agent"] == agent
-            && init["permission_mode"] == "strict",
-        "unexpected model, agent or permissions; recheck Antigravity CLI"
-    );
-    hello["conversation_id"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .context("missing conversation ID")
-}
 pub(super) fn diagnostic(result: &Value) -> &'static str {
     let msg = result["error"]
         .as_str()
@@ -263,31 +249,6 @@ pub(super) fn diagnostic(result: &Value) -> &'static str {
     } else {
         "incomplete agy generation; check CLI login and model availability"
     }
-}
-fn usage(v: &Value) -> Result<Usage> {
-    let count = |k: &str| {
-        v[k].as_i64()
-            .filter(|n| *n >= 0)
-            .context("invalid agy usage")
-    };
-    let input = count("input_tokens")?;
-    let output = count("output_tokens")?;
-    let cached = count("cache_read_tokens")?;
-    let thinking = count("thinking_tokens")?;
-    ensure!(
-        thinking <= output && input.checked_add(output) == Some(count("total_tokens")?),
-        "inconsistent agy usage"
-    );
-    // In agy 1.6.3 cache reads are separate, whereas thinking is included.
-    let prompt = input.checked_add(cached).context("input overflow")?;
-    Ok(Usage {
-        prompt_tokens: prompt,
-        completion_tokens: output,
-        total_tokens: prompt.checked_add(output).context("usage overflow")?,
-        cache_read_tokens: Some(cached),
-        reasoning_tokens: Some(thinking),
-        ..Default::default()
-    })
 }
 #[derive(Default)]
 pub(super) struct Reply {
@@ -313,16 +274,6 @@ impl Reply {
         }
         events
     }
-    pub fn step(&mut self, step: &Value, tools: bool) -> Result<Vec<Event>> {
-        ensure!(
-            step["step_type"] != "tool" && step.get("tool_info").is_none(),
-            "unexpected native tool step"
-        );
-        if step["step_type"] != "agent_response" {
-            return Ok(vec![]);
-        }
-        self.delta(step["text_delta"].as_str().unwrap_or_default(), tools)
-    }
     pub fn delta(&mut self, delta: &str, tools: bool) -> Result<Vec<Event>> {
         ensure!(self.text.len() + delta.len() <= MAX_FRAME, "reply too long");
         self.text.push_str(delta);
@@ -336,37 +287,6 @@ impl Reply {
             return Ok(vec![]);
         }
         Ok(self.emit())
-    }
-    pub fn finish(
-        &mut self,
-        result: &Value,
-        prompt: &Prompt,
-        turn: u64,
-        previous: &mut Usage,
-    ) -> Result<Vec<Event>> {
-        ensure!(
-            result["status"] == "SUCCESS" && result["num_turns"] == turn,
-            "{}",
-            diagnostic(result)
-        );
-        let total = usage(&result["usage"])?;
-        let usage = delta_usage(&total, previous)?;
-        *previous = total;
-        let text = result["response"]
-            .as_str()
-            .filter(|t| !t.trim().is_empty())
-            .context("empty reply")?;
-        ensure!(
-            text.starts_with(&self.text[..self.sent]),
-            "final reply does not match stream"
-        );
-        let reason = match result["finished_reason"].as_str() {
-            None | Some("stop") => FinishReason::Stop,
-            Some("max_tokens" | "length") => FinishReason::Length,
-            _ => anyhow::bail!("incomplete agy response"),
-        };
-        self.text = text.to_owned();
-        self.complete(prompt, reason, usage)
     }
     pub fn end_before_tool(&self, batch: &mut Vec<Event>) {
         if self.sent > 0 {
@@ -402,34 +322,4 @@ impl Reply {
         });
         Ok(events)
     }
-}
-
-fn delta_usage(now: &Usage, prev: &Usage) -> Result<Usage> {
-    let diff = |a: i64, b: i64| {
-        a.checked_sub(b)
-            .filter(|v| *v >= 0)
-            .context("agy cumulative usage regressed")
-    };
-    let prompt_tokens = diff(now.prompt_tokens, prev.prompt_tokens)?;
-    let completion_tokens = diff(now.completion_tokens, prev.completion_tokens)?;
-    let read = diff(
-        now.cache_read_tokens.unwrap_or_default(),
-        prev.cache_read_tokens.unwrap_or_default(),
-    )?;
-    let thinking = diff(
-        now.reasoning_tokens.unwrap_or_default(),
-        prev.reasoning_tokens.unwrap_or_default(),
-    )?;
-    ensure!(
-        read <= prompt_tokens && thinking <= completion_tokens,
-        "invalid agy usage delta"
-    );
-    Ok(Usage {
-        prompt_tokens,
-        completion_tokens,
-        total_tokens: diff(now.total_tokens, prev.total_tokens)?,
-        cache_read_tokens: Some(read),
-        reasoning_tokens: Some(thinking),
-        ..Default::default()
-    })
 }

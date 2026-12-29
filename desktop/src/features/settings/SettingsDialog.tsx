@@ -2,8 +2,10 @@ import type { FutureBalanceStatus, FutureSessionStatus } from "../../components/
 import type { UpdateStatus } from "../../components/layout/hooks/useUpdateChecker";
 import type { AgentModelOption } from "../../integrations/agent/agentClient";
 import type { AppSettings } from "../../integrations/storage/appSettings";
+import type { Council } from "../council/useCouncil";
 import type { AppsSetupView } from "./AppsPage";
 import type { SettingsEntry } from "./settingsIndex";
+import type { CliAdapter } from "./useCliAdapter";
 import { Boxes, FlaskConical, HardDrive, Info, Keyboard, MessageSquareText, MousePointer2, Palette, PanelsTopLeft, Puzzle, RefreshCw, RotateCcw, ShieldCheck, Sparkles, UserRound, UserRoundGroup } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -11,6 +13,8 @@ import { Overlay } from "../../components/ui/Overlay";
 import { TextInput } from "../../components/ui/TextInput";
 import { useBuildInfo } from "../../integrations/tauri/useBuildInfo";
 import { cn } from "../../lib/cn";
+import { CouncilIcon } from "../council/CouncilIcon";
+import { CouncilSettings } from "../council/CouncilSettings";
 import { AboutPage } from "./AboutPage";
 import { AccountPage } from "./AccountPage";
 import { AppearancePage } from "./AppearancePage";
@@ -30,7 +34,7 @@ import { StoragePage } from "./StoragePage";
 import { useUnsavedGuardHost } from "./unsavedGuard";
 import { UpdatePage } from "./UpdatePage";
 
-export type SettingsTab = "appearance" | "shortcuts" | "permission" | "reply" | "storage" | "providers" | "models" | "fusion" | "skills" | "apps" | "computerUse" | "account" | "update" | "about" | "reset" | "environment";
+export type SettingsTab = "appearance" | "shortcuts" | "permission" | "reply" | "storage" | "providers" | "models" | "fusion" | "skills" | "apps" | "council" | "computerUse" | "account" | "update" | "about" | "reset" | "environment";
 
 // `devOnly` items are only shown on non-release builds.
 const NAV_GROUPS = [
@@ -55,6 +59,7 @@ const NAV_GROUPS = [
       { icon: Sparkles, labelKey: "dialog.tabs.models", value: "models" as const },
       { icon: Puzzle, labelKey: "dialog.tabs.skills", value: "skills" as const },
       { icon: PanelsTopLeft, labelKey: "dialog.tabs.apps", value: "apps" as const },
+      { icon: CouncilIcon, labelKey: "dialog.tabs.council", value: "council" as const },
       { icon: MousePointer2, labelKey: "dialog.tabs.computerUse", value: "computerUse" as const },
       { icon: UserRoundGroup, labelKey: "dialog.tabs.fusion", value: "fusion" as const },
     ],
@@ -88,6 +93,7 @@ const TAB_TITLE_KEYS: Record<SettingsTab, string> = {
   providers: "dialog.tabs.providers",
   skills: "dialog.tabs.skills",
   apps: "dialog.tabs.apps",
+  council: "dialog.tabs.council",
   computerUse: "dialog.tabs.computerUse",
   environment: "dialog.tabs.environment",
   reset: "dialog.tabs.reset",
@@ -106,6 +112,7 @@ function normalizeTab(value: string): SettingsTab {
 
 export function SettingsDialog({
   appSettings,
+  council,
   cachedUpdateStatus,
   cachedUpdateCheckedAt,
   futureBalance,
@@ -121,11 +128,13 @@ export function SettingsDialog({
   onChangeSettings,
   onClose,
   onProvidersChanged,
+  onStartCliSetup,
   appsSetup,
   onUpdateSeen,
   open,
 }: {
   appSettings: AppSettings;
+  council?: Council;
   /** Cached update-check result from the background checker. */
   cachedUpdateStatus?: UpdateStatus | null;
   /** When `cachedUpdateStatus` was produced (epoch ms). */
@@ -148,6 +157,8 @@ export function SettingsDialog({
   onClose: () => void;
   /** Refresh the available model list after a provider mutation. */
   onProvidersChanged?: () => void;
+  /** Start a conversation that installs and signs in to a host CLI (codex/opencode/agy). */
+  onStartCliSetup?: (adapter: CliAdapter) => void;
   /** The apps switch's server side: runtime, skill and starter apps. */
   appsSetup?: AppsSetupView;
   /** Called when the user navigates to the "Check for updates" tab. */
@@ -324,6 +335,9 @@ export function SettingsDialog({
                   />
                 )
               : null}
+            {tab === "council" && (council && futureSessionStatus === "authenticated"
+              ? <CouncilSettings council={council} />
+              : <p className="text-sm text-ink-soft">{t("council:signIn")}</p>)}
             {tab === "permission"
               ? (
                   <PermissionPage
@@ -408,6 +422,7 @@ export function SettingsDialog({
                     onOpenAccount={() => setTab("account")}
                     onProvidersChanged={onProvidersChanged}
                     onRefreshFutureAuth={onRefreshFutureAuth}
+                    onStartCliSetup={onStartCliSetup}
                   />
                 )
               : null}

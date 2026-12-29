@@ -143,6 +143,20 @@ describe("a conversation the panel asked for", () => {
     // The message is the failure's, not a generic one, and it is staged for the thread.
     expect(toasts[0]!.message).toContain("store is locked");
     expect(hook.current.pendingPrompt).toMatchObject({ content: "first message", targetThreadId: "t_new" });
+    expect(hook.current.pendingPrompt).not.toHaveProperty("computerUseEnabled");
+    hook.unmount();
+  });
+
+  it("keeps the new-conversation Computer Use opt-in for the send that creates the session", async () => {
+    const hook = mount();
+    await act(async () => {
+      await hook.current.startNewConversation({ ...start, computerUseEnabled: true });
+    });
+    expect(hook.current.pendingPrompt).toMatchObject({
+      computerUseEnabled: true,
+      content: "first message",
+      targetThreadId: "t_new",
+    });
     hook.unmount();
   });
 });

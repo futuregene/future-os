@@ -1,5 +1,7 @@
 # Plan: optional "smart skill recommendation" (desktop / TUI / mobile)
 
+> **Current behaviour:** skill recommendations default to off on a fresh desktop installation. The TUI no longer maintains a recommendation switch or daily budget. Client lists and defaults below are historical. See [Settings](../../wiki/en/Settings.md).
+
 > **Historical document — the plan is implemented; kept as a record of the design decisions taken at
 > the time.** How the delivery differed: it landed on one branch (`feat/skill-reco-ui`) rather than
 > the five PRs suggested here; recommendation went into the agent as a single RPC (option A below);
