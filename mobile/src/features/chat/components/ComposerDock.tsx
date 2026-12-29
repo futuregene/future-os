@@ -714,6 +714,9 @@ function ComposerDockView({
             onOpenQueueChoice={() => setQueueChoiceOpen(true)}
           />
         </View>
+        <Text style={styles.aiDisclaimer} testID="composer-ai-disclaimer">
+          {t("chat.aiDisclaimer")}
+        </Text>
       </View>
       <SkillDetailsDialog onClose={() => setSkillDetails(null)} skill={skillDetails} />
       {/* One sheet, two sources. The draft's chip and a queued row's chip both
