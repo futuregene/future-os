@@ -19,7 +19,6 @@ import { RecentDecisions } from "./DecisionHistory";
 import { Generating } from "./Discovery";
 import { EntryDetail, Receipts, ResultPage } from "./Entries";
 import { owner } from "./navigation";
-import { runningSessions } from "./orbitState";
 import { chatKey } from "./outbox";
 import { ProjectDetail, Projects, SessionDetail } from "./Projects";
 import { currentEntry } from "./proof";
@@ -285,7 +284,7 @@ function Surface({ council, parked = false, covered, workspacePaths = [], onExit
     desk.chat = () => navigate("chat");
   }
   const tabs = [["chat", MessageCircle], ["today", ListTodo], ["projects", Folder], ["results", Package], ["running", Orbit]] as const;
-  const running = desk && runningSessions(desk.board);
+  const running = desk?.board.running;
   const orbit = desk && tab === "running" && <Running desk={desk} sessions={running} visible={visible && !detail && !guiding && !council.settings} />;
   return (
     <div

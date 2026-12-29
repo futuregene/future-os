@@ -306,6 +306,30 @@ it("does not offer history paging for an empty Results tab", async () => {
   expect(element(".cc-outcomes").textContent).not.toContain("this page");
 });
 
+it("keeps the running badge across results pages and paints the orbit before the home read returns", async () => {
+  view.moreHistory = true;
+  const session = view.sessions[0]!;
+  view.runningSessionIds = [session.id];
+  await render();
+  await click(en.results);
+  view.sessions = [];
+  view.runningSessionIds = [];
+  view.partial = true;
+  view.readIncomplete = false;
+  await act(async () => latest().show(element("[data-results-end]")));
+  expect(board.snapshot?.historyPage).toBe(1);
+  expect(element(".cc-orbit-count")?.textContent).toBe("1");
+  let release!: () => void;
+  ipc.mockImplementationOnce(() => new Promise((resolve) => {
+    release = () => resolve(structuredClone(view));
+  }));
+  await tap("nav [data-tip=activity]");
+  expect(element(".cc-planet")?.textContent).toBe(session.title);
+  await act(async () => release());
+  expect(element(".cc-orbit-core b").textContent).toBe("0");
+  expect(element(".cc-orbit-count")).toBeNull();
+});
+
 it("keeps quick history reads silent and signals a slow results page until it arrives", async () => {
   view.moreHistory = true;
   await render();
