@@ -77,7 +77,7 @@ Try “Make a weekend camping checklist, grouped by purpose.” You don’t have
 - **Automatic routing:** A configured local model can look up project details, conversation excerpts and shareable memory. Otherwise, an authorized Decider can use the cleaned request, project names and conversation titles for account credits. With neither available, Council uses explicit wording and matches project names. Say “just save a note”, “just discuss” or “don’t change anything yet” to limit the action. If a decision is unclear, edit the saved draft and send again.
 - **Specific requirements?** Include them in your request or add completion criteria in the options. Check the recipients and titles before sharing references across projects.
 
-- **Projects → New project** only needs a name. Add a goal and use **Find related conversations** to look for earlier unassigned work. Starting a new search replaces unconfirmed suggestions.
+- **Projects → New project** only needs a name. On desktop, select **Edit project agreement** at the top right of the project page to add a goal or description. With automatic filing on, the work computer checks for matches in the background. Desktop shows **Find related conversations** only when automatic filing is off. A manual search replaces unconfirmed suggestions.
 - The project overview shows frequently used workstreams, assignment and delivery counts, and recent work or ideas. Open a loaded source to check it. Global scans suggest just a few recurring themes supported by multiple conversations, or none. Workstreams are filters: one conversation can appear in several. Manual selections, including none, take priority until you restore automatic assignment.
 
 ### What gets filed automatically?

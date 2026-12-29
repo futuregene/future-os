@@ -2,7 +2,7 @@ import type { CouncilProject } from "@future-os/remote-protocol";
 import type { Desk } from "./navigation";
 import { ChevronRight, Folder } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { owner, projectStreams } from "./navigation";
+import { owner } from "./navigation";
 import { Confirm } from "./Shared";
 
 interface ProjectProps {
@@ -12,20 +12,18 @@ interface ProjectProps {
 
 // Only quote a title that resolves to one current source. Do not fill gaps
 // from the last conversation, project memory, working directory or message body.
-function portrait({ desk, project }: ProjectProps) {
+function recentSources({ desk, project }: ProjectProps) {
   const { entries } = desk.board.snapshot;
   const { id, portrait: profile } = project;
   const work = entries.filter(entry => entry.projectId === id && !entry.folded && !entry.sourceId && (entry.kind === "work" || entry.kind === "idea")
     && (!entry.sessionId || owner(desk.board, entry.sessionId)?.id === id));
   const recent = profile?.recent ?? work.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
-  const sources = recent.slice(0, 3).flatMap((source) => {
+  return recent.slice(0, 3).flatMap((source) => {
     const entry = work.find(item => item.id === source.id && item.title === source.title);
     if (!entry?.title.trim() || entries.filter(item => item.id === source.id).length !== 1)
       return [];
     return [entry];
   });
-  const focus = profile?.focus ?? projectStreams(project).streams.filter(stream => stream.members.size).map(stream => stream.name);
-  return { sources, focus: [...new Set(focus)].slice(0, 3) };
 }
 
 export function ProjectCard({ desk, project }: ProjectProps) {
@@ -46,14 +44,16 @@ export function ProjectCard({ desk, project }: ProjectProps) {
 
 export function ProjectSources({ desk, project }: ProjectProps) {
   const { t } = useTranslation("council");
-  const { sources, focus } = portrait({ desk, project });
+  const sources = recentSources({ desk, project });
   if (!project.portrait && !sources.length)
     return null;
   return (
     <section className="cc-project-sources">
       {project.portrait && (
         <small>
-          {[t("portrait.work", { n: project.portrait.workCount }), t("outputCount", { n: project.portrait.delivered }), ...focus].join(" · ")}
+          {t("portrait.work", { n: project.portrait.workCount })}
+          {" · "}
+          {t("outputCount", { n: project.portrait.delivered })}
         </small>
       )}
       {!!sources.length && <h3>{t("portrait.recent")}</h3>}

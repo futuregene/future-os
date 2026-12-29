@@ -19,3 +19,9 @@
 .cc .cc-project-list :is(p, .cc-focus-tags, .cc-recent-title) { display: none; }
 .cc .cc-unassigned { margin-top: .85rem; }
 .cc .cc-unassigned summary { font-weight: 550; }
+.cc .cc-project-form { padding-block: 1rem; border-block: 1px solid var(--cc-line); }
+.cc .cc-project-form > label { display: grid; grid-template-columns: minmax(5rem, 15%) 1fr; align-items: baseline; }
+@media (max-width: 600px) {
+  .cc .cc-project-heading h1 { flex-basis: 100%; }
+  .cc .cc-project-form > label { grid-template-columns: 1fr; }
+}

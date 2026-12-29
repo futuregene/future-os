@@ -1898,12 +1898,17 @@ describe("projects, delivered work and care", () => {
     await tap(".cc-detail > .cc-item:nth-of-type(2)");
     expect(find(".cc-brief h1").textContent).toBe(local.sessions[0]!.question!.title);
     await click("Back");
-    const form = ".cc-detail > details:last-of-type";
-    await tap(`${form} summary`);
-    await change(`${form} textarea`, "Autumn issue");
-    await tap(`${form} input`);
+    const edit = button(en.editProject);
+    expect(edit.closest(".cc-row")?.querySelector("h1")?.textContent).toBe(local.projects[0]!.name);
+    expect(edit.getAttribute("aria-expanded")).toBe("false");
+    await click(en.editProject);
+    expect(edit.getAttribute("aria-expanded")).toBe("true");
+    await change(".cc-detail form textarea", "Autumn issue");
+    await tap(".cc-detail form input");
     await click("Save");
     expect(mutations()[0]!.input).toMatchObject({ op: "saveProject", id: "issue", revision: 2, paused: true, name: "Autumn issue" });
+    expect(edit.getAttribute("aria-expanded")).toBe("false");
+    expect(container.querySelector(".cc-detail form")).toBeNull();
     expect(find(".cc-status").textContent).not.toContain(en.receipt.saved);
     await tap(".cc-detail > div > .cc-item:last-child");
     expect(find(".cc-detail > small").textContent).toContain(local.projects[0]!.name);
@@ -1911,6 +1916,23 @@ describe("projects, delivered work and care", () => {
     expect(mutations()).toHaveLength(1);
     await click(local.sessions[0]!.question!.title);
     expect(find(".cc-brief").textContent).toContain("printer sent two quotes");
+  });
+
+  it("keeps a rejected agreement draft open and discards it on cancel", async () => {
+    await render();
+    await click(en.projects);
+    await openProject();
+    await click(en.editProject);
+    const name = ".cc-detail form textarea";
+    await change(name, "Autumn issue");
+    send = async (view, input) => ({ ...view, receipt: { requestId: input.requestId, status: "rejected" } });
+    await click(en.save);
+    expect(find<HTMLTextAreaElement>(name).value).toBe("Autumn issue");
+    await click(en.cancel);
+    expect(container.querySelector(name)).toBeNull();
+    await click(en.editProject);
+    expect(find<HTMLTextAreaElement>(name).value).toBe(local.projects[0]!.name);
+    expect(mutations()).toHaveLength(1);
   });
 
   it("puts project deletion beside the title and removes a project with history when the host allows it", async () => {
@@ -4147,6 +4169,20 @@ describe("history discovery", () => {
     expect(mutations()).toHaveLength(3);
   });
 
+  it("leaves filing to the host without a manual search row or a rescan on project open", async () => {
+    local.decider = { enabled: true, revision: 2 };
+    local.autoOrganize = true;
+    local.discovery = scan("ready");
+    await openProjects();
+    const initial = scans();
+    await openProject();
+    await click(en.refresh);
+    expect(find(".cc-detail").textContent).not.toContain(en.manual.find);
+    expect(container.querySelector(".cc-related")).toBeNull();
+    expect(scans()).toEqual(initial);
+    expect(mutations()).toEqual([]);
+  });
+
   it("does not expose new actions to older hosts and respects pause, revision, automatic filing and read-only state", async () => {
     await openProjects();
     expect(container.querySelector(".cc-new-project")).toBeNull();
@@ -4158,7 +4194,9 @@ describe("history discovery", () => {
     await change(host, peerKey(device));
     await click(en.projects);
     await openProject(remote.projects[0]);
-    expect(find(".cc-related").textContent).toContain(en.manual.automatic);
+    expect(container.querySelector(".cc-related")).toBeNull();
+    remote.autoOrganize = false;
+    await click(en.refresh);
     await click(en.manual.find);
     expect(find(".cc-related").textContent).toContain(en.scan.notice);
     remote.projects[0]!.revision++;
