@@ -17,7 +17,7 @@ export function splitTaskPrompt(text: string) {
     return null;
   const header = text.slice(marker.length, start);
   const match = /^task: (.+) \| id: (tsk_[\w-]+) \| prompt-version: \d+\nrun: kind=(?:main|manual|chain)[^\n]*\ntrigger: .+\nrun settings: .+$/.exec(header);
-  if (!match)
+  if (!match?.[1] || !match[2])
     return null;
   return {
     name: match[1],
