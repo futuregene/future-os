@@ -5,6 +5,8 @@ use crate::council::{reviewer, CONFLICT, SCOPE};
 use serde::de::{self, MapAccess, Visitor};
 
 #[cfg(test)]
+mod benchmark;
+#[cfg(test)]
 mod tests;
 
 const MAX_INPUT: usize = 96 * 1024;
@@ -356,15 +358,7 @@ async fn complete(
     stopped.then_some(text).ok_or_else(|| UNAVAILABLE.into())
 }
 
-pub(super) async fn discover(
-    who: &Account,
-    generation: &str,
-    revision: i64,
-    selected_model: Option<&str>,
-    docs: &[planner::Input],
-    review: Review,
-) -> Result<(planner::Plan, &'static str)> {
-    check(who, generation, revision).await?;
+fn request_rows(docs: &[planner::Input]) -> (Vec<&planner::Input>, Vec<Value>, usize) {
     let mut selected = Vec::new();
     let mut rows = Vec::new();
     let mut size = 2;
@@ -378,6 +372,40 @@ pub(super) async fn discover(
             selected.push(doc);
         }
     }
+    (selected, rows, size)
+}
+
+fn proposal(text: &str, selected: &[&planner::Input], review: &Review) -> Option<planner::Plan> {
+    let mut plan = decode(text, selected)?;
+    supplement_workspaces(&mut plan, selected, review);
+    reuse_names(&mut plan.groups, &review.existing);
+    plan.groups.retain(|g| {
+        !review.reserved.contains(&cluster::product_key(&g.name))
+            || review.existing.iter().any(|p| p.name == g.name)
+    });
+    Some(plan)
+}
+
+fn fallback(local: Vec<cluster::Document>, review: Review) -> planner::Plan {
+    let mut baseline = local_plan(local, &review.reserved);
+    baseline
+        .groups
+        .retain(|g| !review.reserved.contains(&cluster::product_key(&g.name)));
+    let mut plan = planner::Plan::default();
+    matching::add_new(&mut plan, baseline, &review.existing);
+    plan
+}
+
+pub(super) async fn discover(
+    who: &Account,
+    generation: &str,
+    revision: i64,
+    selected_model: Option<&str>,
+    docs: &[planner::Input],
+    review: Review,
+) -> Result<(planner::Plan, &'static str)> {
+    check(who, generation, revision).await?;
+    let (selected, rows, size) = request_rows(docs);
     let enough = !rows.is_empty() && (rows.len() >= INITIAL_MINIMUM || !review.existing.is_empty());
     if size <= MAX_INPUT && enough {
         let reply = if let Some(model) = selected_model {
@@ -393,30 +421,16 @@ pub(super) async fn discover(
         };
         // Don't turn cancellation, revocation or sign-out into a local success.
         check(who, generation, revision).await?;
-        if let Some(mut plan) = reply.and_then(|text| decode(&text, &selected)) {
-            supplement_workspaces(&mut plan, &selected, &review);
-            reuse_names(&mut plan.groups, &review.existing);
-            plan.groups.retain(|g| {
-                !review.reserved.contains(&cluster::product_key(&g.name))
-                    || review.existing.iter().any(|p| p.name == g.name)
-            });
+        if let Some(plan) = reply.and_then(|text| proposal(&text, &selected, &review)) {
             return Ok((plan, "defaultModel"));
         }
     }
     // Never send just a prefix or silently bill for a second model. Keep only
     // locally evidenced new projects, not an automatic append to a real one.
     let local = docs.iter().map(matching::offline).collect();
-    let baseline = crate::runtime::run_blocking(move || {
-        let mut baseline = local_plan(local, &review.reserved);
-        baseline
-            .groups
-            .retain(|g| !review.reserved.contains(&cluster::product_key(&g.name)));
-        baseline
-    })
-    .await
-    .map_err(|_| STORAGE)?;
-    let mut plan = planner::Plan::default();
-    matching::add_new(&mut plan, baseline, &review.existing);
+    let plan = crate::runtime::run_blocking(move || fallback(local, review))
+        .await
+        .map_err(|_| STORAGE)?;
     Ok((
         plan,
         if size > MAX_INPUT || enough {
