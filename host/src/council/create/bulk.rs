@@ -28,7 +28,7 @@ fn suggest(db: &Connection, position: usize, name: &str, ids: &[String]) {
     .unwrap();
     for id in ids {
         db.execute(
-            "INSERT INTO council_suggested_streams VALUES(?,?,'[\"Print\"]')",
+            "INSERT INTO council_suggestion_members VALUES(?,?)",
             rusqlite::params![id, position],
         )
         .unwrap();
@@ -124,10 +124,6 @@ fn multiple_creates_and_append_commit_under_one_replayable_receipt_or_not_at_all
     ] {
         let p = projects.iter().find(|p| p["name"] == name).unwrap();
         assert_eq!(p["sessionIds"], members);
-        assert_eq!(
-            workstreams::names(&db, field(p, "id").unwrap()).unwrap(),
-            ["Print"]
-        );
     }
 }
 

@@ -114,7 +114,7 @@ pub(super) fn selection(req: &Value) -> Result<Selection<'_>> {
 fn original(tx: &Transaction<'_>, group: &Group<'_>) -> Result<String> {
     let ids = group.members.iter().map(|(id, _)| *id).collect::<Vec<_>>();
     tx.query_row(
-        "SELECT g.name FROM council_suggested_streams s
+        "SELECT g.name FROM council_suggestion_members s
          JOIN council_suggestions g ON g.position=s.position
          WHERE s.session IN (SELECT value FROM json_each(?1))
          GROUP BY g.name HAVING count(*)=?2",
@@ -226,8 +226,7 @@ pub(super) fn apply(tx: &Transaction<'_>, req: &Value, probed: &[Value]) -> Resu
                 "projectId":project,"previousProjectId":null}),
             )?;
             if let Some(generation) = generation {
-                let tags = discovery::suggested(tx, generation, id, append.then_some(group.name))?;
-                workstreams::suggest(tx, &project, id, &tags)?;
+                discovery::check_suggestion(tx, generation, id, append.then_some(group.name))?;
             }
         }
     }

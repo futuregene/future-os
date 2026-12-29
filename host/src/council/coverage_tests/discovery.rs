@@ -375,23 +375,13 @@ async fn current_project_is_offered_as_an_append_not_a_second_project() {
     let group = &result["discovery"]["groups"][0];
     assert_eq!(group["projectId"], "p");
     assert_eq!(group["projectRevision"], 2);
-    db.execute("UPDATE council_suggested_streams SET names='not JSON'", [])
-        .unwrap();
-    assert_eq!(
-        send(
-            &scope,
-            json!({"op":"discoverProjects","action":"poll","generation":""})
-        )
-        .await
-        .unwrap_err(),
-        STORAGE
-    );
-    // Pre-upgrade suggestions do not have stream metadata and cannot append.
-    db.execute("DELETE FROM council_suggested_streams", [])
+    assert!(group.get("workstreams").is_none());
+    // Pre-upgrade suggestions without a review index cannot append.
+    db.execute("DELETE FROM council_suggestion_members", [])
         .unwrap();
     let legacy = poll(&scope).await;
     let old = &legacy["discovery"]["groups"][0];
     assert!(old.get("generation").is_none() && old.get("projectId").is_none());
-    assert_eq!(old["workstreams"], json!([]));
+    assert!(old.get("workstreams").is_none());
     sign_out().await;
 }

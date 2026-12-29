@@ -85,14 +85,13 @@ enum Inspection<'a> {
     Scan,
     Verify,
     Routine(Option<&'a str>, Scope),
-    Recheck(Scope),
+    Recheck,
 }
 
 #[derive(Clone, Copy)]
 enum Scope {
     Bounded,
     Planner,
-    Member,
 }
 
 pub(in crate::council) async fn routine(id: &str, seen: Option<&str>) -> Result<Option<Read>> {
@@ -103,18 +102,8 @@ pub(in crate::council) async fn for_planner(id: &str, seen: Option<&str>) -> Res
     inspect(id, Inspection::Routine(seen, Scope::Planner)).await
 }
 
-// Membership is checked by the caller against the Council ledger. Only that
-// path may refresh directions for sessions originally opened by Council.
-pub(in crate::council) async fn for_member(id: &str, seen: Option<&str>) -> Result<Option<Read>> {
-    inspect(id, Inspection::Routine(seen, Scope::Member)).await
-}
-
 pub(in crate::council) async fn recheck(id: &str) -> Result<Option<Read>> {
-    inspect(id, Inspection::Recheck(Scope::Planner)).await
-}
-
-pub(in crate::council) async fn member_recheck(id: &str) -> Result<Option<Read>> {
-    inspect(id, Inspection::Recheck(Scope::Member)).await
+    inspect(id, Inspection::Recheck).await
 }
 
 async fn inspect(id: &str, mode: Inspection<'_>) -> Result<Option<Read>> {
@@ -136,13 +125,9 @@ async fn inspect(id: &str, mode: Inspection<'_>) -> Result<Option<Read>> {
     let Some(mut current) = normal_state(&mut agent, id).await? else {
         return Ok(None);
     };
-    let routine = matches!(mode, Inspection::Routine(..) | Inspection::Recheck(_));
-    let member = matches!(
-        mode,
-        Inspection::Routine(_, Scope::Member) | Inspection::Recheck(Scope::Member)
-    );
+    let routine = matches!(mode, Inspection::Routine(..) | Inspection::Recheck);
     let admissible = |s: &State| {
-        (member || s.created_by != "council")
+        s.created_by != "council"
             && revision(&before.database, &before.generation, rev, s, None).is_some()
     };
     if routine && !admissible(&current) {
@@ -152,7 +137,7 @@ async fn inspect(id: &str, mode: Inspection<'_>) -> Result<Option<Read>> {
     let eligible = match mode {
         Inspection::Routine(_, Scope::Bounded) => sample.bounded(&mut agent, id).await?,
         Inspection::Scan | Inspection::Routine(..) => sample.scan(&mut agent, id).await?,
-        Inspection::Recheck(_) => eligible_tail(&mut agent, id).await?,
+        Inspection::Recheck => eligible_tail(&mut agent, id).await?,
         Inspection::Verify => true,
     };
     if !matches!(mode, Inspection::Verify) {
@@ -160,9 +145,7 @@ async fn inspect(id: &str, mode: Inspection<'_>) -> Result<Option<Read>> {
         let Some(fresh) = normal_state(&mut agent, id).await? else {
             return Ok(None);
         };
-        if fresh.agent_instance_id != current.agent_instance_id
-            || (member && fresh.created_by != current.created_by)
-            || (routine && !admissible(&fresh))
+        if fresh.agent_instance_id != current.agent_instance_id || (routine && !admissible(&fresh))
         {
             return Err(STALE.into());
         }

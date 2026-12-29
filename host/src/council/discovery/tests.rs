@@ -57,6 +57,70 @@ async fn recency_does_not_turn_a_mixed_topic_chat_into_a_new_cluster_anchor() {
 }
 
 #[test]
+fn projects_have_one_membership_and_reject_legacy_label_writes() {
+    let mut db = setup();
+    db.execute_batch(
+        "INSERT INTO council_projects VALUES('p',1,'Atlas','','','','decisions',0);
+        INSERT INTO council_memberships VALUES('chat','p');",
+    )
+    .unwrap();
+    for table in [
+        "council_workstreams",
+        "council_direction_seen",
+        "council_suggested_streams",
+    ] {
+        assert!(!db.table_exists(None, table).unwrap(), "{table}");
+    }
+    let old = json!({"op":"workstream","requestId":"obsolete","nowMs":now(),"projectId":"p","action":"create","name":"Print","revision":1});
+    assert_eq!(store(&mut db, &old, true).unwrap_err(), INVALID);
+    let state = crate::council::ledger::membership(&db).unwrap();
+    assert_eq!(state["projects"][0]["sessionIds"], json!(["chat"]));
+    assert_eq!(state["projects"][0]["revision"], 1);
+}
+
+#[test]
+fn upgrade_keeps_project_members_and_reviewed_suggestions_without_using_old_labels() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("council.db");
+    let db = open(&path).unwrap();
+    db.execute_batch(r#"PRAGMA user_version=1;
+        UPDATE council_settings SET enabled=1;
+        INSERT INTO council_projects VALUES('p',7,'Atlas','','','','decisions',0);
+        INSERT INTO council_memberships VALUES('chat','p');
+        UPDATE council_discovery SET state='ready',generation='old';
+        INSERT INTO council_suggestions VALUES(0,'Atlas','[["unfiled","v1"]]');
+        DROP TABLE council_suggestion_members;
+        CREATE TABLE council_suggested_streams(session TEXT PRIMARY KEY, position INTEGER NOT NULL REFERENCES council_suggestions(position) ON DELETE CASCADE, names TEXT NOT NULL);
+        CREATE INDEX council_streams_by_position ON council_suggested_streams(position);
+        INSERT INTO council_suggested_streams VALUES('unfiled',0,'["Print"]');
+        CREATE TABLE council_workstream_revisions(project TEXT PRIMARY KEY, revision INTEGER);
+        CREATE TRIGGER council_workstream_leave AFTER DELETE ON council_memberships BEGIN
+            INSERT INTO council_workstream_revisions VALUES(OLD.project_id,2); END;
+        UPDATE council_page_epoch SET token='old';"#).unwrap();
+    let before = crate::council::ledger::membership(&db).unwrap();
+    drop(db);
+    for _ in 0..2 {
+        let db = open(&path).unwrap();
+        assert_eq!(crate::council::ledger::membership(&db).unwrap(), before);
+        assert_ne!(page_epoch(&db).unwrap(), "old");
+        assert!(!db.table_exists(None, "council_suggested_streams").unwrap());
+        check_suggestion(&db, "old", "unfiled", Some("Atlas")).unwrap();
+        assert!(check_suggestion(&db, "old", "unfiled", Some("Other")).is_err());
+        assert!(check_suggestion(&db, "wrong", "unfiled", None).is_err());
+        assert!(check_suggestion(&db, "old", "other", None).is_err());
+    }
+    let db = open(&path).unwrap();
+    db.execute_batch("DELETE FROM council_memberships; DELETE FROM council_suggestions;")
+        .unwrap();
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM council_suggestion_members", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
 fn startup_keeps_three_distinct_conversations_from_the_same_work_folder() {
     let mut db = setup();
     let generation = begin(&mut db, "start", "").unwrap().unwrap();
@@ -159,7 +223,6 @@ fn every_conversation_can_be_reviewed_beyond_first_page_and_stale_publish_is_ato
             name: "Orchard".into(),
             ids: ids.clone(),
         }],
-        streams: Streams::new(),
     };
     let counts = Counts {
         total: ids.len(),
@@ -215,7 +278,6 @@ fn initial_review_counts_distinct_sessions_before_paging_and_does_not_strand_the
             group("Atlas", 3),
             group("Meadow", max + 1),
         ],
-        ..planner::Plan::default()
     };
     let versions = plan
         .groups
@@ -266,7 +328,6 @@ fn explicit_singleton_review_clears_the_startup_deferral_fence() {
             name: "Solo".into(),
             ids: vec!["solo".into()],
         }],
-        ..planner::Plan::default()
     };
     publish(
         &mut db,
@@ -295,7 +356,6 @@ fn explicit_singleton_review_clears_the_startup_deferral_fence() {
             name: "Existing".into(),
             ids: vec!["solo".into()],
         }],
-        ..planner::Plan::default()
     };
     publish(
         &mut db,
@@ -470,7 +530,6 @@ fn review_declines_sentence_fragments_even_if_the_request_repeats() {
         .collect::<Vec<_>>();
     labels.sort();
     assert_eq!(labels, ["星河", "社区读书会"]);
-    assert_eq!(plan.streams["4-1"], ["移动端"]);
 }
 
 #[test]

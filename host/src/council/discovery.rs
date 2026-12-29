@@ -1,9 +1,9 @@
 //! First visit builds a review list, never memberships. All history and analysis
-//! stay local unless the user authorizes model assistance. Only suggested labels and version fences
-//! survive a run. Verify visibility again for every page, even after a restart.
+//! stay local unless the user authorizes model assistance. Only project names,
+//! proposed member IDs and version fences survive a run. Verify visibility
+//! again for every page, even after a restart.
 mod classify;
 mod cluster;
-mod directions;
 mod global;
 pub(super) mod matching;
 mod reuse;
@@ -76,9 +76,9 @@ pub(super) fn init(db: &Connection) -> Result<()> {
         INSERT OR IGNORE INTO council_discovery VALUES(1,'','new',0,'{}');
         CREATE TABLE IF NOT EXISTS council_suggestions(
         position INTEGER PRIMARY KEY, name TEXT NOT NULL, members TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS council_suggested_streams(
-            session TEXT PRIMARY KEY, position INTEGER NOT NULL REFERENCES council_suggestions(position) ON DELETE CASCADE,
-            names TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS council_suggestion_members(
+            session TEXT PRIMARY KEY, position INTEGER NOT NULL REFERENCES council_suggestions(position) ON DELETE CASCADE);
+        CREATE INDEX IF NOT EXISTS council_suggestion_positions ON council_suggestion_members(position);
         CREATE TABLE IF NOT EXISTS council_ignored_suggestions(session TEXT PRIMARY KEY NOT NULL);
         CREATE TRIGGER IF NOT EXISTS council_ignored_restore AFTER INSERT ON council_memberships
           BEGIN DELETE FROM council_ignored_suggestions WHERE session=NEW.session_id; END;
@@ -306,8 +306,6 @@ struct Suggestion {
     members: Members,
 }
 
-type Streams = HashMap<String, Vec<String>>;
-
 #[cfg(test)]
 fn publish(
     db: &mut Connection,
@@ -381,10 +379,9 @@ fn publish_review(
                     ])
                     .map_err(storage)?;
                 for (id, _) in chunk {
-                    let tags = plan.streams.get(id).map(Vec::as_slice).unwrap_or_default();
                     tx.execute(
-                        "INSERT INTO council_suggested_streams VALUES(?,?,?)",
-                        params![id, counts.count as i64, json!(tags).to_string()],
+                        "INSERT INTO council_suggestion_members VALUES(?,?)",
+                        params![id, counts.count as i64],
                     )
                     .map_err(storage)?;
                 }
@@ -420,22 +417,21 @@ fn destination<'a>(projects: &'a [Value], name: &str) -> Option<&'a Value> {
     (matching.next().is_none() && project["paused"] == false).then_some(project)
 }
 
-// Never accept suggested labels from the client. Verify that this session
-// was in the generation the user reviewed; stamps protect the actual turn.
-pub(super) fn suggested(
+// Verify the generation and destination the user reviewed; stamps protect the actual turn.
+pub(super) fn check_suggestion(
     db: &Connection,
     generation: &str,
     id: &str,
     target: Option<&str>,
-) -> Result<Vec<String>> {
-    let (raw, name): (String, String) = db
+) -> Result<()> {
+    let name: String = db
         .query_row(
-            "SELECT s.names, g.name FROM council_suggested_streams s
+            "SELECT g.name FROM council_suggestion_members s
          JOIN council_suggestions g ON g.position=s.position
          JOIN council_discovery d ON d.singleton=1
          WHERE d.state='ready' AND d.generation=? AND s.session=?",
             params![generation, id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| r.get(0),
         )
         .optional()
         .map_err(storage)?
@@ -445,7 +441,7 @@ pub(super) fn suggested(
     if target.is_some_and(|t| t.trim().to_lowercase() != name.trim().to_lowercase()) {
         return Err("COUNCIL_STALE".into());
     }
-    serde_json::from_str(&raw).map_err(|_| STORAGE.into())
+    Ok(())
 }
 
 fn local_document(id: String, row: &history::Read, revisit: bool) -> cluster::Document {
@@ -477,19 +473,10 @@ fn reuse_names(groups: &mut [cluster::Group], existing: &[planner::Target]) {
 }
 
 fn local_plan(docs: Vec<cluster::Document>, known: &HashSet<String>) -> planner::Plan {
-    let mut streams = Streams::new();
-    let features = docs
-        .into_iter()
-        .map(|doc| {
-            let product = cluster::workspace(&doc.cwd).unwrap_or_default();
-            streams.insert(doc.id.clone(), cluster::local_streams(&doc, &product));
-            cluster::extract(doc)
-        })
-        .collect();
-    let groups = cluster::overview(features, known);
-    let mut plan = planner::Plan { groups, streams };
-    directions::compact(&mut plan);
-    plan
+    let features = docs.into_iter().map(cluster::extract).collect();
+    planner::Plan {
+        groups: cluster::overview(features, known),
+    }
 }
 
 async fn scan(who: &Account, generation: &str, grant: Option<i64>) -> Result<()> {
@@ -624,7 +611,6 @@ impl Inventory {
                     }
                 }
                 planner::merge(&mut plan.groups, selected.groups);
-                plan.streams.extend(selected.streams);
             }
             if (model.is_none() || offline) && target.is_none() {
                 // Weak votes may fall back to a *new* review group. Keep the
@@ -889,7 +875,7 @@ pub(super) async fn request(who: Account, req: Value, local: bool) -> Result<Val
             let projects = super::items(&projects, "projects")?;
             let has_plan: bool = tx
                 .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM council_suggested_streams)",
+                    "SELECT EXISTS(SELECT 1 FROM council_suggestion_members)",
                     [],
                     |r| r.get(0),
                 )
@@ -907,25 +893,7 @@ pub(super) async fn request(who: Account, req: Value, local: bool) -> Result<Val
                     continue;
                 }
                 binding::project(&tx, &mut members)?;
-                let mut tags = std::collections::BTreeSet::new();
-                for member in &members {
-                    // Legacy suggestions may predate direction metadata.
-                    let id = super::field(member, "id")?;
-                    if let Some(raw) = tx
-                        .query_row(
-                            "SELECT names FROM council_suggested_streams WHERE session=?",
-                            [id],
-                            |r| r.get::<_, String>(0),
-                        )
-                        .optional()
-                        .map_err(storage)?
-                    {
-                        tags.extend(
-                            serde_json::from_str::<Vec<String>>(&raw).map_err(|_| STORAGE)?,
-                        );
-                    }
-                }
-                let mut suggestion = json!({"name":name,"sessions":members,"workstreams":tags});
+                let mut suggestion = json!({"name":name,"sessions":members});
                 if let Some(project) = destination(projects, &name).filter(|_| has_plan) {
                     suggestion["projectId"] = project["id"].clone();
                     suggestion["projectRevision"] = project["revision"].clone();

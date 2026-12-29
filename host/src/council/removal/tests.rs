@@ -18,7 +18,7 @@ fn batch(db: &Connection, pos: i64, name: &str, sessions: &[&str]) {
     .unwrap();
     for id in sessions {
         db.execute(
-            "INSERT INTO council_suggested_streams VALUES(?,?,'[\"Print\"]')",
+            "INSERT INTO council_suggestion_members VALUES(?,?)",
             params![id, pos],
         )
         .unwrap();
@@ -73,20 +73,17 @@ fn dismissal_fences_every_batch_and_compacts_sparse_pages_without_losing_streams
     );
     assert_eq!(
         db.query_row(
-            "SELECT position FROM council_suggested_streams WHERE session='keep5'",
+            "SELECT position FROM council_suggestion_members WHERE session='keep5'",
             [],
             |r| r.get::<_, i64>(0)
         )
         .unwrap(),
         4
     );
-    assert!(discovery::suggested(&db, "scan", "keep5", None).is_err());
+    assert!(discovery::check_suggestion(&db, "scan", "keep5", None).is_err());
     let current = field(&summary, "generation").unwrap();
-    assert_eq!(
-        discovery::suggested(&db, current, "keep5", None).unwrap(),
-        ["Print"]
-    );
-    assert!(discovery::suggested(&db, current, "first", None).is_err());
+    discovery::check_suggestion(&db, current, "keep5", None).unwrap();
+    assert!(discovery::check_suggestion(&db, current, "first", None).is_err());
     req["name"] = "Keep".into();
     assert_eq!(store(&mut db, &req, true).unwrap_err(), CONFLICT);
     req["requestId"] = "late".into();
@@ -158,7 +155,7 @@ fn detach_is_atomic_replayable_and_leaves_epoch_and_memory_tombstones() {
         AND (SELECT removed FROM council_memory_projects WHERE project_id='p')=1
         AND NOT EXISTS(SELECT 1 FROM council_memory_versions WHERE project_id='p')
         AND (SELECT members FROM council_suggestions WHERE position=0)='[[\"keep\",\"v\"]]'
-        AND NOT EXISTS(SELECT 1 FROM council_suggested_streams WHERE session IN ('a','b','left'))",
+        AND NOT EXISTS(SELECT 1 FROM council_suggestion_members WHERE session IN ('a','b','left'))",
             [],
             |r| r.get::<_, bool>(0)
         )
@@ -186,7 +183,7 @@ fn a_real_history_confirmation_can_be_detached_without_reusing_its_suggestion() 
     store(&mut db, &req, false).unwrap();
     assert_eq!(ignored(&db), ["x", "y", "z"]);
     assert_eq!(discovery::summary(&db).unwrap()["count"], 0);
-    assert!(discovery::suggested(&db, "scan", "x", None).is_err());
+    assert!(discovery::check_suggestion(&db, "scan", "x", None).is_err());
     assert_eq!(store(&mut db, &create, true).unwrap(), saved);
     assert!(check_project(&ledger::membership(&db).unwrap(), pid).is_err());
 }

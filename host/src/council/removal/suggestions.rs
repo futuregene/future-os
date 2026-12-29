@@ -93,7 +93,7 @@ fn prune(tx: &Transaction<'_>, subject: Option<&str>, unlinked: &HashSet<&str>) 
             if before != members.len() {
                 changed = true;
                 tx.execute(
-                    "DELETE FROM council_suggested_streams WHERE position=?1 AND session NOT IN
+                    "DELETE FROM council_suggestion_members WHERE position=?1 AND session NOT IN
                      (SELECT json_extract(value,'$[0]') FROM json_each(?2))",
                     params![pos, json!(members).to_string()],
                 )
@@ -117,7 +117,7 @@ fn prune(tx: &Transaction<'_>, subject: Option<&str>, unlinked: &HashSet<&str>) 
             )
             .map_err(storage)?;
             tx.execute(
-                "UPDATE council_suggested_streams SET position=? WHERE position=?",
+                "UPDATE council_suggestion_members SET position=? WHERE position=?",
                 params![count, pos],
             )
             .map_err(storage)?;

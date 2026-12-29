@@ -29,7 +29,6 @@ mod results;
 mod reviewer;
 mod routing;
 mod watch;
-mod workstreams;
 
 use std::path::Path;
 use std::time::Duration;
@@ -163,7 +162,6 @@ fn open(path: &Path) -> Result<Connection> {
     care::init(&db)?;
     memory::init(&db)?;
     binding::init(&db)?;
-    workstreams::init(&db)?;
     discovery::organize::init(&db)?;
     decisions::init(&db)?;
     policy::init(&db)?;
@@ -181,10 +179,6 @@ fn open(path: &Path) -> Result<Connection> {
             id INTEGER PRIMARY KEY CHECK(id=1), token TEXT NOT NULL);
         INSERT OR IGNORE INTO council_page_epoch VALUES(1,hex(randomblob(16)));
         CREATE TRIGGER IF NOT EXISTS council_page_project_removed AFTER DELETE ON council_projects
-            BEGIN UPDATE council_page_epoch SET token=hex(randomblob(16)); END;
-        CREATE TRIGGER IF NOT EXISTS council_page_stream_change AFTER UPDATE ON council_workstream_revisions
-            BEGIN UPDATE council_page_epoch SET token=hex(randomblob(16)); END;
-        CREATE TRIGGER IF NOT EXISTS council_page_stream_first AFTER INSERT ON council_workstream_revisions
             BEGIN UPDATE council_page_epoch SET token=hex(randomblob(16)); END;
         CREATE TRIGGER IF NOT EXISTS council_page_off AFTER UPDATE OF enabled ON council_settings
             WHEN NEW.enabled=0 BEGIN UPDATE council_page_epoch SET token=hex(randomblob(16)); END;
@@ -272,7 +266,6 @@ fn history_view(
     }
     let mut view = status(scope, true);
     merge(&mut view, reader::project(&tx, project, page, &sessions)?)?;
-    workstreams::enrich(&tx, &mut view)?;
     reader::portraits(&tx, &mut view)?;
     view["runHealth"] = true.into();
     view["autoIntent"] = true.into();
@@ -423,7 +416,6 @@ fn apply(tx: &Transaction<'_>, req: &Value, local: bool, probed: &[Value]) -> Re
             }
             Ok(receipt)
         }
-        "workstream" => workstreams::apply(tx, req),
         "createFromSessions" | "addSuggestedProjects" => create::apply(tx, req, probed),
         "confirmFiling" => {
             check_duty(&care::snapshot(tx)?, field(req, "sessionId")?)?;

@@ -565,61 +565,6 @@ fn infer_topic<'a>(
     })
 }
 
-// Directions can overlap, but should not be a list of every word in a task.
-// Prefer repeated or title-backed whole subjects, never Han windows or the
-// project itself. Break ties in reading order, independent of HashMap order.
-pub(super) fn local_streams(doc: &Document, project: &str) -> Vec<String> {
-    if veto(&doc.user, &doc.title) {
-        return Vec::new();
-    }
-    let mut subjects = Subjects::default();
-    subjects.scan(&doc.user, Source::User);
-    subjects.scan(&doc.title, Source::Title);
-    // The initial scan can run before the review group has a name.
-    let project = if project.is_empty() {
-        subjects
-            .0
-            .values()
-            .filter(|t| t.named && t.user > 0)
-            .min_by_key(|t| t.order)
-            .map_or("", |t| t.key.as_str())
-    } else {
-        project
-    };
-    let project = product_key(project);
-    let mut terms = subjects
-        .0
-        .into_values()
-        .filter(|t| {
-            if t.fragment || t.user == 0 || t.label.len() > 24 || unsafe_line(&t.label) {
-                return false;
-            }
-            let key = product_key(&t.key);
-            (project.is_empty() || !key.contains(&project))
-                && !project.contains(&key)
-                && (t.user > 1
-                    || t.title
-                    || (t.phrase && t.label.chars().next().is_some_and(char::is_lowercase))
-                    || t.named
-                    || (!t.key.is_ascii() && t.key.len() == 9))
-        })
-        .collect::<Vec<_>>();
-    terms.sort_unstable_by_key(|t| (std::cmp::Reverse((t.title, t.user, t.phrase)), t.order));
-    let mut selected: Vec<Term> = Vec::new();
-    for term in terms {
-        if !selected
-            .iter()
-            .any(|s| s.key.contains(&term.key) || term.key.contains(&s.key))
-        {
-            selected.push(term);
-            if selected.len() == 3 {
-                break;
-            }
-        }
-    }
-    selected.into_iter().map(|t| t.label).collect()
-}
-
 pub(super) fn extract(doc: Document) -> Features {
     let mut subjects = Subjects::default();
     // Mixed case is useful in an unlabelled chat, but fields and types such
@@ -720,7 +665,7 @@ impl Cluster<'_> {
 
 // A frequent string need not be a subject. In particular, requests often
 // share a determiner, classifier, modal verb or unfinished comparison. Don't
-// offer those as project names or directions, even in a repeated template.
+// offer those as project names, even in a repeated template.
 pub(super) fn review_label(label: &str) -> bool {
     let label = label.trim();
     if label.is_empty() || label == "未命名项目" || unsafe_line(label) {

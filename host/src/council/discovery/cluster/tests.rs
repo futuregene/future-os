@@ -188,41 +188,6 @@ fn periodic_uses_clean_user_prose_and_workspace_without_assistant_evidence() {
 }
 
 #[test]
-fn directions_use_distinct_supported_user_subjects_never_paths_or_project_labels() {
-    let streams =
-        |title, user| local_streams(&document("x", "/work/future-os", title, user), "FutureOS");
-    assert_eq!(
-        streams(
-            "移动端和远程桌面",
-            "FutureOS 移动端和远程桌面\n修复远程桌面"
-        ),
-        ["远程桌面", "移动端"]
-    );
-    assert_eq!(
-        streams(
-            "remote desktop",
-            "FutureOS: remote desktop\nReview remote desktop and mobile client"
-        ),
-        ["remote desktop", "mobile client"]
-    );
-    assert_eq!(
-        streams("", "请优化军机处和移动端和导航栏和工具栏"),
-        ["军机处", "移动端", "导航栏"]
-    );
-    assert_eq!(streams("", "检查地图\n优化地图"), ["地图"]);
-    for user in ["Project Atlas: remote desktop", "remote desktop"] {
-        assert_eq!(
-            local_streams(&document("x", "/tmp", "remote desktop", user), ""),
-            ["remote desktop"]
-        );
-    }
-    assert_eq!(streams("", "同步"), Vec::<String>::new());
-    assert!(streams("OtherTool", "FutureOS\n/src/secret").is_empty());
-    assert!(streams("OtherTool", "```\nFencedModule\n```\n/work/HiddenModule").is_empty());
-    assert!(streams("password: unsafe", "Project Atlas").is_empty());
-}
-
-#[test]
 fn follows_bilingual_subjects_across_workspaces_not_boilerplate() {
     let boilerplate = "All tests passed. Updated release checklist and migration instructions.";
     let groups = group(vec![

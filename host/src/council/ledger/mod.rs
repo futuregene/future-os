@@ -57,9 +57,51 @@ pub(crate) fn open(path: &Path) -> Result<Connection> {
                 .map_err(storage)?;
             tx.pragma_update(None, "application_id", APPLICATION_ID)
                 .map_err(storage)?;
-            tx.pragma_update(None, "user_version", 1).map_err(storage)?;
+            tx.pragma_update(None, "user_version", 2).map_err(storage)?;
         }
-        (APPLICATION_ID, 1) => {}
+        (APPLICATION_ID, 1) => {
+            // Preserve the review index (including its row order and cascade)
+            // without carrying over computed labels. Very old or ledger-only
+            // databases may never have initialized discovery.
+            if tx
+                .table_exists(None, "council_suggested_streams")
+                .map_err(storage)?
+            {
+                tx.execute_batch(
+                    "DROP INDEX IF EXISTS council_streams_by_position;
+                    ALTER TABLE council_suggested_streams RENAME TO council_suggestion_members;
+                    ALTER TABLE council_suggestion_members DROP COLUMN names;",
+                )
+                .map_err(storage)?;
+            }
+            // Leave user-created labels dormant on upgrade. No trigger should
+            // update them, track revisions or refresh previously filed chats.
+            tx.execute_batch(
+                "DROP TRIGGER IF EXISTS council_page_stream_change;
+                DROP TRIGGER IF EXISTS council_page_stream_first;
+                DROP TRIGGER IF EXISTS council_direction_unlock;
+                DROP TRIGGER IF EXISTS council_direction_move;
+                DROP TRIGGER IF EXISTS council_directions_reset;
+                DROP TRIGGER IF EXISTS council_workstream_move;
+                DROP TRIGGER IF EXISTS council_workstream_leave;
+                DROP TRIGGER IF EXISTS council_workstream_prune;
+                DROP TABLE IF EXISTS council_direction_seen;
+                DROP TABLE IF EXISTS council_workstream_revisions;",
+            )
+            .map_err(storage)?;
+            if tx
+                .table_exists(None, "council_page_epoch")
+                .map_err(storage)?
+            {
+                tx.execute(
+                    "UPDATE council_page_epoch SET token=hex(randomblob(16))",
+                    [],
+                )
+                .map_err(storage)?;
+            }
+            tx.pragma_update(None, "user_version", 2).map_err(storage)?;
+        }
+        (APPLICATION_ID, 2) => {}
         _ => return Err(STORAGE.into()),
     }
     tx.commit().map_err(storage)?;

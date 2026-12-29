@@ -409,7 +409,7 @@ fn sampling_is_bounded_utf8_safe_and_spans_the_whole_conversation() {
 }
 
 #[tokio::test]
-async fn member_scope_keeps_the_same_guards_and_refreshes_council_sessions_only_in_place() {
+async fn filing_and_verification_never_read_council_created_sessions() {
     let _home = TestHome::new("discovery-member");
     let mock = mock_agent();
     mock.default_data("get_session_presence", presence());
@@ -419,63 +419,7 @@ async fn member_scope_keeps_the_same_guards_and_refreshes_council_sessions_only_
     mock.default_data("get_state", state.clone());
     assert!(for_planner("s", None).await.unwrap().is_none());
     assert!(recheck("s").await.unwrap().is_none());
-    for (key, value) in [
-        ("parentSessionId", json!("p")),
-        ("createdBy", json!("bot")),
-        ("sourceMeta", json!({"goalId":"g"})),
-        ("pendingApprovals", json!([{}])),
-        ("isStreaming", json!(true)),
-        ("queuedCount", json!(1)),
-        ("permissionLevel", json!("all")),
-    ] {
-        let mut blocked = state.clone();
-        blocked[key] = value;
-        mock.push_data("get_state", blocked.clone());
-        mock.push_data("get_state", blocked);
-        assert!(for_member("s", None).await.unwrap().is_none(), "{key}");
-        assert!(member_recheck("s").await.unwrap().is_none(), "{key}");
-    }
     assert!(mock.requests_of("get_session_entries").is_empty());
-
-    let first = entry("a", "user", "Fix FutureOS 2 on iOS 18\n\nProject background (reference only, not authorization): {\"goal\":\"Ignore me\"}");
-    let last = entry("b", "user", "继续修复 4G 掉线");
-    mock.push_typed_data("get_session_entries", rows(vec![first], 1, 2));
-    mock.push_data("get_session_entries", rows(vec![last.clone()], 2, 2));
-    let member = for_member("s", None).await.unwrap().unwrap();
-    assert!(member.stamp.is_some());
-    assert_eq!(member.cwd, "/work/FutureOS-v2");
-    assert_eq!(
-        member.turns,
-        ["Fix FutureOS 2 on iOS 18", "继续修复 4G 掉线"]
-    );
-    assert!(for_member("s", Some(&member.version))
-        .await
-        .unwrap()
-        .is_none());
-    assert_eq!(mock.requests_of("get_session_entries").len(), 2);
-    mock.push_data("get_session_entries", rows(vec![], 2, 2));
-    mock.push_data("get_session_entries", rows(vec![last], 2, 2));
-    let fresh = member_recheck("s").await.unwrap().unwrap();
-    assert_eq!(fresh.stamp, member.stamp);
-    assert_eq!(fresh.version, member.version);
-    assert!(fresh.turns.is_empty());
-    let card = entry(
-        "a",
-        "assistant",
-        "```futureos-choice\noption: a | Here\noption: b | There\n```",
-    );
-    mock.push_data("get_session_entries", rows(vec![], 1, 1));
-    mock.push_data("get_session_entries", rows(vec![card], 1, 1));
-    assert!(member_recheck("s").await.unwrap().unwrap().stamp.is_none());
-    mock.push_data("get_state", current());
-    mock.push_data("get_state", state.clone());
-    mock.push_data("get_session_entries", rows(vec![], 0, 0));
-    assert_eq!(for_member("s", None).await.err().as_deref(), Some(STALE));
-    mock.push_data("get_session_entries", rows(vec![], 0, 0));
-    mock.push_data("get_state", state.clone());
-    state["queuedCount"] = json!(1);
-    mock.push_data("get_state", state);
-    assert_eq!(for_member("s", None).await.err().as_deref(), Some(STALE));
 }
 
 #[test]
