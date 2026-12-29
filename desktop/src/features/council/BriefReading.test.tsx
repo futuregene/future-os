@@ -402,7 +402,8 @@ it("shows host aggregates but only quotes traceable current project sources, nev
   entry.text = "Private body";
   view.entries[2]!.projectId = project.id;
   view.entries[2]!.folded = true;
-  project.portrait = { focus: ["Indexing", "Indexing"], recent: [view.entries[1]!, view.entries[2]!, entry], workCount: 72, delivered: 15 };
+  project.portrait = { recent: [view.entries[1]!, view.entries[2]!, entry], workCount: 72, delivered: 15 };
+  Object.assign(project.portrait, { focus: ["Indexing"] });
   await render();
   await click(en.projects);
   const card = projectRow(project.name);

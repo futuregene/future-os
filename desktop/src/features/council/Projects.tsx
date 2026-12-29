@@ -6,10 +6,9 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { formatDateTime } from "../../lib/date";
 import { ProjectIdeas } from "./Discovery";
-import { delivered, owner, projectStreams, questionFor } from "./navigation";
+import { delivered, owner, questionFor } from "./navigation";
 import { FilingSuggestions, ProjectCard, ProjectSources } from "./ProjectPortrait";
 import { Confirm, RecordDetails, Row, SourceLink } from "./Shared";
-import { StreamFilter } from "./Workstreams";
 import "./project-list.css";
 
 function NewProject({ desk, close }: { desk: Desk; close: () => void }) {
@@ -172,18 +171,14 @@ function ProjectForm({ desk, project, close }: { desk: Desk; project: CouncilPro
 export function ProjectDetail({ desk, project }: { desk: Desk; project: CouncilProject }) {
   const { t } = useTranslation("council");
   const { board } = desk;
-  const { id, revision, name, goal, description, sessionIds, brief, paused, workstreamRevision } = project;
+  const { id, revision, name, goal, description, sessionIds, brief, paused } = project;
   const { snapshot } = board;
   // Retired checks survive only as host-side locks, explained and removable here.
   const bindings = snapshot.duties.filter(item => item.projectId === id && item.state !== "ended");
   const entries = snapshot.entries.filter(item => item.projectId === id);
-  const [selected, setSelected] = useState("");
   const [editing, setEditing] = useState(false);
-  const view = projectStreams(project);
-  const stream = view.streams.find(item => item.id === selected);
-  const members = stream?.members ?? view.all;
-  const visibleEntries = stream ? entries.filter(item => item.sessionId && members.has(item.sessionId)) : entries;
-  const outputs = visibleEntries.filter(delivered);
+  const members = new Set(sessionIds);
+  const outputs = entries.filter(delivered);
   const sessions = new Map(snapshot.sessions.filter(item => members.has(item.id)).map(item => [item.id, item]));
   // Absence from a single page, an offline cache or a partial catalogue
   // cannot establish that the underlying conversation disappeared.
@@ -193,7 +188,6 @@ export function ProjectDetail({ desk, project }: { desk: Desk; project: CouncilP
   const removal = detachable
     ? { op: "removeFiledProject", projectId: id, revision } as const
     : { op: "removeProject", id, projectId: id, revision } as const;
-  const supportsStreams = workstreamRevision !== undefined;
   const questions = [...sessions.values()].map((session) => {
     const item = questionFor(board, session);
     return item && <Row key={session.id} title={item.question.title} note={t(item.context.kind === "invitation" ? "invite" : "decision")} onClick={() => desk.go({ kind: "review", questions: [item] })} />;
@@ -202,16 +196,14 @@ export function ProjectDetail({ desk, project }: { desk: Desk; project: CouncilP
     <>
       <h2>{t("history")}</h2>
       <div className="cc-history">
-        {stream && !members.size && <p>{t("stream.empty")}</p>}
-        {visibleEntries.filter(item => !delivered(item)).map(item => <Row key={item.id} title={item.title} note={t(`state.${item.status}`)} onClick={() => desk.go({ kind: "entry", entry: item })} />)}
-        {[...view.all].filter(key => members.has(key) && (complete || sessions.has(key))).map((sessionId) => {
+        {entries.filter(item => !delivered(item)).map(item => <Row key={item.id} title={item.title} note={t(`state.${item.status}`)} onClick={() => desk.go({ kind: "entry", entry: item })} />)}
+        {[...members].filter(key => complete || sessions.has(key)).map((sessionId) => {
           const session = sessions.get(sessionId);
           if (!session) {
             const change = { op: "assign", previousProjectId: id, projectId: null, sessionId } as const;
             return <Confirm key={sessionId} label={t("detach")} detail={[board.host, name, sessionId].join(" · ")} disabled={!board.writable || board.locked(change)} onConfirm={() => void board.mutate(change)} />;
           }
-          const tags = view.streams.filter(item => item.members.has(sessionId)).map(item => item.name);
-          return <Row key={sessionId} title={session.title} note={[t(`state.${session.status}`), ...tags].join(" · ")} onClick={() => desk.go({ kind: "session", id: sessionId })} />;
+          return <Row key={sessionId} title={session.title} note={t(`state.${session.status}`)} onClick={() => desk.go({ kind: "session", id: sessionId })} />;
         })}
       </div>
     </>
@@ -246,11 +238,10 @@ export function ProjectDetail({ desk, project }: { desk: Desk; project: CouncilP
           <p>{brief}</p>
         </details>
       )}
-      {supportsStreams && <StreamFilter view={view} selected={stream?.id ?? ""} select={setSelected} />}
       {!!outputs.length && <h2>{t("outputs")}</h2>}
       {outputs.map(item => <Row key={item.id} title={item.title} note={item.buildId} onClick={() => desk.go({ kind: "entry", entry: item, projectOutput: true })} />)}
-      {supportsStreams && questions}
-      {!stream && <ProjectSources project={project} desk={desk} />}
+      {questions}
+      <ProjectSources project={project} desk={desk} />
       {!snapshot.autoOrganize && snapshot.decider && desk.discovery && (
         <div className="cc-related cc-row">
           <Confirm
@@ -264,7 +255,6 @@ export function ProjectDetail({ desk, project }: { desk: Desk; project: CouncilP
         </div>
       )}
       {history}
-      {!supportsStreams && questions}
       {!!bindings.length && (
         <details className="cc-divider">
           <summary>{t("legacyBindings")}</summary>

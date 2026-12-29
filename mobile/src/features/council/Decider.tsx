@@ -29,8 +29,8 @@ export function scanNotice(w: Words, global = false) {
 }
 
 export function deciderHistory(w: Words) {
-  return w("Decider 会将清理后的工作区名称、会话标题、你的需求片段，以及项目名称、目标、描述和工作方向名称发给 Future 平台，消耗账号额度。",
-    "Decider sends cleaned workspace names, titles and excerpts from your requests, plus project names, goals, descriptions and workstream names, to the Future platform. This uses account credits.");
+  return w("Decider 会将清理后的工作区名称、会话标题、你的需求片段，以及项目名称、目标和描述发给 Future 平台，消耗账号额度。",
+    "Decider sends cleaned workspace names, titles and excerpts from your requests, plus project names, goals and descriptions, to the Future platform. This uses account credits.");
 }
 
 export function DeciderSwitch({ c, host, checking, setting }: {

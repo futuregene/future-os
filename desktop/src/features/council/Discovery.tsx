@@ -124,7 +124,7 @@ interface Draft {
 function review(desk: Desk, idea: Idea, drafts: Map<string, Draft>) {
   const { board, discovery } = desk;
   const { name, projectId, projectRevision, generation } = idea;
-  const key = JSON.stringify([board.binding, discovery?.data.generation, generation, projectId, projectRevision, name, idea.workstreams, idea.sessions.map(s => [s.id, councilSessionStamp(s)])]);
+  const key = JSON.stringify([board.binding, discovery?.data.generation, generation, projectId, projectRevision, name, idea.sessions.map(s => [s.id, councilSessionStamp(s)])]);
   const draft = drafts.get(key) ?? { title: name, omit: [] };
   const byId = new Map(idea.sessions.map(s => [s.id, s]));
   const sessions = [...byId.values()];
@@ -191,7 +191,6 @@ function ProjectIdea({ desk, row, edit, expanded, toggle }: { desk: Desk; row: R
             </label>
           )}
           {duplicate && <small className="cc-warn">{t("start.taken")}</small>}
-          {!!idea.workstreams?.length && <small>{t("scan.streams", { names: idea.workstreams.join(" · ") })}</small>}
           <div className="cc-idea-sessions">
             {sessions.map(s => (
               <label key={s.id}>

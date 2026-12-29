@@ -227,8 +227,8 @@ function Filing({ c, host, checking, enabled }: {
   const disabled = checking || c.blocked("setAutoOrganize");
   const consent = useRef(0);
   useLayoutEffect(() => () => { consent.current++; }, [disabled, c.data, host]);
-  const effect = w("首次整理后，电脑约每 15 分钟在后台检查一批会话，可新建项目或加入已有项目。已归属的会话只更新工作方向，不换项目。",
-    "After the first scan, your computer checks conversations in the background about every 15 minutes. It can create projects or file conversations, but only updates workstreams for conversations already in a project.");
+  const effect = w("首次整理后，电脑约每 15 分钟在后台检查一批会话，可新建项目或加入已有项目。不会移动已归入项目的会话。",
+    "After the first scan, your computer checks conversations in the background about every 15 minutes. It can create projects or file conversations, but won’t move conversations between projects.");
   const models = w("自动整理可使用电脑已配置的本机模型。只有另行开启 Decider 后，才会使用平台模型。",
     "Automatic filing may use a local model configured on this computer. Platform use requires separately enabling Decider.");
   function change(next: boolean) {

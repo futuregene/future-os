@@ -110,7 +110,7 @@ test("identical project names and ids remain separate; counts and navigation com
   const a = feed("Desk"), b = feed("Laptop");
   const project = b.data.projects[0]!;
   project.paused = true; project.goal = ""; project.description = "Description";
-  project.portrait = { recent: [], focus: [], delivered: 9, workCount: 12 };
+  project.portrait = { recent: [], delivered: 9, workCount: 12 };
   b.data.duties[0]!.state = "ended"; b.data.moreHistory = true;
   b.data.sessions.push({ ...b.data.sessions[0]!, id: "unfiled", title: "Unfiled", status: "idle" });
   await mount(board([a, b], "projects"));

@@ -3,7 +3,7 @@ import { collectCouncilDiscovery } from '../src/councilDiscovery';
 import type { CouncilDiscovery } from '../src/council';
 
 const suggestion = (name: string, count: number, offset = 0): CouncilDiscovery['groups'][number] => ({
-  name, generation: 'g', workstreams: ['Docs', String(offset)],
+  name, generation: 'g',
   sessions: Array.from({ length: count }, (_, i) => ({
     id: `${name}-${i + offset}`, title: 'Design', status: 'idle', cwd: '', updatedAtMs: 0, submitStamp: `v${i + offset}`,
   })),
@@ -24,7 +24,7 @@ describe('One list of proposed projects', () => {
     expect(result.groups.map(g => [g.name, g.sessions.length])).toEqual([
       ['FutureOS', 93], ['Usage', 10], ['A', 3], ['B', 3], ['C', 3], ['D', 3], ['E', 3],
     ]);
-    expect(result.groups[0]!.workstreams).toEqual(['Docs', '0', '32', '64']);
+    expect(result.groups[0]).toMatchObject({ name: 'FutureOS', generation: 'g' });
     expect(result.groups[0]!.sessions[92]).toMatchObject({ id: 'FutureOS-92', submitStamp: 'v92' });
     expect(result).toMatchObject({ count: 7, pages: 1, page: 0, stale: 1 });
     expect(first.groups[0]!.sessions).toHaveLength(32);

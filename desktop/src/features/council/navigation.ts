@@ -24,16 +24,6 @@ export interface Desk {
   conversation: (sessionId: string, opener: HTMLElement) => void;
 }
 
-// Workstreams can overlap, but never extend beyond the current project.
-export function projectStreams(project: CouncilProject) {
-  const all = new Set(project.sessionIds);
-  const streams = project.workstreamRevision === undefined ? [] : project.workstreams ?? [];
-  return {
-    all,
-    streams: streams.map(({ id, name, sessionIds }) => ({ id, name, members: new Set(sessionIds.filter(key => all.has(key))) })),
-  };
-}
-
 export function owner(board: Board, sessionId: string) {
   return board.snapshot.projects.find(project => project.sessionIds.includes(sessionId));
 }

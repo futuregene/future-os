@@ -8,7 +8,6 @@ import { dutySlot, slot } from "./journal";
 import { EntryRow } from "./Board";
 import { HistoryPages } from "./HistoryPages";
 import { FilingSuggestions, ProjectPortrait, filingNotice } from "./ProjectOverview";
-import { ManageWorkstreams, SessionWorkstreams, WorkstreamFilters, workstreamView } from "./Workstreams";
 
 export function SessionDetail({ c, push, sessionId }: ScreenProps & { sessionId: string }) {
   const s = useStyles(); const w = useWords(); const l = labels(w);
@@ -37,8 +36,6 @@ export function SessionDetail({ c, push, sessionId }: ScreenProps & { sessionId:
         `${c.host} · ${title}\n${p?.name ?? "—"} → ${destination?.name ?? "—"}${destination ? `\n${filingNotice(w)}` : ""}`,
         () => void c.send({ op: "assign", sessionId, projectId: value || null, previousProjectId: p?.id ?? null }));
     }} />
-    {session && p?.workstreamRevision !== undefined && (!!p.workstreams?.length || p.manualWorkstreams?.includes(sessionId)) &&
-      <SessionWorkstreams key={p.id} c={c} project={p} revision={p.workstreamRevision} sessionId={sessionId} />}
     {session && <Disclosure label={w("会话详情", "Conversation details")}>
       {!!session.model && <Text selectable style={s.hint}>{w("模型", "Model")} · {session.model}</Text>}
       {!!session.runId && <Text selectable style={s.hint}>{w("运行编号", "Run")} · {session.runId}</Text>}
@@ -99,8 +96,8 @@ function RemoveProject({ c, project, back, covered, empty }: Pick<ScreenProps, "
   const ask = useCouncilConfirm(c, disabled, project);
   const label = filed ? w("删除项目", "Delete project") : w("删除空项目", "Remove empty project");
   function confirm() {
-    const detail = w("将删除项目分组、工作方向和项目记忆。原会话和文件都会保留。",
-      "The project grouping, workstreams and project memory will be deleted. Conversations and files will be kept.");
+    const detail = w("将删除项目分组和项目记忆。原会话和文件都会保留。",
+      "The project grouping and project memory will be deleted. Conversations and files will be kept.");
     ask(w("删除项目及记忆？", "Delete project and memory?"), `${project.name}\n${detail}`, () => {
       if (Date.now() - c.synced >= 60_000) return;
       const { id: projectId, revision } = project;
@@ -115,20 +112,17 @@ export function Project({ c, projectId, push, back, covered, find }: ScreenProps
   const s = useStyles(); const w = useWords(); const l = labels(w);
   const p = c.data.projects.find(x => x.id === projectId);
   const [edit, setEdit] = useState<CouncilProject>();
-  const [selected, select] = useState<string>();
   if (!p) return <Content><Text style={s.warn}>{w("此项目不再可用", "Project no longer available")}</Text></Content>;
   const entries = c.data.entries.filter(x => x.projectId === projectId);
-  const view = workstreamView(p, selected);
-  const visibleEntries = entries.filter(x => view.visible(x.sessionId));
   const titles = new Map(c.data.sessions.map(x => [x.id, x.title]));
-  const members = [...view.members].filter(view.visible);
+  const members = new Set(p.sessionIds);
   // Membership spans pages. Only a complete catalogue can distinguish a
   // vanished member (which the user may detach) from an unloaded session.
   const incomplete = c.data.partial || c.data.moreHistory || c.page > 0 || !c.data.agentAvailable;
-  const conversations = members.filter(id => titles.has(id) || !incomplete);
+  const conversations = [...members].filter(id => titles.has(id) || !incomplete);
   // Retired checks survive only as host-side locks, explained and removable here.
   const bindings = c.data.duties.filter(x => x.projectId === projectId && x.state !== "ended");
-  const batch = questions(c.data).filter(x => x.projectId === projectId && view.visible(x.session.id));
+  const batch = questions(c.data).filter(x => x.projectId === projectId);
   const decisions = batch.filter(x => !x.invitation);
   const invitations = batch.filter(x => x.invitation);
   const modes = ["delegate", "decisions", "explore", "lead"] as const;
@@ -139,43 +133,38 @@ export function Project({ c, projectId, push, back, covered, find }: ScreenProps
   }
   const history = <>
     <Text style={s.title}>{w("项目会话", "Project conversations")}</Text>
-    {members.length > conversations.length && <Text style={s.hint}>{w(`已载入 ${conversations.length} / ${members.length} 段会话`, `${conversations.length} of ${members.length} conversations loaded`)}</Text>}
-    {view.active && !members.length && <Text style={s.hint}>{w("这个方向还没有会话。请在「全部」中打开会话，选择工作方向。", "No conversations in this workstream. Open a conversation under All to add it.")}</Text>}
+    {members.size > conversations.length && <Text style={s.hint}>{w(`已载入 ${conversations.length} / ${members.size} 段会话`, `${conversations.length} of ${members.size} conversations loaded`)}</Text>}
     {conversations.map((id, index) => {
-      const tags = view.streams.filter(x => x.members.has(id)).map(x => x.name);
       const title = titles.get(id) ?? (c.data.moreHistory === undefined ? id : w(`不可用的会话 ${index + 1}`, `Unavailable conversation ${index + 1}`));
-      const open = <Action key={id} label={title} onPress={() => push({ page: "session", sessionId: id })} />;
-      return tags.length ? <View key={id} style={s.row}>
-        {open}<Text numberOfLines={1} style={[s.hint, { maxWidth: "44%" }]}>{tags.join(" · ")}</Text>
-      </View> : open;
+      return <View key={id} style={s.row}>
+        <Action label={title} onPress={() => push({ page: "session", sessionId: id })} />
+      </View>;
     })}
   </>;
   return <Content testID="council-project" covered={covered}>
     <Text accessibilityRole="header" style={s.title}>{p.name}</Text>
     {!!(p.goal || p.description) && <Text style={s.text}>{p.goal || p.description}</Text>}
     {p.paused && <Text style={s.warn}>{w("已暂停新委托，之前的工作可能还在进行。", "New work paused. Existing work may continue.")}</Text>}
-    {!!view.streams.length && <WorkstreamFilters view={view} select={select} />}
     <View style={s.wrap}>
       <Action primary label={w("新工作", "New work")} onPress={() => push({ page: "compose", target: { projectId } })} />
       {!!decisions.length && <Action label={`${w("待决定", "Decisions")} ${decisions.length}`} onPress={() => push({ page: "focus", batch: decisions })} />}
       {!!invitations.length && <Action label={`${w("共创邀请", "Invitations")} ${invitations.length}`} onPress={() => push({ page: "focus", batch: invitations })} />}
       <Action label={w("项目记忆", "Memory")} onPress={() => push({ page: "memory", projectId })} />
     </View>
-    {!view.active && <ProjectPortrait c={c} project={p} push={push} />}
-    {!view.active && <FilingSuggestions c={c} project={p} push={push} covered={covered} />}
+    <ProjectPortrait c={c} project={p} push={push} />
+    <FilingSuggestions c={c} project={p} push={push} covered={covered} />
     <HistoryPages c={c} />
-    {visibleEntries.filter(isResult).map(entry => <EntryRow key={entry.id} entry={entry} push={push} />)}
-    {visibleEntries.filter(x => !isResult(x)).map(entry => <EntryRow key={entry.id} entry={entry} push={push} />)}
+    {entries.filter(isResult).map(entry => <EntryRow key={entry.id} entry={entry} push={push} />)}
+    {entries.filter(x => !isResult(x)).map(entry => <EntryRow key={entry.id} entry={entry} push={push} />)}
     {history}
     {c.data.decider && <FindRelated c={c} project={p} find={covered ? undefined : find} />}
-    <Pick title={w("归入会话", "Assign a conversation")} value="" disabled={c.blocked("assign")} options={c.data.sessions.filter(x => !p.sessionIds.includes(x.id)).map(x => ({ label: x.title, value: x.id, description: projectFor(c.data, x.id)?.name ?? x.cwd }))}
+    <Pick title={w("归入会话", "Assign a conversation")} value="" disabled={c.blocked("assign")} options={c.data.sessions.filter(x => !members.has(x.id)).map(x => ({ label: x.title, value: x.id, description: projectFor(c.data, x.id)?.name ?? x.cwd }))}
       onSelect={sessionId => {
         const title = titles.get(sessionId);
-        if (!title || view.members.has(sessionId)) return;
+        if (!title || members.has(sessionId)) return;
         confirmAction(w, w("变更归属？", "Change membership?"), `${c.host} · ${title} → ${p.name}\n${filingNotice(w)}`,
           () => void c.send({ op: "assign", sessionId, projectId, previousProjectId: projectFor(c.data, sessionId)?.id ?? null }));
       }} />
-    {p.workstreamRevision !== undefined && <ManageWorkstreams c={c} project={p} revision={p.workstreamRevision} />}
     <Disclosure label={w("项目设置", "Project settings")} summary={<Text style={s.hint}>{roles.join(" · ")}</Text>}>
       <Text style={s.title}>{w("我想参与哪里", "How I participate")}</Text>
       <Text style={s.hint}>{w("选好默认方式后，也可以按阶段单独调整。不会改变工具权限。", "Choose a default, then adjust individual stages. Tool permissions stay unchanged.")}</Text>

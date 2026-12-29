@@ -53,21 +53,11 @@ export interface CouncilSession {
   runId?: string;
   model?: string;
 }
-export interface CouncilWorkstream {
-  id: string;
-  name: string;
-  sessionIds: string[];
-}
 export interface CouncilProject {
   /** Host verified that a filed group can be removed without losing work. */
   detachable?: true;
   lastActivityMs?: number;
-  portrait?: { focus: string[]; recent: { id: string; title: string }[]; workCount: number; delivered: number };
-  /** A view over memberships, never a second owner or permission boundary. */
-  workstreams?: CouncilWorkstream[];
-  workstreamRevision?: number;
-  /** Session ids whose exact set of workstreams is protected from automatic changes. */
-  manualWorkstreams?: string[];
+  portrait?: { recent: { id: string; title: string }[]; workCount: number; delivered: number };
   id: string;
   revision: number;
   name: string;
@@ -253,7 +243,7 @@ export interface CouncilDiscovery {
   page: number;
   pages: number;
   stale: number;
-  groups: { name: string; sessions: CouncilSession[]; workstreams?: string[]; projectId?: string; projectRevision?: number; generation?: string }[];
+  groups: { name: string; sessions: CouncilSession[]; projectId?: string; projectRevision?: number; generation?: string }[];
 }
 export interface CouncilReviewPolicy {
   /** Optional paid advice for non-standard questions, never extra execution authority. */
@@ -411,13 +401,6 @@ export type CouncilMutation =
   | { op: 'controlWork'; id: string; revision: number; version: number; sessionId: string; runId: string; projectId?: string;
       action: 'pause' | 'resume' | 'stop' | 'supplement' | 'redirect' | 'cancelPending' | CouncilInvolvement; text?: string }
   | { op: 'setDecider'; enabled: boolean; revision: number }
-  | ({ op: 'workstream'; projectId: string; revision: number } & (
-    | { action: 'create'; name: string }
-    | { action: 'rename'; id: string; name: string }
-    | { action: 'remove'; id: string }
-    | { action: 'set'; sessionId: string; ids: string[] }
-    | { action: 'reset'; sessionId: string }
-  ))
   | { op: 'resumeLocalFiling' }
   | { op: 'setAutoOrganize'; enabled: boolean }
   | { op: 'addSuggestedProjects'; generation: string; groups: { name: string; projectId?: string; projectRevision?: number; sessions: { id: string; stamp: string }[] }[] }
