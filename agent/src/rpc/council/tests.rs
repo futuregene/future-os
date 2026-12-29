@@ -348,7 +348,7 @@ fn restored_worker_recovers_only_its_own_explicit_access_and_never_a_fork_or_dow
 }
 
 #[test]
-fn assignment_revision_ignores_send_boundary_but_keeps_idle_fences() {
+fn assignment_revision_keeps_idle_fences_and_seals_active_sessions() {
     let (state, _) = fixture();
     let snapshot: State =
         serde_json::from_value(send(&state, make_cmd("get_state"))["data"].clone()).unwrap();
@@ -370,21 +370,29 @@ fn assignment_revision_ignores_send_boundary_but_keeps_idle_fences() {
         assign,
         assignment_revision("db", "generation", 1, &changed).unwrap()
     );
+    let mut active = None;
     for (field, value) in [
         ("isStreaming", json!(true)),
         ("isCompacting", json!(true)),
         ("pendingApprovals", json!([{}])),
         ("queuedCount", json!(1)),
-        ("eventJournalError", json!("failed")),
+        ("activeRun", json!({"runId":"r","state":"running"})),
     ] {
         let mut json = open.clone();
         json[field] = value;
         let busy: State = serde_json::from_value(json).unwrap();
-        assert!(
-            assignment_revision("db", "generation", 1, &busy).is_none(),
-            "{field}"
-        );
+        let stamp =
+            assignment_revision("db", "generation", 1, &busy).unwrap_or_else(|| panic!("{field}"));
+        assert_ne!(stamp, assign, "{field}");
+        match &active {
+            Some(expected) => assert_eq!(&stamp, expected, "{field}"),
+            None => active = Some(stamp),
+        }
     }
+    let mut broken = open.clone();
+    broken["eventJournalError"] = json!("failed");
+    let broken: State = serde_json::from_value(broken).unwrap();
+    assert!(assignment_revision("db", "generation", 1, &broken).is_none());
     for args in [
         ("", "generation", 1),
         ("db", "", 1),

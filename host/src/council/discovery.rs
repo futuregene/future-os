@@ -611,7 +611,15 @@ impl Inventory {
                             .await
                             .map_err(|_| STORAGE)??
                             .ok_or("COUNCIL_STALE")?;
-                        if row.assign.is_none() || versions.get(&doc.id) != Some(&row.version) {
+                        let expected = versions.get(&doc.id);
+                        let unchanged = expected.is_some_and(|version| {
+                            if version.starts_with("live_") {
+                                row.live == *version
+                            } else {
+                                row.version == *version
+                            }
+                        });
+                        if row.assign.is_none() || !unchanged {
                             return Err("COUNCIL_STALE".into());
                         }
                         doc.turns = row.turns;
@@ -828,7 +836,8 @@ fn page(db: &Connection, offset: usize) -> Result<(Job, Vec<Suggestion>)> {
 async fn verify(group: Suggestion) -> Option<(String, Vec<Value>, bool)> {
     let mut sessions = Vec::new();
     for (id, expected) in group.members {
-        let (title, stamp, assign, version) = history::verify(&id).await.ok()??;
+        let (title, stamp, assign, version) =
+            history::verify_member(&id, &expected).await.ok()??;
         if version != expected {
             return None;
         }

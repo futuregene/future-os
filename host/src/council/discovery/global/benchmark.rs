@@ -77,6 +77,7 @@ fn evaluate(case: Case, mode: &str) -> Value {
             stamp: None,
             assign: (flag != "busy").then(|| "assign".into()),
             version: "v".into(),
+            live: String::new(),
         };
         if let Some(name) = workspace::candidate(&row, &case.active) {
             labels.insert(id.clone(), name);

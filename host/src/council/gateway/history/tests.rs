@@ -448,8 +448,8 @@ async fn active_waiting_and_unknown_permission_chats_are_passive_not_omitted() {
         let passive = read("s").await.unwrap().unwrap();
         assert_eq!(passive.turns, ["An active goal"]);
         assert!(passive.stamp.is_none());
-        // An idle conversation outside the send boundary remains assignable.
-        assert_eq!(passive.assign.is_some(), field == "permissionLevel");
+        // Busy and unbounded conversations both carry an assignment fence.
+        assert!(passive.assign.is_some());
         let n = mock.requests_of("get_session_entries").len();
         assert_eq!(
             verify("s").await.unwrap(),
@@ -462,9 +462,42 @@ async fn active_waiting_and_unknown_permission_chats_are_passive_not_omitted() {
         );
         assert_eq!(
             mock.requests_of("get_session_entries").len(),
-            n + 2 * usize::from(passive.assign.is_some())
+            n + 2 * usize::from(passive.assign.is_some() && field == "permissionLevel")
         );
     }
+}
+
+#[tokio::test]
+async fn streaming_chats_keep_a_live_identity_while_entries_and_presence_change() {
+    let _home = TestHome::new("discovery-live");
+    let mock = mock_agent();
+    mock.default_data("get_session_presence", presence());
+    let mut streaming = current();
+    streaming["isStreaming"] = json!(true);
+    streaming["activeRun"] = json!({"runId":"r","epoch":1,"state":"running"});
+    mock.default_data("get_state", streaming);
+    mock.default_data(
+        "get_session_entries",
+        json!({"entries":[entry("u","user","Project Aurora")],"total":1,"nextOffset":1,"hasMore":false}),
+    );
+    let row = read("s").await.unwrap().unwrap();
+    assert_eq!(row.turns, ["Project Aurora"]);
+    assert!(row.version.starts_with("live_"));
+    assert_eq!(row.version, row.live);
+    assert!(row.assign.is_some() && row.stamp.is_none());
+    let mut moved = presence();
+    moved["sessions"][0]["revision"] = json!(8);
+    mock.default_data("get_session_presence", moved);
+    assert_eq!(
+        verify_member("s", &row.version).await.unwrap(),
+        Some((
+            row.title.clone(),
+            row.stamp.clone(),
+            row.assign.clone(),
+            row.version.clone()
+        ))
+    );
+    assert_eq!(mock.requests_of("get_session_entries").len(), 1);
 }
 
 #[tokio::test]

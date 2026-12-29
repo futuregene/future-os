@@ -129,6 +129,65 @@ async fn filing_history_never_authorizes_a_prompt_and_rechecks_before_commit() {
     sign_out().await;
 }
 
+#[tokio::test]
+async fn active_user_workspace_forms_a_small_project_and_can_be_filed_while_streaming() {
+    let home = TestHome::new("council-discover-active-workspace");
+    let mock = mock_agent();
+    session(&mock);
+    let workspace = crate::test_support::agent::seed_workspace(home.path(), "ferrum");
+    crate::test_support::agent::seed_thread(&workspace.id, Some("s"));
+    let mut active = idle();
+    active["cwd"] = json!(workspace.path);
+    active["isStreaming"] = json!(true);
+    active["activeRun"] = json!({"runId":"r","epoch":1,"state":"running"});
+    mock.default_data("get_state", active);
+    mock.default_data(
+        "list_sessions",
+        json!({"sessions":[{"id":"s","cwd":workspace.path,"model":"future/test",
+            "sessionName":"Build ferrum","queryCount":1,"isStreaming":true,"updatedAtMs":123}]}),
+    );
+    mock.default_data(
+        "get_session_entries",
+        json!({"entries":[{"id":"turn","kind":"user","role":"user","runId":"r",
+            "run":{"status":"running"},"createdAtMs":1,
+            "blocks":[{"kind":"text","text":"Project ferrum"}]}],
+            "total":1,"nextOffset":1,"hasMore":false}),
+    );
+    let scope = login().await;
+    enable(&scope).await;
+    send(
+        &scope,
+        json!({"op":"discoverProjects","action":"start","generation":""}),
+    )
+    .await
+    .unwrap();
+    let result = poll(&scope).await;
+    let discovery = &result["discovery"];
+    assert_eq!(discovery["state"], "ready", "{discovery}");
+    let group = discovery["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|group| group["name"] == "ferrum")
+        .expect("active workspace project");
+    assert_eq!(group["minNewSessions"], 1, "{discovery}");
+    let row = &group["sessions"][0];
+    assert_eq!(row["id"], "s");
+    let stamp = row["assignStamp"]
+        .as_str()
+        .expect("active assignment stamp");
+    let created = send(
+        &scope,
+        json!({"op":"createFromSessions","requestId":"reviewed","name":"ferrum",
+            "generation":discovery["generation"],"sessions":[{"id":"s","stamp":stamp}]}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(created["projects"][0]["sessionIds"], json!(["s"]));
+    assert!(mock.requests_of("prompt").is_empty());
+    sign_out().await;
+}
+
 async fn poll(scope: &str) -> Value {
     for _ in 0..100 {
         let view = send(

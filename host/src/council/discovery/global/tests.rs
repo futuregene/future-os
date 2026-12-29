@@ -20,6 +20,7 @@ fn doc(n: usize) -> planner::Input {
             stamp: Some("private-stamp".into()),
             assign: Some("private-assign".into()),
             version: "v".into(),
+            live: String::new(),
         },
     )
     .0

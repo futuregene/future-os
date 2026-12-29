@@ -22,6 +22,10 @@ pub const READ_ONLY_V2: &str = "council_read_only_v2";
 /// A project-assignment revision carries no send authority and is valid for
 /// idle conversations whose permission boundary cannot accept new work.
 pub const ASSIGN_V1: &str = "council_assign_v1";
+/// Running conversations can still be filed into a project. Their stamp binds
+/// the durable session identity and workspace, not a revision that advances
+/// with every streamed entry.
+pub const ACTIVE_ASSIGN_V1: &str = "council_active_assign_v1";
 
 /// A separate CLI process isn't covered by the Agent's in-process tool gate.
 pub fn tool_free_model(model: &str) -> bool {
@@ -250,14 +254,43 @@ pub fn assignment_revision(
     storage_revision: i64,
     state: &State,
 ) -> Option<String> {
-    expected(
-        ASSIGN_V1,
+    if database.is_empty()
+        || generation.is_empty()
+        || storage_revision < 0
+        || state.agent_instance_id.is_empty()
+        || state.event_journal_error.is_some()
+    {
+        return None;
+    }
+    let idle = !state.is_streaming
+        && !state.is_compacting
+        && state.active_run.is_none()
+        && state.interrupted_run.is_none()
+        && state.queued_count == 0
+        && state.queued_runs.is_empty()
+        && state.pending_approvals.is_empty();
+    if idle {
+        return expected(
+            ASSIGN_V1,
+            database,
+            generation,
+            storage_revision,
+            state,
+            serde_json::Value::Null,
+        );
+    }
+    let digest = crate::session::compaction_ops::canonical_hash(&json!([
+        ACTIVE_ASSIGN_V1,
         database,
         generation,
-        storage_revision,
-        state,
-        serde_json::Value::Null,
-    )
+        state.agent_instance_id,
+        state.session_id.as_deref()?,
+        state.parent_session_id,
+        state.created_by,
+        state.cwd
+    ]))
+    .ok()?;
+    Some(format!("q_{digest}"))
 }
 
 /// Read one bounded display row, exactly as the host did. Only an empty

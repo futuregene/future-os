@@ -359,7 +359,7 @@ async fn project_with_template(
     }
     if !matches!(
         value["status"].as_str(),
-        Some("idle" | "completed" | "failed")
+        Some("idle" | "completed" | "failed" | "running" | "waiting" | "approval")
     ) {
         value.as_object_mut().unwrap().remove("assignStamp");
     }

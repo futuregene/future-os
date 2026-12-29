@@ -151,6 +151,7 @@ fn startup_keeps_three_distinct_conversations_from_the_same_work_folder() {
                 stamp: (i != 4).then(|| format!("file_{i}")),
                 assign: (i != 4).then(|| format!("assign_{i}")),
                 version: format!("v{i}"),
+                live: String::new(),
             },
         );
     }
@@ -427,6 +428,7 @@ fn idle_user_sessions_only_and_no_title_or_internal_fragment_as_a_new_product() 
             stamp: None,
             assign: None,
             version: "v".into(),
+            live: String::new(),
         },
     );
     assert!(inventory.docs.is_empty() && inventory.versions.is_empty());
@@ -443,6 +445,7 @@ fn idle_user_sessions_only_and_no_title_or_internal_fragment_as_a_new_product() 
             stamp: None,
             assign: Some("assign".into()),
             version: "v2".into(),
+            live: String::new(),
         },
     );
     assert_eq!(inventory.docs.len(), 1);
@@ -590,6 +593,7 @@ fn registered_projects_recover_one_two_two_without_bypassing_review_or_reopening
             stamp: None,
             assign: Some("assign".into()),
             version: "revision".into(),
+            live: String::new(),
         };
         if id != "i" {
             active.insert(row.cwd.clone());
