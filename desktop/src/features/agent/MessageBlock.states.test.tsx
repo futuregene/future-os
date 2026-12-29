@@ -366,7 +366,8 @@ it("renders coalesced worker deliveries as Markdown, retaining the raw prompts",
     agent_id: name,
     delivery: "awaiting_review",
     validation: { ok: false },
-    evidence_tail: "**Findings**\n\n- `result.md`",
+    evidence_markdown: name === "worker-a" ? "**Findings**\n\n- `result.md`" : undefined,
+    evidence_tail: name === "worker-a" ? "…tail" : "**Legacy**\n\n- `result.md`",
   })}`;
   const content = `${batch("worker-a")}\n\n${batch("worker-b")}`;
   render(message({ role: "user", content }));

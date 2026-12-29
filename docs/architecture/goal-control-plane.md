@@ -57,8 +57,8 @@ agent executes one bounded turn (gRPC) → writes evidence → kernel decides th
 | Delivery closure | `delivery status/record/followthrough` | Completion lands in a pending `delivered` state; an operator resolves it as `verified/failed/rework`; unverified deliveries auto-derive a follow-up after 3 turns |
 | Terminal & frontier | `frontier show` | Validated closure: todos done/superseded + closure intent + no acceptance gaps + no pending deferred work, with gap detail; also projects outcome segments, structured replan rules and bounded semantic history (N=50) |
 | Dashboard | `ui` | Local read-only web dashboard on 127.0.0.1: goal cards, attention queue, kernel decision, todo DAG, workers/cost, run/event ledgers — live over SSE; mutations stay in the CLI |
-| Quota | `quota should-run/usage/spend/decisions` | The deterministic should-run kernel: scheduling, refusal reasons, and spend are all auditable |
-| Scheduler | `scheduler tick/show/record-host-failure/ack/liveness` | Monitor cadence, host-failure records, liveness heartbeats |
+| Quota | `quota should-run/usage/spend/decisions/evaluate` | The deterministic should-run kernel: scheduling, refusal reasons, and spend are all auditable |
+| Scheduler | `scheduler tick/show/record-host-failure/ack/liveness/relay` | Monitor cadence, host-failure records, liveness heartbeats |
 | Multi-agent | `agent onboard/list` | Register parallel-worker identities and workspace write sets; coordinate tasks using ownership, dependencies and leases |
 | Worker observability | `worker tail` | Stream a worker's live turn log (`.live.jsonl`) as a condensed tool/usage view (`--raw` for verbatim) — the orchestrator's window into what a worker is actually doing, so it can steer / stop / let it run |
 
@@ -150,6 +150,23 @@ root, and only GET endpoints exist (any other method is a 405). Mutations
   semantic history; Events — the raw event ledger.
 - All state is projected from `.future/goal/` on every request; the
   dashboard holds no separate state and writes nothing.
+
+## Bounded relay and offline evaluation
+
+```sh
+future goal quota evaluate --goal G --compare G2,G3
+future goal report --goal G --agent-id A --to B --message "See table.md"
+future goal report --goal G --agent-id A --kind blocker --message "Waiting for data"
+future goal scheduler relay --goal G --agents A,B --todos T,U --max-turns 2 --max-parallel 2 --execute
+```
+
+The first three commands do not call a model. Evaluation compares recorded runs, elapsed time, failures, inferred retries, deliveries and cost against the first goal. Incomplete metering yields `null` totals and deltas; see `observed` for partial amounts. This is neither causal attribution nor a bill. Omit `--compare` for one goal.
+
+Directed `--to` messages and `--kind finding|blocker` reports are read at turn boundaries, not interrupts or wakeups. Routing is not confidentiality. Reports, shared task snapshots and deltas are claims, not authority. Receipts retain a legacy preview alongside bounded Markdown and a journal pointer.
+
+The last command can spend credits. It requires registered agent and todo allowlists, total turns (1–64), parallelism (1–16) and `--execute`. Declared writes must fit goal authority; use disjoint worktrees for parallel writers. The foreground scheduler orders eligible work by priority and dependency depth. It respects owners and can reuse idle identities for shared work, not their old conversations. Each todo is attempted at most once. A failure stops admission while in-flight turns drain. An empty result means no eligible assignments, not goal completion.
+
+Throttling and gateway failures trigger a shared per-model cooldown within a store. An accepted run with uncertain effects requires inspection rather than another prompt. Explicit context-window overflow can rotate once within the existing turn budget without deleting history. The watchdog groups routine notices for 500 ms, bypasses this window for urgent notes, listens for local appends, probes file metadata across processes and patrols every 15 seconds. Incremental replay still verifies the entire file prefix.
 
 ## Completion receipts and contract enforcement
 

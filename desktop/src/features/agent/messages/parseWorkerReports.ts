@@ -26,7 +26,7 @@ export function parseWorkerReports(content: string) {
           || (note.agent_id !== null && typeof note.agent_id !== "string")) {
           return null;
         }
-        reports.push({ agent: note.agent_id, todo: note.todo_id, evidence: note.evidence_tail, checked: note.validation?.ok });
+        reports.push({ agent: note.agent_id, todo: note.todo_id, evidence: typeof note.evidence_markdown === "string" && note.evidence_markdown.trim() ? note.evidence_markdown : note.evidence_tail, checked: note.validation?.ok });
       }
       catch {
         return null;

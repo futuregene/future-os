@@ -669,55 +669,54 @@ impl AgentClient {
                 Ok(resp) => resp.into_inner(),
                 Err(e) => {
                     let attach_err = format!("Failed to attach to run {run_id}: {e}");
-                    // The run may simply not own the stream yet (queued behind
-                    // a finalizing predecessor) or may already have finished.
-                    // Ask the agent before treating this as a lost turn.
-                    if is_attach_race(e.code(), e.message()) && attach_waits < ATTACH_RACE_RETRIES {
-                        attach_waits += 1;
-                        match self.run_status(session_id, run_id).await {
-                            Ok(RunStatus::Terminal {
-                                state,
-                                error,
-                                usage,
-                                duration_ms,
-                            }) => {
-                                summary.terminal_state = terminal_state_of(&state);
-                                summary.error = error;
-                                summary.usage = usage;
-                                summary.duration_ms = duration_ms;
-                                return Ok(summary);
+                    // Even a generic refusal can race a queued or finished run.
+                    // Retry only the original subscription, never the prompt.
+                    let race = is_attach_race(e.code(), e.message());
+                    let status = self.run_status(session_id, run_id).await;
+                    let reason = match status {
+                        Ok(RunStatus::Terminal {
+                            state,
+                            error,
+                            usage,
+                            duration_ms,
+                        }) => {
+                            summary.terminal_state = terminal_state_of(&state);
+                            summary.error = error;
+                            summary.usage = usage;
+                            summary.duration_ms = duration_ms;
+                            // A status receipt isn't a transcript. Don't run a
+                            // validator or repeat effects to recover missing text.
+                            if summary.terminal_state == "completed" {
+                                summary.error = Some(format!(
+                                    "{} run {run_id} completed without a terminal stream; inspect original evidence",
+                                    crate::executor::UNRESOLVED_RUN
+                                ));
                             }
-                            // Queued or already starting: the attach can only
-                            // succeed once the run owns the broadcaster.
-                            Ok(RunStatus::Queued) | Ok(RunStatus::Active) => {
-                                tokio::time::sleep(ATTACH_RACE_BACKOFF).await;
-                                continue;
-                            }
-                            Ok(RunStatus::Interrupted { .. }) => {
-                                return Err(anyhow!(
-                                    "run {run_id} was interrupted by an agent restart before it \
-                                     completed; the turn produced no terminal result"
-                                ))
-                            }
-                            Ok(RunStatus::Unknown) => {
-                                return Err(anyhow!(
-                                    "{attach_err} (the agent does not know this run id; it either \
-                                     finished before the attach or belongs to another instance)"
-                                ))
-                            }
-                            // The status probe is best-effort: if it cannot be
-                            // read, fall back to the bounded attach retry
-                            // rather than failing the turn on a second error.
-                            Err(_) => {
-                                tokio::time::sleep(ATTACH_RACE_BACKOFF).await;
-                                continue;
-                            }
+                            return Ok(summary);
                         }
-                    }
+                        Ok(RunStatus::Interrupted { .. }) => {
+                            "interrupted by an agent restart; inspect partial effects"
+                        }
+                        Ok(RunStatus::Unknown) => "the agent does not know this run id",
+                        Err(_) if !race || attach_waits >= ATTACH_RACE_RETRIES => {
+                            "run status unavailable"
+                        }
+                        Ok(RunStatus::Active | RunStatus::Queued)
+                            if attach_waits >= ATTACH_RACE_RETRIES =>
+                        {
+                            "run still active or queued"
+                        }
+                        _ => {
+                            attach_waits += 1;
+                            tokio::time::sleep(ATTACH_RACE_BACKOFF).await;
+                            continue;
+                        }
+                    };
+                    let attach_err = format!(
+                        "{} {attach_err} ({reason})",
+                        crate::executor::UNRESOLVED_RUN
+                    );
                     return match first_gap_error {
-                        // The reconnect itself failed: a second consecutive
-                        // failure — terminate the turn with the ORIGINAL
-                        // gap error attached (O5).
                         Some(original) => {
                             Err(anyhow!("{original} (reconnect also failed: {attach_err})"))
                         }
@@ -859,12 +858,25 @@ pub fn parse_run_status(state: &Value, run_id: &str) -> RunStatus {
     }
     if let Some(terminal) = read_field(state, &["requestedRun", "requested_run"]) {
         if is_run(terminal) {
+            let Some(status) = read_str(
+                terminal,
+                &["status", "state", "terminalState", "terminal_state"],
+            ) else {
+                return RunStatus::Unknown;
+            };
+            match status.to_ascii_lowercase().as_str() {
+                "running" | "active" | "starting" => return RunStatus::Active,
+                "queued" => return RunStatus::Queued,
+                "completed" | "failed" | "error" | "cancelled" | "canceled" | "incomplete" => (),
+                "interrupted" => {
+                    return RunStatus::Interrupted {
+                        error: read_str(terminal, &["error"]),
+                    }
+                }
+                _ => return RunStatus::Unknown,
+            }
             return RunStatus::Terminal {
-                state: read_str(
-                    terminal,
-                    &["status", "state", "terminalState", "terminal_state"],
-                )
-                .unwrap_or_else(|| "completed".to_string()),
+                state: status,
                 error: read_str(terminal, &["error"]),
                 usage: read_field(terminal, &["usage"]).cloned(),
                 duration_ms: read_field(terminal, &["durationMs", "duration_ms"])
@@ -1024,13 +1036,22 @@ async fn consume_run_stream(
                     }
                 }
             }
+            // The terminal error can omit the compaction phase entirely.
+            // Do not end a run on this event alone: the agent may recover.
+            "compaction_failed" => summary.error = Some("compaction_failed".into()),
+            "compaction_committed" => summary.error = None,
             "agent_end" => {
-                summary.error = data.get("error").and_then(|v| v.as_str()).map(String::from);
+                let error = data.get("error").and_then(|v| v.as_str());
                 summary.terminal_state = data
                     .get("state")
                     .and_then(|v| v.as_str())
                     .unwrap_or("completed")
                     .to_string();
+                summary.error = if summary.terminal_state == "error" && summary.error.is_some() {
+                    Some(format!("compaction_failed: {}", error.unwrap_or_default()))
+                } else {
+                    error.map(String::from)
+                };
                 summary.usage = data.get("usage").cloned();
                 summary.duration_ms = data.get("duration_ms").and_then(|v| v.as_i64());
                 // The agent's own truncation verdict (model stream cut off
@@ -1044,7 +1065,11 @@ async fn consume_run_stream(
                     .get("error")
                     .and_then(|v| v.as_str())
                     .unwrap_or("unknown error");
-                summary.error = Some(msg.to_string());
+                summary.error = Some(if summary.error.is_some() {
+                    format!("compaction_failed: {msg}")
+                } else {
+                    msg.to_string()
+                });
                 summary.terminal_state = "error".to_string();
                 return StreamOutcome::Done;
             }
