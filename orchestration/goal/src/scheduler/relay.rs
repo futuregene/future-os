@@ -449,12 +449,21 @@ where
     );
     let load = || store.replay(goal_id)?.context("relay goal not found");
     opts.validate(&load()?)?;
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(store.goal_dir(goal_id).join("relay.lock"))?;
+    let lock = open_lock_file(&store.goal_dir(goal_id).join("relay.lock"))?;
     fs2::FileExt::try_lock_exclusive(&lock).context("another relay holds this goal")?;
     drive(load, opts, foreground).await
+}
+
+/// The handle must be opened with **read** access: on Windows `fs2`'s
+/// `try_lock_exclusive` is `LockFileEx`, which requires `GENERIC_READ`. An
+/// append-only (`FILE_APPEND_DATA`-only) handle makes every lock attempt fail
+/// with `ERROR_ACCESS_DENIED` (5); see `Store::append_locked`.
+fn open_lock_file(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .append(true)
+        .open(path)
 }
 
 async fn drive<F, Fut>(
@@ -550,6 +559,48 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    #[test]
+    fn relay_lock_handle_is_readable_and_exclusive() {
+        use fs2::FileExt;
+        use std::io::{Read, Seek, SeekFrom, Write};
+        let dir = std::env::temp_dir().join(format!(
+            "future-goal-relay-lock-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("relay.lock");
+        let held = open_lock_file(&path).unwrap();
+        held.try_lock_exclusive().unwrap();
+        // Windows `LockFileEx` needs `GENERIC_READ`, so the handle must also be
+        // readable (append-only handles fail every lock attempt there).
+        let mut writer = &held;
+        writer.write_all(b"locked").unwrap();
+        let mut reader = &held;
+        reader.seek(SeekFrom::Start(0)).unwrap();
+        let mut buf = [0u8; 6];
+        reader.read_exact(&mut buf).unwrap();
+        assert_eq!(&buf, b"locked");
+        // A second relay handle is excluded while the first holds the lock.
+        let second = open_lock_file(&path).unwrap();
+        let err = second.try_lock_exclusive().unwrap_err();
+        assert_eq!(
+            err.raw_os_error(),
+            fs2::lock_contended_error().raw_os_error()
+        );
+        drop(second);
+        FileExt::unlock(&held).unwrap();
+        drop(held);
+        // Once released, a new relay can take it.
+        let third = open_lock_file(&path).unwrap();
+        third.try_lock_exclusive().unwrap();
+        FileExt::unlock(&third).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
