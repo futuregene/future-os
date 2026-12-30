@@ -212,7 +212,7 @@ function DevicePolicy({ desktopId, scopeId, gate, reader }: { desktopId: string;
       onChange={value => void changeStartup(value)} />
     {error && <Text accessibilityRole="alert" style={s.warn}>{w("无法读写手机上的启动设置，请稍后再试。", "Couldn’t access startup settings on this phone. Try again later.")}</Text>}
     {chat && <View style={s.group}>
-      <Pick title={w("主模型", "Main model")} value={chat.model} disabled={gate.checking || c.blocked("setChatModel")}
+      <Pick spaced title={w("主模型", "Main model")} value={chat.model} disabled={gate.checking || c.blocked("setChatModel")}
         options={[{ value: "", label: w("跟随电脑默认模型", "Computer default") }, ...Array.from(new Set((chat.models ?? c.data?.models)?.filter(Boolean)), value => ({ value, label: value }))]}
         onSelect={model => { if (chat.model !== model && (!model || c.data?.models.includes(model))) void c.send({ op: "setChatModel", model, revision: chat.revision }); }} />
       {(routesWork(chat) || !c.data?.reviewFollowsMain) && <Text style={s.hint}>{routesWork(chat)

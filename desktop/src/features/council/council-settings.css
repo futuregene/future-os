@@ -8,6 +8,11 @@
 .cc-permissions > section > .cc-row { flex-wrap: nowrap; }
 .cc-settings .cc-coordinator strong { font-size: 1rem; font-weight: 650; }
 .cc-settings .cc-coordinator select { max-width: 50%; text-overflow: ellipsis; }
+.cc-settings .cc-main-model { justify-content: space-between; }
+.cc-settings .cc-model-picker { position: relative; display: flex; align-items: center; width: min(100%, 20rem); }
+.cc-settings .cc-model-picker select { appearance: none; width: 100%; max-width: 100%; min-height: 2.75rem; padding: .625rem 2.5rem .625rem 1rem; cursor: pointer; }
+.cc-model-picker svg { position: absolute; right: .875rem; color: var(--cc-mid); pointer-events: none; }
+.cc-settings .cc-model-description { flex-basis: 100%; text-wrap: balance; }
 .cc-settings .cc-review-options > summary { color: var(--cc-action); font-weight: 550; padding-block: .15rem; }
 .cc-settings .cc-review-options:where([open]) > summary,
 .cc-settings .cc-settings-advanced:where([open]) > summary { margin-bottom: .65rem; }
@@ -48,6 +53,7 @@
 @container (max-width: 25rem) {
   .cc-settings .cc-coordinator { display: grid; grid-template-columns: minmax(0, 1fr); }
   .cc-settings .cc-coordinator select { max-width: 100%; width: 100%; }
+  .cc-settings .cc-model-picker { width: 100%; }
   .cc-model-grid { grid-template-columns: minmax(0, 1fr); }
   .cc .cc-roles label { grid-template-columns: minmax(0, 1fr); padding: .65rem; }
   .cc .cc-save-policy .cc-grow { flex-basis: 100%; }

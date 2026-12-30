@@ -1,7 +1,7 @@
 import type { CouncilPolicy, CouncilTrial } from "@future-os/remote-protocol";
 import type { Council } from "./useCouncil";
 import { councilAutomationNotice, councilComparison, councilPhaseModel, councilPolicyValid, councilSetPhaseModel } from "@future-os/remote-protocol";
-import { ClipboardList, Layers, ListChecks, PenLine, ShieldCheck, Sprout } from "lucide-react";
+import { ChevronDown, ClipboardList, Layers, ListChecks, PenLine, ShieldCheck, Sprout } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Switch } from "../../components/ui/Switch";
@@ -465,22 +465,25 @@ export function CouncilSettings({ council }: { council: Council }) {
         </div>
       )}
       {enabled && snapshot?.chat && (
-        <label className="cc-coordinator">
-          <span className="cc-grow">
-            <strong>{t("chat.model")}</strong>
+        <label className="cc-coordinator cc-main-model">
+          <strong>{t("chat.model")}</strong>
+          <span className="cc-model-picker">
+            <select
+              aria-label={t("chat.model")}
+              value={snapshot.chat.model}
+              disabled={!council.writable || council.locked({ op: "setChatModel", model: "", revision: snapshot.chat.revision })}
+              onChange={event => void council.mutate({ op: "setChatModel", model: event.target.value, revision: snapshot.chat!.revision })}
+            >
+              <option value="">{t("defaultModel")}</option>
+              {snapshot.chat.model && !(snapshot.chat.models ?? snapshot.models).includes(snapshot.chat.model) && <option disabled value={snapshot.chat.model}>{snapshot.chat.model}</option>}
+              {(snapshot.chat.models ?? snapshot.models).map(model => <option key={model}>{model}</option>)}
+            </select>
+            <ChevronDown size={16} aria-hidden />
+          </span>
+          <span className="cc-model-description">
             <small>{t(modelHint[chatMode(snapshot.chat)], { host: council.host })}</small>
             {snapshot.reviewFollowsMain && <small>{t("chat.mainReviewHint")}</small>}
           </span>
-          <select
-            aria-label={t("chat.model")}
-            value={snapshot.chat.model}
-            disabled={!council.writable || council.locked({ op: "setChatModel", model: "", revision: snapshot.chat.revision })}
-            onChange={event => void council.mutate({ op: "setChatModel", model: event.target.value, revision: snapshot.chat!.revision })}
-          >
-            <option value="">{t("defaultModel")}</option>
-            {snapshot.chat.model && !(snapshot.chat.models ?? snapshot.models).includes(snapshot.chat.model) && <option disabled value={snapshot.chat.model}>{snapshot.chat.model}</option>}
-            {(snapshot.chat.models ?? snapshot.models).map(model => <option key={model}>{model}</option>)}
-          </select>
         </label>
       )}
       <Status council={council} />
