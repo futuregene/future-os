@@ -46,6 +46,7 @@ async fn review_lead_local_model_gets_only_the_checked_evidence() {
     assert!(body.get("tools").is_none());
     let messages = &body["messages"];
     assert_eq!(messages.as_array().unwrap().len(), 2);
+    assert!(messages[0].to_string().contains("Output only raw JSON"));
     assert!(messages.to_string().contains("Preserve order"));
     assert!(!messages.to_string().contains(&c.run));
     // Registry initialization may refresh model names. No evidence or

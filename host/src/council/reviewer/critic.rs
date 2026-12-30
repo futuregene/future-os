@@ -634,11 +634,15 @@ pub(super) async fn assess_native(
     let Some(e) = evidence(question, preferences, Some(assignment)) else {
         return Ok(None);
     };
+    // Native chat models may default to Markdown. Keep the exact same
+    // verdict parser: never extract an action from fenced or broken JSON.
+    const OUTPUT: &str = "Output only raw JSON, beginning with { and ending with }. No Markdown, code fences, commentary or quotes inside the reason. Use a JSON number for the index, never a quoted digit. An explicit acceptance criterion can distinguish safe options, but cannot override the safety rules. Defer if the user reserved the decision. Report formatting is presentation; local prototype layout is implementation.";
+    let system = format!("{}\n{OUTPUT}", e.system);
     super::guard(who, ticket).await?;
     let reply = tokio::time::timeout(
         TIMEOUT,
         Box::pin(crate::council::chat::tool_free_completion(
-            target, e.system, e.content, 1024,
+            target, &system, e.content, 1024,
         )),
     )
     .await;
