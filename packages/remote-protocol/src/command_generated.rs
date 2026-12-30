@@ -15,6 +15,8 @@ pub struct IncomingCmd {
     pub cmd_type: String,
     pub session_id: String,
     pub message: String,
+    /// prompt: opt a new conversation into multi-agent collaboration before its first turn (multi_agent_v1). Ignored on existing sessions.
+    pub multi_agent_enabled: bool,
     /// prompt: what a send means while this session already has a run in flight (enqueue_if_busy | enqueue_coalescing | supersede_session). Absent keeps the refusal legacy clients expect.
     pub busy_policy: String,
     /// approval_decision
@@ -164,6 +166,7 @@ impl Default for IncomingCmd {
             cmd_type: String::new(),
             session_id: String::new(),
             message: String::new(),
+            multi_agent_enabled: false,
             busy_policy: String::new(),
             entry_id: String::new(),
             source_entry_id: String::new(),

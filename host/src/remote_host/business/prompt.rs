@@ -33,6 +33,7 @@ pub(super) async fn execute(cmd: &IncomingCmd, sink: &dyn ReplySink) {
                 RemotePromptOptions {
                     model_id,
                     thinking_level,
+                    multi_agent_enabled: cmd.multi_agent_enabled,
                     mode: cmd.mode.clone(),
                     workspace_id: cmd.workspace_id.clone(),
                     upload_references: cmd.attachments.clone(),
@@ -137,6 +138,7 @@ pub(super) async fn execute(cmd: &IncomingCmd, sink: &dyn ReplySink) {
                 &cmd.session_id,
                 build_continue_prompt(&cmd.run_id),
                 RemotePromptOptions {
+                    multi_agent_enabled: false,
                     model_id: None,
                     thinking_level: None,
                     mode: "chat".to_string(),
@@ -423,6 +425,7 @@ pub(crate) fn remote_prompt_receipt(command_id: &str) -> Result<Option<Value>, c
 pub(crate) struct RemotePromptOptions {
     pub(crate) model_id: Option<String>,
     pub(crate) thinking_level: Option<String>,
+    pub(crate) multi_agent_enabled: bool,
     pub(crate) mode: String,
     pub(crate) workspace_id: String,
     pub(crate) upload_references: Vec<crate::remote_host::files::UploadReference>,
@@ -558,6 +561,7 @@ pub(crate) async fn prepare_remote_prompt(
     let RemotePromptOptions {
         model_id,
         thinking_level,
+        multi_agent_enabled,
         mode,
         workspace_id,
         upload_references,
@@ -661,13 +665,17 @@ pub(crate) async fn prepare_remote_prompt(
     );
     #[cfg(test)]
     let prepared = prepared.and_then(|prepared| injected_prepare_failure().map(|()| prepared));
-    let prepared = match prepared {
+    let mut prepared = match prepared {
         Ok(prepared) => prepared,
         Err(error) => {
             crate::remote_host::files::rollback_claimed(&attachments);
             return Err(error);
         }
     };
+    // Only a draft may opt in here. Follow-ups must preserve the session setting.
+    if session_id.is_empty() && multi_agent_enabled {
+        prepared.multi_agent_enabled = Some(true);
+    }
     seg.close("remote_persist");
     // Notify frontend: new thread/run appeared (trigger list refresh).
     crate::emit_remote_activity(&thread.id);
@@ -828,6 +836,7 @@ mod tests {
         }
 
         let options = |policy: &str| RemotePromptOptions {
+            multi_agent_enabled: false,
             model_id: None,
             thinking_level: None,
             mode: "chat".to_string(),
@@ -1001,6 +1010,7 @@ mod tests {
             "",
             "hi".to_string(),
             RemotePromptOptions {
+                multi_agent_enabled: false,
                 model_id: None,
                 thinking_level: None,
                 mode: "workspace".to_string(),
@@ -1433,6 +1443,7 @@ mod tests {
         let workspace = seed_workspace(home.path(), "apps");
         let thread = seed_thread(&workspace.id, Some("sess-app-bound"));
         let options = |app_id: &str| RemotePromptOptions {
+            multi_agent_enabled: false,
             model_id: None,
             thinking_level: None,
             mode: "workspace".to_string(),
