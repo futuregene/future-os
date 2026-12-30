@@ -68,7 +68,7 @@ export function Generating({ discovery, host }: { discovery: Discovery; host: st
 
 function DiscoverySummary({ discovery, children }: { discovery: Discovery; children: ReactNode }) {
   const { t } = useTranslation("council");
-  const { data, run, disabled, failed, loading, paidScan } = discovery;
+  const { data, run, disabled, failed, loading, progress, paidScan } = discovery;
   const { state, count, stale, targetId } = data;
   const ready = state === "ready" && !failed && !loading;
   return (
@@ -103,7 +103,7 @@ function DiscoverySummary({ discovery, children }: { discovery: Discovery; child
               {(!discovery.decider || targetId || (state !== "new" && state !== "error")) && <Retry discovery={discovery} />}
             </div>
           )
-        : loading && <p role="status">{t("checking")}</p>}
+        : loading && <p role="status">{progress ? t("scan.checkingBatches", progress) : t("checking")}</p>}
       {ready && data.method === "localFallback" && <small role="status">{t("scan.localFallback")}</small>}
       {ready && data.method === "reused" && <small>{t("scan.reused")}</small>}
       {ready && !count && !stale && <small>{t(targetId ? "scan.none" : "scan.empty")}</small>}

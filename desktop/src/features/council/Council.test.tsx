@@ -4998,7 +4998,7 @@ describe("history discovery", () => {
     expect(scans()[0]?.input).toMatchObject({ action: "poll", generation: "g1", page: 0 });
     expect(container.textContent).not.toMatch(/Previous page|Next page/);
     expect(scans()[1]?.input).toMatchObject({ action: "poll", generation: "g2", page: 1 });
-    expect(find(".cc-discovery").textContent).toContain(en.checking);
+    expect(find(".cc-discovery [role=status]").textContent).toBe("Checking suggestions · 1 of 2 batches complete");
     expect(container.querySelector(".cc-ideas:not([hidden])")).toBeNull();
     await act(async () => finish({ ...local, discovery: scan("ready", { generation: "g2", count: 5, pages: 2, page: 1, stale: 1 }) }));
     expect(find(".cc-discovery").textContent).toContain(en.scan.stale);

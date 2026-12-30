@@ -305,6 +305,7 @@
     "title": "Reading conversations",
     "progress": "{{processed}} / {{total}} conversations · {{percent}}%",
     "grouping": "Grouping conversations into projects",
+    "checkingBatches": "Checking suggestions · {{completed}} of {{total}} batches complete",
     "localFallback": "This scan used local grouping instead.",
     "reused": "Showing suggestions from the previous scan.",
     "dismiss": "Remove suggestion",

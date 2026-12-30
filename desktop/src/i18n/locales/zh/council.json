@@ -305,6 +305,7 @@
     "title": "正在读取会话",
     "progress": "已读取 {{processed}} / {{total}} 个会话 · {{percent}}%",
     "grouping": "正在按项目整理会话",
+    "checkingBatches": "正在核对项目建议 · 已完成 {{completed}} / {{total}} 批",
     "localFallback": "这次已改用本地整理。",
     "reused": "沿用上次整理的建议。",
     "dismiss": "移除建议",

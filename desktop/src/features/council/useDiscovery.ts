@@ -25,6 +25,7 @@ export function useDiscovery(council: Council, visible: boolean, projects: boole
   if (!data && snapshot?.discovery)
     setData({ ...snapshot.discovery, groups: [] });
   const [loaded, setLoaded] = useState<CouncilSnapshot>();
+  const [progress, setProgress] = useState<{ completed: number; total: number }>();
   const [showResults, setShowResults] = useState(false);
   const [command, setCommand] = useState<Command>();
   const [paidPending, setPaidPending] = useState(false);
@@ -113,9 +114,15 @@ export function useDiscovery(council: Council, visible: boolean, projects: boole
       // Never carry a start/restart grant onto a subsequent page.
       if (first.state === "ready")
         collecting = first;
+      // The collector requests the next batch only after validating the last.
+      // Count those batches without publishing partial suggestions or rerendering
+      // the existing list during a background refresh.
+      let completed = 0;
       const next = await collectCouncilDiscovery(first, async (page) => {
         if (epoch !== epochRef.current)
           return;
+        if (loading)
+          setProgress({ completed: ++completed, total: first.pages });
         return readerRef.current.inspect({ op: "discoverProjects", action: "poll", generation: first.generation, page }, checked);
       });
       if (epoch !== epochRef.current)
@@ -152,6 +159,7 @@ export function useDiscovery(council: Council, visible: boolean, projects: boole
     }
     finally {
       flightRef.current = false;
+      setProgress(undefined);
       if (paid)
         setPaidPending(false);
       setCommand(current => current === command ? undefined : current);
@@ -212,6 +220,7 @@ export function useDiscovery(council: Council, visible: boolean, projects: boole
     disabled,
     verifying,
     loading,
+    progress,
     run,
     dismiss: () => {
       epochRef.current = Symbol("discovery");
