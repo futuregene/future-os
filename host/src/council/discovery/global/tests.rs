@@ -310,6 +310,58 @@ fn proposed(docs: &[planner::Input], name: &str, review: &Review) -> Vec<cluster
 }
 
 #[test]
+fn global_review_promotes_supported_small_goals_not_unsubstantiated_votes() {
+    let mut db = open(std::path::Path::new(":memory:")).unwrap();
+    db.execute("UPDATE council_settings SET enabled=1", [])
+        .unwrap();
+    let generation = begin(&mut db, "start", "").unwrap().unwrap();
+    let mut docs = project_rows(
+        None,
+        &[
+            "准备山茶画展的展品目录",
+            "继续",
+            "天气预报",
+            "天气预报",
+            "天气预报",
+        ],
+    );
+    docs[1].title = "海报制作".into();
+    let text = json!({"projects":[["天气预报", "天气"], ["海报制作", "宣传"], ["山茶画展", "举办画展"]],
+        "by_id":{"1":3,"2":2,"3":1,"4":1,"5":1}});
+    let plan = proposal(
+        &text.to_string(),
+        &docs.iter().collect::<Vec<_>>(),
+        &review(),
+    )
+    .unwrap();
+    let inventory = Inventory {
+        versions: docs.iter().map(|d| (d.id.clone(), "v".into())).collect(),
+        docs,
+        ..Default::default()
+    };
+    let catalog = Catalog::read(&db).unwrap();
+    publish_review(
+        &mut db,
+        &generation,
+        Counts::default(),
+        plan,
+        inventory,
+        HashMap::new(),
+        Some(Publication {
+            catalog,
+            fingerprint: None,
+        }),
+    )
+    .unwrap();
+    let (_, groups) = page(&db, 0).unwrap();
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0].name, "山茶画展");
+    assert!(groups[0].small_workspace);
+    assert_eq!(groups[1].name, "天气预报");
+    assert!(assigned(&db).unwrap().is_empty());
+}
+
+#[test]
 fn stable_review_uses_the_shared_product_or_user_phrase_for_the_same_members() {
     let docs = project_rows(
         Some("NorthShelf"),
