@@ -227,11 +227,21 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
     const token = epochRef.current;
     try {
       const view = await councilRequest(target, peer, { ...request, scopeId: current.scopeId });
-      if (token !== epochRef.current || liveRef.current !== current)
-        throw new Error("COUNCIL_STALE");
+      const check = () => {
+        const live = liveRef.current;
+        // A background board refresh can land between any two suggestion
+        // pages. Only read-only polls of the same scan can outlive a projection.
+        const scan = live?.snapshot?.discovery;
+        const sameScan = request.op === "discoverProjects" && request.action === "poll"
+          && live?.enabled && live.book === current.book && scan?.state === "ready"
+          && view.discovery?.state === "ready" && view.discovery.generation === scan.generation
+          && view.discovery.targetId === scan.targetId;
+        if (token !== epochRef.current || (live !== current && !sameScan))
+          throw new Error("COUNCIL_STALE");
+      };
+      check();
       const value = await read(view);
-      if (token !== epochRef.current || liveRef.current !== current)
-        throw new Error("COUNCIL_STALE");
+      check();
       return value;
     }
     catch (error) {

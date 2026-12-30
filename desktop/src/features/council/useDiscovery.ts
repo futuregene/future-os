@@ -32,6 +32,12 @@ export function useDiscovery(council: Council, visible: boolean, projects: boole
   const [pendingTarget, setPendingTarget] = useState<string>();
   const [failed, setFailed] = useState(false);
   const [dismissed, setDismissed] = useState(false);
+  // Continue a verified scan with the current board's reader, not the one
+  // captured at page zero. A full pass may span several board refreshes.
+  const readerRef = useRef({ inspect, snapshot });
+  useLayoutEffect(() => {
+    readerRef.current = { inspect, snapshot };
+  }, [inspect, snapshot]);
   const flightRef = useRef(false);
   const epochRef = useRef(Symbol("discovery"));
   useLayoutEffect(() => {
@@ -110,13 +116,13 @@ export function useDiscovery(council: Council, visible: boolean, projects: boole
       const next = await collectCouncilDiscovery(first, async (page) => {
         if (epoch !== epochRef.current)
           return;
-        return inspect({ op: "discoverProjects", action: "poll", generation: first.generation, page }, checked);
+        return readerRef.current.inspect({ op: "discoverProjects", action: "poll", generation: first.generation, page }, checked);
       });
       if (epoch !== epochRef.current)
         return;
       setPendingTarget(undefined);
       setData(next);
-      setLoaded(snapshot);
+      setLoaded(readerRef.current.snapshot);
       if ((generating || paid) && next.state === "ready") {
         // Open the results on return from a scan, not on ordinary tab visits.
         setShowResults(true);

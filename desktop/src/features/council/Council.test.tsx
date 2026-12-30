@@ -4904,6 +4904,60 @@ describe("history discovery", () => {
     expect(JSON.stringify(localStorage)).not.toContain("Book");
   });
 
+  it("finishes a long rescan across background board refreshes without replaying it or exposing partial results", async () => {
+    local.projects = [];
+    local.discovery = scan("ready");
+    local.defaultDiscovery = local.addSuggestedProjects = true;
+    local.decider = { enabled: true, revision: 1 };
+    await openProjects();
+    const pages = 19;
+    let finish!: () => void;
+    discover = async (view, input) => {
+      if (input.action === "restart") {
+        local.discovery = scan("ready", { generation: "g2", count: pages, pages });
+        return { ...view, discovery: scan("running", { generation: "g2" }) };
+      }
+      const page = input.page ?? 0;
+      if (page === 1 || page === pages - 1)
+        await new Promise<void>(resolve => finish = resolve);
+      return { ...view, discovery: { ...local.discovery!, page, groups: [{ ...group(`Guide ${page}`), generation: "g2" }] } };
+    };
+    await click(en.scan.restart);
+    await click(`Confirm: ${en.scan.restart}`);
+    for (const page of [1, pages - 1]) {
+      await advance(15_000);
+      expect(scans().pop()?.input).toMatchObject({ action: "poll", page });
+      expect(container.textContent).not.toMatch(/Guide 0|Add all/);
+      await act(async () => finish());
+      expect(container.textContent).not.toContain(en.scan.error);
+    }
+    await advance(1000);
+    expect(container.textContent).not.toContain(en.scan.error);
+    expect(find(".cc-discovery h2").textContent).toBe(`Suggested projects (${pages})`);
+    expect(scans().slice(1).map(r => r.input)).toMatchObject([
+      { action: "restart", discoveryRevision: 1 },
+      ...Array.from({ length: pages }, (_, page) => ({ action: "poll", page, generation: "g2" })),
+    ]);
+  });
+
+  it("rejects a late page when a background refresh reports a different scan", async () => {
+    local.projects = [];
+    local.discovery = scan("ready", { count: 2, pages: 2 });
+    let finish!: () => void;
+    discover = async (view, input) => {
+      const page = input.page ?? 0;
+      if (page === 1)
+        await new Promise<void>(resolve => finish = resolve);
+      return { ...view, discovery: scan("ready", { count: 2, pages: 2, page, groups: [group(`Old ${page}`)] }) };
+    };
+    await openProjects();
+    local.discovery = scan("ready", { generation: "g2" });
+    await advance(15_000);
+    await act(async () => finish());
+    expect(container.textContent).not.toMatch(/Old 0|Old 1|Add all/);
+    expect(find(".cc-discovery [role=alert]").textContent).toBe(en.scan.error);
+  });
+
   it("keeps verified suggestions on screen while a newer snapshot re-checks them", async () => {
     local.discovery = scan("ready", { count: 1, pages: 1, groups: [group("Guide")] });
     await openProjects();
