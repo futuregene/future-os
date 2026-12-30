@@ -4254,6 +4254,8 @@ describe("history discovery", () => {
       expect(find(".cc-generating").textContent).toContain(notice);
       expect(find(".cc-generating").textContent).not.toMatch(/DeepSeek|Flash|Future|Decider|\d/);
       expect(notice).toMatch(/Charges|费用/);
+      expect(notice).toMatch(/existing project names|已有项目名/);
+      expect(notice).toMatch(/private information|私密内容/);
       expect(scans()).toHaveLength(0);
       await tap(".cc-generating .cc-primary");
       expect(find(".cc-discovery h2").textContent).toContain("5");
@@ -4274,7 +4276,7 @@ describe("history discovery", () => {
       expect(find(".cc-scroll").scrollTop).toBe(0);
       expect(find(".cc-ideas-toggle").getAttribute("aria-expanded")).toBe("true");
       expect(find(".cc-ideas").compareDocumentPosition(find(".cc-projects")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-      expect(scans().map(r => r.input)).toMatchObject([{ action: "start", discoveryRevision: 1 }, { action: "poll", page: 1 }, { action: "restart", discoveryRevision: 1 }, { action: "poll", page: 1 }]);
+      expect(scans().map(r => r.input)).toMatchObject([{ action: "start", discoveryRevision: 1, includeProjectNames: true }, { action: "poll", page: 1 }, { action: "restart", discoveryRevision: 1, includeProjectNames: true }, { action: "poll", page: 1 }]);
     }
     finally {
       window.history.replaceState({}, "", original);
@@ -4489,7 +4491,7 @@ describe("history discovery", () => {
     await click(en.scan.start);
     await advance(4000);
     expect(scans().map(r => r.input)).toEqual([
-      { op: "discoverProjects", scopeId: local.scopeId, action: "start", generation: "", discoveryRevision: 2 },
+      { op: "discoverProjects", scopeId: local.scopeId, action: "start", generation: "", discoveryRevision: 2, includeProjectNames: true },
       { op: "discoverProjects", scopeId: local.scopeId, action: "poll", page: 1, generation: "g1" },
     ]);
     expect(container.textContent).not.toMatch(/Unverified|Add all/);
@@ -4571,7 +4573,7 @@ describe("history discovery", () => {
     discover = async view => ({ ...view, discovery: scan("ready", { method: "flash" }) });
     await click(en.scan.retry);
     expect(scans().map(r => r.input)).toStrictEqual([
-      { op: "discoverProjects", scopeId: local.scopeId, action: "start", generation: "", discoveryRevision: 4 },
+      { op: "discoverProjects", scopeId: local.scopeId, action: "start", generation: "", discoveryRevision: 4, includeProjectNames: true },
       ...[0, 1, 0].map(page => ({ op: "discoverProjects", scopeId: local.scopeId, action: "poll", generation: "g1", page })),
     ]);
     expect(mutations()).toEqual([]);
@@ -4606,7 +4608,7 @@ describe("history discovery", () => {
     expect(scans().every(({ input }) => "action" in input && input.action === "poll" && !("discoveryRevision" in input))).toBe(true);
     discover = async view => ({ ...view, discovery: scan("ready", { generation: "g2", method: "localFallback" }) });
     await click(confirm);
-    expect(scans().pop()).toStrictEqual({ target: "remote", input: { op: "discoverProjects", scopeId: remote.scopeId, action: "restart", generation: "g1", discoveryRevision: 4 } });
+    expect(scans().pop()).toStrictEqual({ target: "remote", input: { op: "discoverProjects", scopeId: remote.scopeId, action: "restart", generation: "g1", discoveryRevision: 4, includeProjectNames: true } });
     expect(find(".cc-discovery [role=status]").textContent).toBe(en.scan.localFallback);
     expect(find(".cc-discovery").textContent).not.toMatch(/Flash|fallback|model|local analysis/i);
     await advance(16000);
@@ -4640,14 +4642,14 @@ describe("history discovery", () => {
     await click(en.scan.start);
     await advance(3000);
     expect(scans()).toHaveLength(2);
-    expect(scans()[1]?.input).toMatchObject({ action: "start", discoveryRevision: 8 });
+    expect(scans()[1]?.input).toMatchObject({ action: "start", discoveryRevision: 8, includeProjectNames: true });
     expect(find(".cc-generating").textContent).toContain(en.scan.paidNotice);
     discover = async view => ({ ...view, discovery: scan("error") });
     await click(en.scan.start);
     expect(find(".cc-generating").textContent).toContain(en.scan.paidNotice);
     discover = async view => ({ ...view, discovery: scan("ready", { method: "local" }) });
     await click(en.scan.restart);
-    expect(scans()[3]?.input).toMatchObject({ action: "restart", discoveryRevision: 8 });
+    expect(scans()[3]?.input).toMatchObject({ action: "restart", discoveryRevision: 8, includeProjectNames: true });
     expect(find(".cc-discovery").textContent).not.toMatch(/Flash|fallback|model|local analysis/i);
   });
 
@@ -4669,7 +4671,7 @@ describe("history discovery", () => {
     await click(en.scan.retry);
     expect(scans().map(r => r.input)).toStrictEqual([
       { op: "discoverProjects", scopeId: local.scopeId, action: "poll", generation: "g1", page: 0 },
-      { op: "discoverProjects", scopeId: local.scopeId, action: "restart", generation: "g1", discoveryRevision: 2 },
+      { op: "discoverProjects", scopeId: local.scopeId, action: "restart", generation: "g1", discoveryRevision: 2, includeProjectNames: true },
       { op: "discoverProjects", scopeId: local.scopeId, action: "poll", generation: "g1", page: 0 },
     ]);
     expect(find(".cc-discovery").textContent).not.toMatch(/Flash|fallback|model|local analysis/i);

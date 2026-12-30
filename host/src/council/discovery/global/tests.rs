@@ -98,7 +98,14 @@ fn only_clean_short_evidence_and_complete_unique_answers() {
     assert_eq!(row["u"][0].as_str().unwrap().chars().count(), 150);
     assert_eq!(row["id"], 9);
     first.title = "私人医疗记录".into();
-    assert!(evidence(&first, 1).is_none());
+    first.workspace = Some("家庭隐私".into());
+    first.turns = vec!["核对持仓和孩子的体检费用 密码：不能发送".into()];
+    assert_eq!(
+        evidence(&first, 1).unwrap(),
+        json!({
+            "id": 1, "w": "家庭隐私", "t": "私人医疗记录", "u": ["核对持仓和孩子的体检费用"]
+        })
+    );
     first.title.clear();
     first.turns = vec!["会话总管转达 abc".into()];
     assert!(evidence(&first, 1).is_none());
@@ -115,7 +122,8 @@ fn only_clean_short_evidence_and_complete_unique_answers() {
         assert!(
             decode(
                 &format!(r#"{{"projects":[["OrbitDesk","layout"]],"by_id":{votes}}}"#),
-                &docs
+                &docs,
+                &[]
             )
             .is_none(),
             "{votes}"
@@ -129,14 +137,47 @@ fn only_clean_short_evidence_and_complete_unique_answers() {
     ] {
         assert!(decode(
             &json!({"projects":names,"by_id":{"1":1,"2":0}}).to_string(),
-            &docs
+            &docs,
+            &[]
         )
         .is_none());
     }
-    assert!(decode(r#"{"projects":[],"by_id":{"2":0,"1":0}}"#, &docs)
-        .unwrap()
-        .groups
-        .is_empty());
+    assert!(
+        decode(r#"{"projects":[],"by_id":{"2":0,"1":0}}"#, &docs, &[])
+            .unwrap()
+            .groups
+            .is_empty()
+    );
+}
+
+#[test]
+fn catalog_references_and_new_projects_share_one_complete_vote() {
+    let docs = (1..=5).map(doc).collect::<Vec<_>>();
+    let inputs = docs.iter().collect::<Vec<_>>();
+    let mut review = review();
+    review.existing = vec!["Atlas".into(), "持仓分析".into()];
+    review.reserved = ["Atlas", "持仓分析", "Frozen"]
+        .map(cluster::product_key)
+        .into();
+    let mut answer = json!({"projects":[["医疗软件",""],["Frozen",""]],
+        "by_id":{"1":-2,"2":1,"3":-1,"4":2,"5":0}});
+    let propose = |a: &Value| proposal(&a.to_string(), &inputs, &review);
+    let plan = propose(&answer).unwrap();
+    assert_eq!(plan.groups.len(), 3);
+    for (name, i) in [("持仓分析", 0), ("医疗软件", 1), ("Atlas", 2)] {
+        let g = plan.groups.iter().find(|g| g.name == name).unwrap();
+        assert_eq!(g.ids, [docs[i].id.clone()]);
+    }
+    for bad in [
+        json!(-3),
+        json!(isize::MIN),
+        json!("-1"),
+        json!("Atlas"),
+        json!(1.5),
+    ] {
+        answer["by_id"]["1"] = bad.clone();
+        assert!(propose(&answer).is_none(), "{bad}");
+    }
 }
 
 #[test]
@@ -146,7 +187,10 @@ fn review_accepts_one_fenced_json_object_but_no_extra_content() {
     let body = r#"{"projects":[["Orchard",""]],"by_id":{"1":1}}"#;
     let fenced = format!("```json\n{body}\n```");
     for answer in [&fenced, &format!(" ```\r\n{body}\r\n```\n")] {
-        assert_eq!(decode(answer, &docs).unwrap().groups[0].name, "Orchard");
+        assert_eq!(
+            decode(answer, &docs, &[]).unwrap().groups[0].name,
+            "Orchard"
+        );
     }
     for answer in [
         format!("notes\n{fenced}"),
@@ -157,7 +201,7 @@ fn review_accepts_one_fenced_json_object_but_no_extra_content() {
         fenced.replace("Orchard", "/tmp/path"),
         format!("```json\n{body}"),
     ] {
-        assert!(decode(&answer, &docs).is_none(), "{answer}");
+        assert!(decode(&answer, &docs, &[]).is_none(), "{answer}");
     }
 }
 
@@ -169,17 +213,17 @@ fn generic_slots_defer_without_renumbering_or_relaxing_validation() {
         "projects": [["其它项目", ""], ["Atlas", ""], ["Misc.", ""], ["OtherApp", ""]],
         "by_id": {"1": 4, "2": 1, "3": 2, "4": 3}
     });
-    let plan = decode(&answer.to_string(), &inputs).unwrap();
+    let plan = decode(&answer.to_string(), &inputs, &[]).unwrap();
     assert_eq!(plan.groups.len(), 2);
     assert_eq!(plan.groups[0].name, "Atlas");
     assert_eq!(plan.groups[0].ids, [docs[2].id.clone()]);
     assert_eq!(plan.groups[1].name, "OtherApp");
     assert_eq!(plan.groups[1].ids, [docs[0].id.clone()]);
     answer["by_id"]["2"] = json!(5);
-    assert!(decode(&answer.to_string(), &inputs).is_none());
+    assert!(decode(&answer.to_string(), &inputs, &[]).is_none());
     answer["by_id"]["2"] = json!(1);
     answer["projects"][0][0] = json!("/tmp/Other");
-    assert!(decode(&answer.to_string(), &inputs).is_none());
+    assert!(decode(&answer.to_string(), &inputs, &[]).is_none());
 }
 
 #[test]
@@ -555,12 +599,12 @@ fn request_and_response_are_limited_to_project_assignments() {
     let docs = (1..=5).map(doc).collect::<Vec<_>>();
     let inputs = docs.iter().collect::<Vec<_>>();
     let mut answer = json!({"projects":[["OrbitDesk","layout"],["Maps","navigation"]], "by_id":{"1":1,"2":1,"3":1,"4":2,"5":0}});
-    let plan = decode(&answer.to_string(), &inputs).unwrap();
+    let plan = decode(&answer.to_string(), &inputs, &[]).unwrap();
     assert_eq!(plan.groups[0].ids.len(), 3);
     assert_eq!(plan.groups[1].ids, [docs[3].id.clone()]);
     assert!(!GOAL.contains("directions"));
     answer["directions"] = json!([["Other", [1, 2]]]);
-    assert!(decode(&answer.to_string(), &inputs).is_none());
+    assert!(decode(&answer.to_string(), &inputs, &[]).is_none());
 }
 
 #[tokio::test]
@@ -605,12 +649,12 @@ async fn one_request_for_every_window_no_auto_write_or_second_paid_pass() {
         doc.workspace = Some(label.into());
     }
     let mut votes = json!({});
-    for i in 1..=38 {
-        votes[i.to_string()] = json!(if i == 35 || i == 38 {
+    for i in 1..=39 {
+        votes[i.to_string()] = json!(if i == 36 || i == 39 {
             0
-        } else if i > 35 {
+        } else if i > 36 {
             3
-        } else if i > 32 {
+        } else if i > 33 {
             2
         } else {
             1
@@ -635,8 +679,8 @@ async fn one_request_for_every_window_no_auto_write_or_second_paid_pass() {
     .await
     .unwrap();
     assert_eq!(method, "defaultModel");
-    assert_eq!(plan.groups[0].ids.len(), 32);
-    assert!(!plan.groups[0].ids.contains(&docs[1].id));
+    assert_eq!(plan.groups[0].ids.len(), 33);
+    assert!(plan.groups[0].ids.contains(&docs[1].id));
     assert_eq!(
         plan.groups[1].ids,
         [docs[33].id.clone(), docs[34].id.clone()]
@@ -660,10 +704,10 @@ async fn one_request_for_every_window_no_auto_write_or_second_paid_pass() {
     .unwrap();
     let (job, groups) = page(&db, 0).unwrap();
     assert_eq!(job.summary()["method"], "defaultModel");
-    assert_eq!(groups.len(), 2);
-    assert_eq!(groups[0].members.len(), 32);
-    assert_eq!(groups[1].name, "Blue-Sky");
-    assert_eq!(groups[1].members.len(), 3);
+    assert_eq!(groups.len(), 3);
+    assert_eq!(groups[0].members.len() + groups[1].members.len(), 33);
+    assert_eq!(groups[2].name, "Blue-Sky");
+    assert_eq!(groups[2].members.len(), 3);
     assert!(assigned(&db).unwrap().is_empty());
     let calls = || {
         server
@@ -680,24 +724,21 @@ async fn one_request_for_every_window_no_auto_write_or_second_paid_pass() {
     assert_eq!(body["model"], "selected");
     assert!(body.get("thinking").is_none());
     assert!(body.get("tools").is_none());
-    let rows: Vec<Value> =
+    let input: Value =
         serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
-    assert_eq!(rows.len(), 38);
+    assert_eq!(input["existing"], json!([]));
+    let rows = input["sessions"].as_array().unwrap();
+    assert_eq!(rows.len(), 39);
+    assert_eq!(rows[1]["t"], "confidential");
     assert_eq!(
-        rows[34],
-        json!({"id":35,"w":"OrbitDesk","t":"Report 36","u":["Prepare the layout","Check the illustrations"]})
+        rows[35],
+        json!({"id":36,"w":"OrbitDesk","t":"Report 36","u":["Prepare the layout","Check the illustrations"]})
     );
-    for hidden in [
-        "third-turn",
-        "private-",
-        "do-not-send",
-        "confidential",
-        "/Users/",
-    ] {
+    for hidden in ["third-turn", "private-", "do-not-send", "/Users/"] {
         assert!(!raw.contains(hidden));
     }
     assert!(begin_scan(&mut db, "restart", &generation, None, Some(6)).is_err());
-    assert_eq!(page(&db, 0).unwrap().1.len(), 2);
+    assert_eq!(page(&db, 0).unwrap().1.len(), 3);
     let next = begin_scan(&mut db, "restart", &generation, None, Some(7))
         .unwrap()
         .unwrap();
@@ -724,6 +765,17 @@ async fn one_request_for_every_window_no_auto_write_or_second_paid_pass() {
         .collect();
     assert_eq!(
         discover(&who, &next, 7, Some("future/selected"), &huge, review())
+            .await
+            .unwrap()
+            .1,
+        "localFallback"
+    );
+    let mut large = review();
+    large.existing = (0..3000)
+        .map(|i| planner::Target::from(format!("第{i}家医疗中心项目资料").as_str()))
+        .collect();
+    assert_eq!(
+        discover(&who, &next, 7, Some("future/selected"), &docs[..1], large)
             .await
             .unwrap()
             .1,

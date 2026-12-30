@@ -295,7 +295,7 @@
   "scan": {
     "ask": "Find projects in past conversations?",
     "notice": "Conversation summaries may be sent to the service provider. Charges may apply. Only suggestions will change.",
-    "paidNotice": "Conversation summaries will be sent to the default model’s provider. Charges may apply. Only suggestions will change.",
+    "paidNotice": "Conversation summaries and existing project names go to your default model’s provider and may include private information. Charges may apply. Only suggestions change.",
     "start": "Find projects",
     "restart": "Rescan history",
     "related": "Related conversations · {{name}}",

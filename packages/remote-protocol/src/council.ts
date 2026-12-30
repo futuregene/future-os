@@ -467,7 +467,7 @@ export type CouncilMutation =
   | { op: 'trialControl'; id: string; revision: number; action: 'shadow' | 'start' | 'promote' | 'reject' | 'revoke' };
 export type CouncilRequest = { op: 'status' } | { op: 'snapshot'; scopeId: string; projectId?: string; receiptIds?: string[]; historyPage?: number; ifSnapshot?: string }
   | { op: 'chatHistory'; scopeId: string; before?: number; query?: string; projectId?: string; day?: string; around?: string }
-  | { op: 'discoverProjects'; scopeId: string; discoveryRevision?: number; projectId?: string; projectRevision?: number; action: 'start' | 'poll' | 'restart' | 'skip'; generation: string; page?: number }
+  | { op: 'discoverProjects'; scopeId: string; discoveryRevision?: number; includeProjectNames?: true; projectId?: string; projectRevision?: number; action: 'start' | 'poll' | 'restart' | 'skip'; generation: string; page?: number }
   | { op: 'preview'; scopeId: string; id: string; revision: number; artifactId: string }
   | { op: 'suggest'; intake?: CouncilIntake; automatic?: true; deciderRevision?: number; scopeId: string; text: string; phase: CouncilPhase; intent: 'explore' | 'delegate'; projectId?: string; references?: CouncilReference[] }
   | (CouncilMutation & { requestId: string; scopeId: string });

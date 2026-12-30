@@ -57,7 +57,7 @@ export function useDiscovery(council: Council, visible: boolean, projects: boole
   const verifying = needsPage || !!command || paidPending || !!council.problem;
   const loading = !!command || paidPending || (needsPage && loaded === undefined) || !!council.problem;
   const waiting = generating && !consent && (!!pendingTarget || data?.state !== "error");
-  async function execute(request: Command | { action: "start" | "restart"; discoveryRevision: number }) {
+  async function execute(request: Command | { action: "start" | "restart"; discoveryRevision: number; includeProjectNames: true }) {
     if (flightRef.current)
       return;
     flightRef.current = true;
@@ -187,7 +187,7 @@ export function useDiscovery(council: Council, visible: boolean, projects: boole
         disabled: paidDisabled,
         confirm(action: "start" | "restart") {
           if (!paidDisabled)
-            void execute({ action, discoveryRevision });
+            void execute({ action, discoveryRevision, includeProjectNames: true });
         },
       };
   return {

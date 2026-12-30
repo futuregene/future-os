@@ -38,8 +38,8 @@ async function scanDemo(scene: "1" | "ready", zh = false) {
   response.decider!.revision = 12;
   return shot;
 }
-const paidStart = { op: "discoverProjects", scopeId: "shot", action: "start", generation: "", page: 0, discoveryRevision: 12 };
-const disclosure = ["Conversation summaries", "default model’s provider", "Charges may apply", "Only suggestions change"];
+const paidStart = { op: "discoverProjects", scopeId: "shot", action: "start", generation: "", page: 0, discoveryRevision: 12, includeProjectNames: true };
+const disclosure = ["Conversation summaries", "existing project names", "private information", "default model’s provider", "Charges may apply", "Only suggestions change"];
 const diagnostics = /DeepSeek|Flash|Decider|Future platform|sampled|excluded|eligible unassigned|103 messages|unreadable/;
 const selectedTab = () => tree.root.findAll(n => n.props.accessibilityRole === "tab" && n.props.accessibilityState?.selected)[0]?.props.testID;
 function expectResultsFirst() {
@@ -321,7 +321,7 @@ test("the default-provider capability alone still starts locally when Decider is
 
 test("Chinese first-use disclosure allows skipping without a paid call", async () => {
   setLanguage("zh"); await scanDemo("1", true); await mount(screen());
-  expect(messages()).toContain("将把会话摘要发给默认模型的服务商，可能产生费用。只更新建议。");
+  expect(messages()).toContain("将把会话摘要（可能含私密内容）和已有项目名称发给默认模型的服务商。可能产生费用，只更新建议。");
   expect(messages()).not.toMatch(/DeepSeek|Flash|Decider|采样|排除|消息摘录/);
   expect(action("开始整理")).toBeDefined();
   next(scan("skipped")); await press("跳过"); await flush();

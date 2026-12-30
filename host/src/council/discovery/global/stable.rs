@@ -173,7 +173,6 @@ fn recover_fragments(
             .iter()
             .any(|id| docs[id.as_str()].title.eq_ignore_ascii_case(&g.name));
         if reserved.contains(&key)
-            || private(&g.name)
             || history::clean_label(&g.name) != g.name
             || (occupied.contains(&key) && product_key(&votes[target].name) != key)
             || !g
@@ -267,7 +266,6 @@ pub(super) fn apply(
             g.ids.len() >= INITIAL_MINIMUM
                 && !reserved.contains(&key)
                 && (key == original || !occupied.contains(&key))
-                && !private(&g.name)
                 && history::clean_label(&g.name) == g.name
         };
         if parts.iter().map(|g| g.ids.len()).sum::<usize>() == group.ids.len()

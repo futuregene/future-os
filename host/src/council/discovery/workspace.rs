@@ -17,10 +17,7 @@ pub(super) fn candidate(row: &history::Read, active: &HashSet<String>) -> Option
         return None;
     }
     let label = cluster::workspace(&row.cwd)?;
-    (history::clean_label(&label) == label
-        && cluster::review_label(&label)
-        && !global::private(&label))
-    .then_some(label)
+    (history::clean_label(&label) == label && cluster::review_label(&label)).then_some(label)
 }
 
 // Keep accepted-sized groups and existing destinations intact. Reconsider

@@ -24,7 +24,7 @@ export function useCouncilConfirm(c: Controller, disabled: boolean, review?: unk
 
 export function scanNotice(w: Words, global = false) {
   return global
-    ? w("将把会话摘要发给默认模型的服务商，可能产生费用。只更新建议。", "Conversation summaries go to your default model’s provider. Charges may apply. Only suggestions change.")
+    ? w("将把会话摘要（可能含私密内容）和已有项目名称发给默认模型的服务商。可能产生费用，只更新建议。", "Conversation summaries and existing project names go to your default model’s provider and may include private information. Charges may apply. Only suggestions change.")
     : w("将把会话和项目摘要发给服务商，可能产生费用。只更新建议。", "Conversation and project summaries go to the provider. Charges may apply. Only suggestions change.");
 }
 

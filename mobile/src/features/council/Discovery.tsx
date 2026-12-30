@@ -68,7 +68,7 @@ export function useDiscovery({ desktopId, board, visible, projects, synced, requ
     try {
       const reply = await request(desktopId, { op: "discoverProjects", action, scopeId: board.scopeId, generation: status.generation, page: 0,
         ...(project && { projectId: project.id, projectRevision: project.revision }),
-        ...(discoveryRevision !== undefined && { discoveryRevision }) });
+        ...(discoveryRevision !== undefined && { discoveryRevision, includeProjectNames: true as const }) });
       if (!valid()) return;
       const first = checked(reply);
       if (first.state === "ready" && action !== "skip") {

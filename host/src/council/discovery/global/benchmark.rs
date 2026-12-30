@@ -29,11 +29,16 @@ fn evaluate(case: Case, mode: &str) -> Value {
         .unwrap();
         reserved.insert(cluster::product_key(name));
     }
-    let review = Review {
-        existing: organize::targets(&db, None).unwrap(),
-        reserved,
-        target: None,
-        revision: None,
+    let catalog = Catalog::read(&db).unwrap();
+    let review = if mode == "local" {
+        Review {
+            existing: organize::targets(&db, None).unwrap(),
+            reserved,
+            target: None,
+            revision: None,
+        }
+    } else {
+        catalog.review()
     };
     let ids: Vec<_> = (0..case.sessions.len())
         .map(|i| format!("s{i:04}"))
@@ -93,12 +98,13 @@ fn evaluate(case: Case, mode: &str) -> Value {
             (plan, "local")
         }
         "request" | "replay" => {
-            let (selected, rows, size) = request_rows(docs);
+            let (selected, input) = request_input(docs, &review.existing).unwrap();
             assert!(
-                size <= MAX_INPUT && (rows.len() >= INITIAL_MINIMUM || !review.existing.is_empty())
+                !selected.is_empty()
+                    && (selected.len() >= INITIAL_MINIMUM || !review.existing.is_empty())
             );
             if mode == "request" {
-                return json!({"prompt":GOAL,"input":Value::Array(rows).to_string()});
+                return json!({"prompt":GOAL,"input":input});
             }
             match proposal(case.reply.as_deref().unwrap(), &selected, &review) {
                 Some(plan) => (plan, "defaultModel"),
@@ -114,7 +120,10 @@ fn evaluate(case: Case, mode: &str) -> Value {
         plan,
         inventory.versions,
         labels,
-        None,
+        (method == "defaultModel").then_some(Publication {
+            catalog,
+            fingerprint: None,
+        }),
     )
     .unwrap();
     let mut names = vec![String::new(); ids.len()];
