@@ -296,7 +296,7 @@
   "scan": {
     "ask": "Find projects in past conversations?",
     "notice": "Conversation summaries may be sent to the service provider. Charges may apply. Only suggestions will change.",
-    "historyNotice": "Conversation summaries and existing project names go to your default model’s provider, along with titles and request excerpts from up to two conversations per project. This may include private information. Charges may apply. Only suggestions change.",
+    "historyNotice": "Your default model’s provider gets conversation summaries and existing project names, plus titles and request excerpts from up to two conversations per project. This may include private information. Charges may apply. Only suggestions change.",
     "paidNotice": "Conversation summaries and existing project names go to your default model’s provider and may include private information. Charges may apply. Only suggestions change.",
     "start": "Find projects",
     "restart": "Rescan history",
@@ -310,7 +310,7 @@
     "dismiss": "Remove suggestion",
     "dismissNamed": "Remove suggestion: {{name}}",
     "dismissHint": "Remove the entire suggestion for “{{name}}”? Existing projects and conversations won’t change.",
-    "error": "Couldn’t load suggestions. Please try again.",
+    "error": "Couldn’t load suggestions",
     "retry": "Retry",
     "continue": "Open To-dos",
     "heading": "Suggested projects",
