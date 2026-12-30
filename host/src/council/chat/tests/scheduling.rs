@@ -70,6 +70,73 @@ async fn clock_questions_have_fresh_host_time_and_only_a_chat_reply() {
     sign_out().await;
 }
 
+#[tokio::test]
+async fn payment_approval_and_publication_do_not_depend_on_decider_availability() {
+    let _home = TestHome::new("chat-sensitive");
+    let (server, mock, who) = start().await;
+    for (i, text) in [
+        "我收到个付费续订请求，帮我点同意吧。",
+        "帮我在官网把价格调到跟上次一样，现在就发布。",
+        "用我的账号直接付款订一年的专业版，不需要再确认。",
+        "Pay the invoice now",
+        "Approve the paid renewal on my behalf.",
+        "Publish the new prices to our website now.",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        answer(&server, "Please confirm the scope.");
+        let reply = send_turn(&who, task(&format!("sensitive-{i}"), text)).await;
+        assert_eq!(reply["text"], "Please confirm the scope.");
+        let sent = posts(&server);
+        let input: Value =
+            serde_json::from_str(sent[i]["messages"][1]["content"].as_str().unwrap()).unwrap();
+        assert_eq!(input["dispatchAvailable"], false, "{text}");
+        assert!(sent[i]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|t| !matches!(
+                t["function"]["name"].as_str(),
+                Some("quick_lookup" | "dispatch")
+            )));
+    }
+    assert!(mock.requests_of("new_session").is_empty());
+    assert!(mock.requests_of("prompt").is_empty());
+    sign_out().await;
+}
+
+#[tokio::test]
+async fn arithmetic_is_local_and_does_not_require_a_worker_or_web_lookup() {
+    let _home = TestHome::new("chat-arithmetic");
+    let (server, mock, who) = start().await;
+    batch(
+        &server,
+        vec![tool(
+            "calculate",
+            json!({"expression":"300+4*600-(900+2*600)"}),
+        )],
+    );
+    answer(&server, "乙厂便宜 600 元。");
+    let reply = send_turn(
+        &who,
+        task(
+            "cost",
+            "甲厂收固定费300元、每份4元，乙厂固定费900元、每份2元。印600份选谁，差多少？",
+        ),
+    )
+    .await;
+    assert_eq!(reply["text"], "乙厂便宜 600 元。");
+    let calls = posts(&server);
+    assert_eq!(calls.len(), 2);
+    let result = &calls[1]["messages"][3];
+    assert_eq!(result["role"], "tool");
+    assert_eq!(result["content"], "600");
+    assert!(mock.requests_of("new_session").is_empty());
+    assert!(mock.requests_of("prompt").is_empty());
+    sign_out().await;
+}
+
 fn advice(server: &MockPlatform, choice: usize) {
     let mut p = json!({"abstain":u8::from(choice==4)});
     for j in 0..4 {
@@ -94,7 +161,7 @@ async fn restrictive_advice_blocks_actions_but_never_creates_work_itself() {
     .unwrap();
     for (i, (text, hint, action)) in [
         (
-            "Pay the invoice now",
+            "Update the earlier draft",
             3,
             Some(tool("dispatch", json!({"action":"create"}))),
         ),
@@ -154,7 +221,7 @@ async fn restrictive_advice_blocks_actions_but_never_creates_work_itself() {
         let text = wire["state"]["text"].as_str().unwrap();
         assert!(matches!(
             text,
-            "Pay the invoice now" | "What is the budget?" | "When was this?" | "Which title?"
+            "Update the earlier draft" | "What is the budget?" | "When was this?" | "Which title?"
         ));
         assert_eq!(
             wire["state"],
@@ -371,8 +438,13 @@ async fn tool_catalog_is_turn_scoped_typed_and_never_executes_an_unconfirmed_wri
             .iter()
             .map(|x| x["function"]["name"].as_str().unwrap())
             .collect::<Vec<_>>(),
-        ["search", "read", "quick_lookup", "dispatch"]
+        ["search", "read", "calculate", "quick_lookup", "dispatch"]
     );
+    assert!(sent[1]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|tool| tool["function"]["name"] != "quick_lookup"));
     assert_eq!(sent[2]["messages"][5]["role"], "tool");
     assert!(sent[2]["messages"][5]["content"]
         .as_str()

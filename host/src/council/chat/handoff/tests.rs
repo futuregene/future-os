@@ -6,6 +6,28 @@ use crate::test_support::agent::{
 use tokio::sync::oneshot;
 
 #[test]
+fn confirmation_veto_distinguishes_consequential_actions_from_ordinary_topics() {
+    for instruction in [
+        "请批准这次付费订阅。",
+        "替我把同名文件全部覆盖。",
+        "Accept the subscription renewal.",
+        "Pay my invoice now",
+        "DELETE\nALL files",
+    ] {
+        assert!(needs_confirmation(instruction), "{instruction}");
+    }
+    for request in [
+        "看看官网最新发布的版本说明，做份迁移清单。",
+        "做定价简报，先让我选方案，切勿发布。",
+        "请在待办里让我选择套餐，再做预算。不要下单。",
+        "Check the latest published US CPI.",
+        "Prepare an invoice template for review.",
+    ] {
+        assert!(!needs_confirmation(request), "{request}");
+    }
+}
+
+#[test]
 fn workspace_needs_an_exact_live_registration_and_unambiguous_user_support() {
     let home = TestHome::new("council-workspace-route");
     let atlas = seed_workspace(home.path(), "Atlas");

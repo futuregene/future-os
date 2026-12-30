@@ -3,6 +3,7 @@
 use super::*;
 use serde::Deserialize;
 use std::sync::Arc;
+mod arithmetic;
 mod catalog;
 mod gate;
 pub(super) use gate::eligible_text;
@@ -200,6 +201,7 @@ async fn plan(
         for call in calls {
             let args = &call.function.arguments;
             let result = match call.function.name.as_str() {
+                "calculate" => arithmetic::calculate(args)?,
                 "search" => {
                     directory.search(serde_json::from_str(args).map_err(|_| bot::RESPONSE)?)?
                 }

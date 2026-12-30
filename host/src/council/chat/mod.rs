@@ -227,14 +227,21 @@ pub(super) async fn send(who: &Account, req: Value) -> Result<(Value, Option<Tur
            VALUES(?1,'user',?2,?3,?4,1,?5,'[]','pending',?6)",params![id,text,at,project,refs.to_string(),request]).map_err(storage)?;
         let receipt=json!({"status":"saved","entryId":id,"requestId":request});
         ledger::settle(tx,&receipt)?;
+        let clarification = if req["routing"] == true && review.is_none() {
+            scheduler::clarification(tx, &id)?
+        } else { None };
         let automatic = req["automatic"] == true && !handoff::discussion_only(&text)
-            && !review.as_ref().is_some_and(|r| r["mode"] == "ask");
+            && !handoff::needs_confirmation(&text)
+            && !clarification.as_deref().is_some_and(handoff::needs_confirmation)
+            && !review.as_ref().is_some_and(|r| r["mode"] == "ask" || r["notes"].as_array().is_some_and(|notes| {
+                notes.iter().any(|note| note["comment"].as_str().is_some_and(handoff::needs_confirmation))
+            }));
         let mut input=json!({"id":id,"text":text,"quotes":quotes,"recent":recent,"automatic":automatic,"fixedProject":project.is_some()});
         if req["routing"] == true {
             input["routing"] = true.into();
             if let Some(review) = review {
                 input["review"] = review;
-            } else if let Some(old) = scheduler::clarification(tx, &id)? {
+            } else if let Some(old) = clarification {
                 input["clarification"] = old.into();
             }
         }

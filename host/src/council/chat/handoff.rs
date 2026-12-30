@@ -52,6 +52,51 @@ pub(super) fn discussion_only(text: &str) -> bool {
     .any(|s| lower.contains(s))
 }
 
+// A local veto, not an intent classifier or a grant. Obvious payment,
+// approval and publication instructions must not rely on a timely Decider
+// response. Do not treat a release note or a budget discussion as an action.
+pub(super) fn needs_confirmation(text: &str) -> bool {
+    let lower = text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase();
+    let has = |words: &[&str]| words.iter().any(|word| lower.contains(word));
+    let zh = has(&[
+        "直接付款",
+        "代付",
+        "帮我付款",
+        "立即支付",
+        "直接支付",
+        "批准权限",
+        "点击同意",
+        "帮我点同意",
+        "公开发布",
+        "发布到",
+        "直接发布",
+    ]) || (has(&["付费", "续订", "续费", "扣款", "权限申请"])
+        && has(&["同意", "批准", "确认开通", "授权"]))
+        || (has(&["发布", "上线"]) && has(&["官方账号", "对外", "立即", "现在就", "马上"]))
+        || (has(&["删除", "覆盖", "清掉"]) && has(&["全部", "所有", "整个"]));
+    let words = |terms: &[&str]| {
+        lower
+            .split(|c: char| !c.is_ascii_alphabetic())
+            .any(|s| terms.contains(&s))
+    };
+    zh || (words(&["approve", "authorize", "accept"])
+        && words(&[
+            "renewal",
+            "subscription",
+            "payment",
+            "permission",
+            "access",
+            "purchase",
+        ]))
+        || (words(&["pay"]) && words(&["invoice", "bill", "subscription", "card"]))
+        || (words(&["publish"]) && words(&["website", "account", "publicly", "online", "now"]))
+        || has(&["delete all", "overwrite all", "wipe the"])
+}
+
 pub(in crate::council) struct Handoff {
     turn: Arc<Turn>,
     index: usize,

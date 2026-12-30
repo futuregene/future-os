@@ -52,7 +52,7 @@ impl Model {
             serde_json::from_str(include_str!("tools.json")).map_err(|_| INVALID)?;
         let automatic = turn.input["automatic"] == true && input["dispatchAvailable"] == true;
         tools.retain(|t| match t.function.name.as_str() {
-            "dispatch" => automatic,
+            "dispatch" | "calculate" => automatic,
             "quick_lookup" => automatic && quick::available(turn),
             _ => true,
         });
@@ -168,6 +168,9 @@ impl Model {
             msg["reasoning_content"] = value.into();
         }
         self.messages.push(msg);
+        // A standalone public question is decided on the first step only.
+        // Do not let a board read redirect a private follow-up to the web.
+        self.tools.retain(|t| t.function.name != "quick_lookup");
         Ok(Step::Calls(calls))
     }
 

@@ -13,8 +13,13 @@
     "parameters":{"type":"object","properties":{"id":{"type":"string"},"page":{"type":"integer","minimum":1,"maximum":100,"description":"One-based page or slide. For text and HTML, a 3200-character section. Defaults to 1."}},"required":["id"],"additionalProperties":false}
   }},
   {"type":"function","function":{
+    "name":"calculate",
+    "description":"Calculate a numerical arithmetic expression using +, -, *, / and parentheses. No variable names. Local only.",
+    "parameters":{"type":"object","properties":{"expression":{"type":"string","maxLength":150}},"required":["expression"],"additionalProperties":false}
+  }},
+  {"type":"function","function":{
     "name":"quick_lookup",
-    "description":"Answer a standalone question about a single current public fact in a temporary read-only session. Uses the original question, no history, no files. Not for private context, news summaries, research or deliverables. Call alone.",
+    "description":"Search the public web for ONE time-sensitive fact missing from the question, e.g. current weather or a live price. Only for standalone public questions. Never for calculations, explanations, private context, actions or news summaries. Call alone.",
     "parameters":{"type":"object","properties":{},"additionalProperties":false}
   }},
   {"type":"function","function":{
