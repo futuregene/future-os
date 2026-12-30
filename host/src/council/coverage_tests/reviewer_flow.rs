@@ -3,6 +3,7 @@ use super::*;
 use future_agent::rpc::council::READ_ONLY_V2;
 use tokio::sync::oneshot;
 
+mod lead;
 const SHORT:&str="```futureos-choice\ntitle: 报告要写多详细？\ncontext: 只调整详略程度。\nmode: single\noption: short | 简短\noption: detailed | 详细\n```";
 const PATH: &str = "/api/v1/chat/completions";
 
@@ -805,6 +806,14 @@ async fn bundled_reviewer_recovers_before_spending_without_reenrolling_work() {
     c.mock.default_data(
         "list_models",
         json!({"models":models,"defaultModel":"future/decider","isScoped":false}),
+    );
+    let unavailable = send(&c.scope, json!({"op":"snapshot"})).await.unwrap();
+    assert_eq!(unavailable["reviewPolicy"]["model"], "");
+    c.tick().await.unwrap();
+    assert_eq!(c.view()["reviewPolicy"]["today"], 0);
+    c.mock.default_data(
+        "list_models",
+        json!({"models":models,"defaultModel":"future/deepseek-flash","isScoped":false}),
     );
     let view = send(&c.scope, json!({"op":"snapshot"})).await.unwrap();
     assert_eq!(view["reviewPolicy"]["model"], "future/deepseek-flash");

@@ -19,7 +19,7 @@ struct Assessment {
 }
 
 enum Action {
-    Resolve(Vec<Card>),
+    Resolve(Vec<Card>, (String, i64)),
     Assess(Assessment),
     Send(Value, Reply),
 }
@@ -75,7 +75,7 @@ fn plan(
     scope: &str,
     cards: Vec<Card>,
     at: i64,
-    models: Option<&[String]>,
+    lead: Option<&str>,
 ) -> Result<Option<Action>> {
     require_enabled(tx)?;
     let active:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM council_review_policy p JOIN council_login l ON l.id=p.id WHERE l.scope=? AND p.mode<>'off')",[scope],|r|r.get(0)).map_err(storage)?;
@@ -132,6 +132,21 @@ fn plan(
                 && category.is_some()
                 && kind.as_deref() == category
             {
+                if execute && managed(tx)? {
+                    let Some(lead) = lead else {
+                        return Ok(Some(Action::Resolve(cards, chat::settings(tx)?)));
+                    };
+                    if tx
+                        .execute(
+                            "UPDATE council_reviews SET state='stopped' WHERE id=? AND model<>?",
+                            params![id, lead],
+                        )
+                        .map_err(storage)?
+                        != 0
+                    {
+                        continue;
+                    }
+                }
                 let request = Uuid::new_v4().to_string();
                 check["requestId"] = request.clone().into();
                 check["nowMs"] = at.into();
@@ -167,11 +182,8 @@ fn plan(
             // reviewer. Fetch outside the transaction, then recheck the whole
             // card, account and grant just as for a fresh badge pass.
             let model = if execute && managed(tx)? {
-                let Some(models) = models else {
-                    return Ok(Some(Action::Resolve(cards)));
-                };
-                let Some(selected) = select(models, &model) else {
-                    continue;
+                let Some(selected) = lead else {
+                    return Ok(Some(Action::Resolve(cards, chat::settings(tx)?)));
                 };
                 selected.to_owned()
             } else {
@@ -203,7 +215,7 @@ fn plan(
                     }
                     None
                 } else {
-                    if !critic::can_assess_execution(&model, q, &preferences, &task, &accept) {
+                    if !critic::can_assess_execution(q, &preferences, &task, &accept) {
                         continue;
                     }
                     Some((task, accept))
@@ -418,25 +430,49 @@ async fn run(who: &Account, cards: Vec<Card>) -> Result<()> {
         mutate(db, |tx| next(tx, &scope, cards, now()))
     })
     .await?;
-    let action = if let Some(Action::Resolve(cards)) = action {
-        let Some(models) = catalogue().await else {
+    let mut native = None;
+    let action = if let Some(Action::Resolve(cards, settings)) = action {
+        let Some((models, default)) = catalogue().await else {
             return Ok(());
         };
+        let Some(lead) = select(&models, &settings.0, &default) else {
+            return Ok(());
+        };
+        if !lead.starts_with("future/") {
+            native = Some(Box::pin(chat::resolve(lead)).await?);
+        }
+        let lead = lead.to_owned();
         let scope = who.scope.clone();
         discovery::database(who, move |db| {
-            mutate(db, |tx| plan(tx, &scope, cards, now(), Some(&models)))
+            mutate(db, |tx| {
+                if chat::settings(tx)? != settings || !managed(tx)? {
+                    return Ok(None);
+                }
+                plan(tx, &scope, cards, now(), Some(&lead))
+            })
         })
         .await?
     } else {
         action
     };
     match action {
-        Some(Action::Resolve(_)) => Err(STORAGE.into()),
+        Some(Action::Resolve(..)) => Err(STORAGE.into()),
         None => Ok(()),
         Some(Action::Assess(job)) => {
             let response = match gateway::review_model(&job.model).await {
                 Ok(()) => {
-                    if job.advice {
+                    if let Some(target) = native {
+                        let (task, accept) = job.work.as_ref().ok_or(STALE)?;
+                        Box::pin(critic::assess_native(
+                            who,
+                            &job.ticket,
+                            target,
+                            &job.question,
+                            &job.preferences,
+                            (task, accept),
+                        ))
+                        .await
+                    } else if job.advice {
                         critic::advise(who, &job.ticket, &job.model, &job.question).await
                     } else if let Some((task, accept)) = &job.work {
                         critic::assess_execution(

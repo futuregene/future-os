@@ -6,7 +6,7 @@ use rusqlite::{params, OptionalExtension};
 use uuid::Uuid;
 
 mod bot;
-pub(super) use bot::future_body;
+pub(super) use bot::{future_body, resolve, tool_free_completion};
 mod context;
 mod handoff;
 mod quick;
@@ -83,6 +83,8 @@ pub(super) fn configure(tx: &Transaction<'_>, req: &Value) -> Result<Value> {
     if tx.execute("UPDATE council_chat_settings SET model=?,revision=revision+1 WHERE singleton=1 AND revision=?",params![model,revision]).map_err(storage)? != 1 {
         return Err(CONFLICT.into());
     }
+    // Fence in-flight and queued managed votes, including A -> B -> A.
+    reviewer::stop_managed(tx)?;
     Ok(json!({"status":"saved","requestId":req["requestId"]}))
 }
 

@@ -154,11 +154,54 @@ fn prompt<'a>(
     preferences: &Value,
     assignment: Option<(&str, &str)>,
 ) -> Option<Review<'a>> {
+    let id = model.strip_prefix("future/")?;
+    if !allowed_model(model) {
+        return None;
+    }
+    let Evidence {
+        ids,
+        system,
+        content,
+        policy,
+    } = evidence(question, preferences, assignment)?;
+    let mut body = json!({"model":id, "stream":false, "messages":[
+        {"role":"system","content":system},
+        {"role":"user","content":content}
+    ]});
+    // The chat endpoint uses a different token cap for OpenAI reasoning models.
+    let lower = id.to_ascii_lowercase();
+    let cap = if ["gpt-5", "gpt-6", "gpt-oss", "o1", "o3", "o4"]
+        .iter()
+        .any(|family| {
+            lower == *family
+                || lower
+                    .strip_prefix(*family)
+                    .is_some_and(|s| s.starts_with(['.', '-']))
+        }) {
+        "max_completion_tokens"
+    } else {
+        "max_tokens"
+    };
+    body[cap] = json!(1024);
+    Some(Review { ids, body, policy })
+}
+
+struct Evidence<'a> {
+    ids: Vec<&'a str>,
+    system: &'static str,
+    content: String,
+    policy: Policy,
+}
+
+fn evidence<'a>(
+    question: &'a Value,
+    preferences: &Value,
+    assignment: Option<(&str, &str)>,
+) -> Option<Evidence<'a>> {
     let options = question["options"].as_array()?;
     let title = question["title"].as_str()?;
     let context = question["context"].as_str()?;
-    if !allowed_model(model)
-        || question["mode"] != "single"
+    if question["mode"] != "single"
         || !(2..=6).contains(&options.len())
         || !plain(title)
         || context.len() > 1920
@@ -219,27 +262,12 @@ fn prompt<'a>(
         let display = matches!(kind, Some("length" | "layout"));
         (SYSTEM, Policy::Ordinary { display })
     };
-    let id = model.strip_prefix("future/")?;
-    let mut body = json!({"model":id, "stream":false, "messages":[
-        {"role":"system","content":system},
-        {"role":"user","content":evidence.to_string()}
-    ]});
-    // The chat endpoint uses a different token cap for OpenAI reasoning models.
-    let lower = id.to_ascii_lowercase();
-    let cap = if ["gpt-5", "gpt-6", "gpt-oss", "o1", "o3", "o4"]
-        .iter()
-        .any(|family| {
-            lower == *family
-                || lower
-                    .strip_prefix(*family)
-                    .is_some_and(|s| s.starts_with(['.', '-']))
-        }) {
-        "max_completion_tokens"
-    } else {
-        "max_tokens"
-    };
-    body[cap] = json!(1024);
-    Some(Review { ids, body, policy })
+    Some(Evidence {
+        ids,
+        system,
+        content: evidence.to_string(),
+        policy,
+    })
 }
 
 // Avoid even requesting a suggestion for apparent permission prompts, paid
@@ -488,13 +516,19 @@ pub(in crate::council) fn completion_text(bytes: &[u8]) -> Result<String> {
 }
 
 fn decode(bytes: &[u8], ids: &[&str], policy: Policy) -> Result<Option<Verdict>> {
-    let content = chat_content(bytes)?;
+    decode_content(&chat_content(bytes)?, ids, policy)
+}
+
+fn decode_content(content: &str, ids: &[&str], policy: Policy) -> Result<Option<Verdict>> {
+    if content.len() > MAX_REPLY || !content.trim_start().starts_with('{') {
+        return Err(ERROR.into());
+    }
     let (execution, display) = match policy {
-        Policy::Advice => return decode_advice(&content, ids),
+        Policy::Advice => return decode_advice(content, ids),
         Policy::Execute(required) => (Some(required), false),
         Policy::Ordinary { display } => (None, display),
     };
-    let answer: Answer = serde_json::from_str(&content).map_err(|_| ERROR)?;
+    let answer: Answer = serde_json::from_str(content).map_err(|_| ERROR)?;
     if !(0.0..=1.0).contains(&answer.confidence)
         || !plain(&answer.reason)
         || !matches!(
@@ -550,13 +584,12 @@ pub(super) async fn assess(
 // Use the very same privacy and eligibility checks before reserving quota
 // and before transmitting. This preflight never reads credentials or sends.
 pub(super) fn can_assess_execution(
-    model: &str,
     question: &Value,
     preferences: &Value,
     task: &str,
     accept: &str,
 ) -> bool {
-    prompt(model, question, preferences, Some((task, accept))).is_some()
+    evidence(question, preferences, Some((task, accept))).is_some()
 }
 
 pub(super) async fn assess_execution(
@@ -586,4 +619,29 @@ async fn review(
     };
     let (origin, key) = who.platform_auth()?;
     transmit(&origin, &key, &request, || super::guard(who, ticket)).await
+}
+
+// Native providers and restricted CLI adapters get the same evidence and
+// verdict checks, never a conversation, tool schema or Future credential.
+pub(super) async fn assess_native(
+    who: &Account,
+    ticket: &str,
+    target: future_agent::llm::schema::ResolvedModelTarget,
+    question: &Value,
+    preferences: &Value,
+    assignment: (&str, &str),
+) -> Result<Option<Verdict>> {
+    let Some(e) = evidence(question, preferences, Some(assignment)) else {
+        return Ok(None);
+    };
+    super::guard(who, ticket).await?;
+    let reply = tokio::time::timeout(
+        TIMEOUT,
+        Box::pin(crate::council::chat::tool_free_completion(
+            target, e.system, e.content, 1024,
+        )),
+    )
+    .await;
+    super::guard(who, ticket).await?;
+    decode_content(&reply.map_err(|_| ERROR)??, &e.ids, e.policy)
 }

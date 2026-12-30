@@ -307,7 +307,7 @@ pub(super) async fn reply<F: Future<Output = Result<()>> + Send>(
     interpret(&raw, &input)
 }
 
-pub(super) async fn resolve(model: &str) -> Result<ResolvedModelTarget> {
+pub(in crate::council) async fn resolve(model: &str) -> Result<ResolvedModelTarget> {
     if !tool_free_model(model) {
         return gateway::chat_cli_target(model).await;
     }
@@ -329,10 +329,19 @@ pub(super) async fn resolve(model: &str) -> Result<ResolvedModelTarget> {
 }
 
 async fn complete(target: ResolvedModelTarget, content: String) -> Result<String> {
+    tool_free_completion(target, SYSTEM, content, MAX_TOKENS).await
+}
+
+pub(in crate::council) async fn tool_free_completion(
+    target: ResolvedModelTarget,
+    system: &str,
+    content: String,
+    max_tokens: i32,
+) -> Result<String> {
     use future_agent::{AgentMessage, LLMClient, LLMProvider};
     let request = ModelRequest {
         model: target.model_id.clone(),
-        system_prompt: SYSTEM.into(),
+        system_prompt: system.into(),
         messages: vec![AgentMessage::new_user(
             "user",
             json!([{"type":"text","text":content}]),
@@ -340,7 +349,7 @@ async fn complete(target: ResolvedModelTarget, content: String) -> Result<String
         tools: vec![],
     };
     let stream = LLMClient::from_target(target)
-        .stream_model_with_output_limit(request, MAX_TOKENS)
+        .stream_model_with_output_limit(request, max_tokens)
         .await
         .map_err(|_| UNAVAILABLE)?;
     collect(stream).await

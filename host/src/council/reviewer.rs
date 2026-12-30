@@ -59,7 +59,11 @@ pub(super) fn snapshot(db: &Connection, at: i64) -> Result<Value> {
         .map_err(storage)?;
     policy["insights"] = insights::summary(db)?;
     let reviews = insights::recent(db)?;
-    Ok(json!({"reviewPolicy":policy,"briefReviews":reviews}))
+    let mut view = json!({"reviewPolicy":policy,"briefReviews":reviews});
+    if policy["managed"] == true {
+        view["reviewFollowsMain"] = true.into();
+    }
+    Ok(view)
 }
 
 fn managed(db: &Connection) -> Result<bool> {
@@ -74,51 +78,70 @@ fn managed(db: &Connection) -> Result<bool> {
     Ok(marked || (revision == 2 && ledger::initial_automation(db)?))
 }
 
-// Only an automatically selected Future text model can follow catalogue
-// changes. Keep a working model; don't change providers or retry a paid call.
-pub(super) fn select<'a>(models: &'a [String], preferred: &str) -> Option<&'a str> {
-    models
-        .iter()
-        .map(String::as_str)
-        .filter(|model| {
-            critic::allowed_model(model)
-                && !model
-                    .to_ascii_lowercase()
-                    .split(['/', '-', '.', '_'])
-                    .any(|p| {
-                        matches!(
-                            p,
-                            "image"
-                                | "embed"
-                                | "embedding"
-                                | "voice"
-                                | "audio"
-                                | "tts"
-                                | "rerank"
-                                | "video"
-                        )
-                    })
-        })
-        .min_by_key(|model| (*model != preferred, *model != "future/deepseek-flash"))
+// An empty setting means the Agent default, not the first usable sibling.
+// The actual native/CLI target is resolved again before spending a slot.
+pub(super) fn select<'a>(models: &'a [String], configured: &str, default: &str) -> Option<&'a str> {
+    let name = if configured.is_empty() {
+        default
+    } else {
+        configured
+    };
+    if !gateway::key_ok(name)
+        || !name
+            .split_once('/')
+            .is_some_and(|(p, id)| !p.is_empty() && !id.is_empty())
+    {
+        return None;
+    }
+    if name.starts_with("future/")
+        && (!critic::allowed_model(name)
+            || name
+                .to_ascii_lowercase()
+                .split(['/', '-', '.', '_'])
+                .any(|p| {
+                    matches!(
+                        p,
+                        "image"
+                            | "embed"
+                            | "embedding"
+                            | "voice"
+                            | "audio"
+                            | "tts"
+                            | "rerank"
+                            | "video"
+                    )
+                }))
+    {
+        return None;
+    }
+    models.iter().find(|m| *m == name).map(String::as_str)
 }
 
-async fn catalogue() -> Option<Vec<String>> {
-    Some(
-        tokio::time::timeout(
-            Duration::from_secs(6),
-            crate::agent_bridge::list_agent_models(),
-        )
-        .await
-        .ok()?
-        .ok()?
-        .into_iter()
-        .map(|m| m.reference())
-        .collect(),
+pub(super) async fn catalogue() -> Option<(Vec<String>, String)> {
+    let (models, default) = tokio::time::timeout(
+        Duration::from_secs(6),
+        crate::agent_bridge::models::models_with_default(),
     )
+    .await
+    .ok()?
+    .ok()?;
+    Some((models.into_iter().map(|m| m.reference()).collect(), default))
 }
 
+// Old clients only offered a Future reviewer on first start. Never infer
+// consent to use a different service from a legacy activation request.
 pub(super) async fn pick_default() -> Option<String> {
-    select(&catalogue().await?, "future/gpt-6.3-astra").map(str::to_owned)
+    let (models, default) = catalogue().await?;
+    select(&models, "", &default)
+        .filter(|m| m.starts_with("future/"))
+        .map(str::to_owned)
+}
+
+pub(super) fn stop_managed(tx: &Transaction<'_>) -> Result<()> {
+    if managed(tx)? {
+        tx.execute("UPDATE council_reviews SET state='stopped' WHERE state IN ('checking','queued','draft','sending')",[]).map_err(storage)?;
+    }
+    Ok(())
 }
 
 pub(super) fn activate(tx: &Transaction<'_>, model: &str) -> Result<()> {
@@ -427,6 +450,36 @@ pub(super) fn settle(tx: &Transaction<'_>, receipt: &Value) -> Result<()> {
 }
 
 async fn guard(who: &Account, ticket: &str) -> Result<()> {
+    let id = ticket.to_owned();
+    let lead = discovery::database(who, move |db| {
+        if !managed(db)? {
+            return Ok(None);
+        }
+        let selected: String = db
+            .query_row(
+                "SELECT model FROM council_reviews WHERE id=? AND state='checking'",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(storage)?
+            .ok_or(STALE)?;
+        Ok(Some((selected, chat::settings(db)?.0)))
+    })
+    .await?;
+    if let Some((selected, configured)) = lead {
+        if configured.is_empty() {
+            if gateway::default_model().await? != selected {
+                return Err(STALE.into());
+            }
+        } else if selected != configured {
+            return Err(STALE.into());
+        } else {
+            gateway::review_model(&selected).await?;
+        }
+    }
+    // Keep the authority check last: a local change (including A -> B -> A)
+    // can stop this ticket while we are waiting on the Agent catalogue.
     let id = ticket.to_owned();
     let scope = who.scope.clone();
     discovery::database(who, move |db| {

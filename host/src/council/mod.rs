@@ -589,26 +589,17 @@ async fn catalogue(
     who: &Account,
     tracked: &[String],
     page: usize,
-) -> (Result<(Vec<Value>, bool, bool)>, Vec<String>) {
+) -> (Result<(Vec<Value>, bool, bool)>, (Vec<String>, String)) {
     let (sessions, models) = tokio::join!(
         tokio::time::timeout(
             Duration::from_secs(14),
             gateway::badge::discover(who, tracked, page)
         ),
-        tokio::time::timeout(
-            Duration::from_secs(6),
-            crate::agent_bridge::list_agent_models()
-        )
+        reviewer::catalogue()
     );
     (
         sessions.unwrap_or_else(|_| Err("COUNCIL_AGENT_UNAVAILABLE".into())),
-        models
-            .ok()
-            .and_then(|r| r.ok())
-            .unwrap_or_default()
-            .into_iter()
-            .map(|m| m.reference())
-            .collect(),
+        models.unwrap_or_default(),
     )
 }
 
@@ -639,7 +630,7 @@ async fn snapshot(
         database(who, move |db| Ok((tracked(db, &focus)?, page_epoch(db)?))).await?;
     // Catalogue and inspection futures embed the whole Agent RPC chain;
     // box them so polling does not copy it onto the caller stack.
-    let ((sessions, models), captured) = tokio::join!(
+    let ((sessions, (models, default_model)), captured) = tokio::join!(
         Box::pin(catalogue(who, &tracked, page)),
         results::refresh(who)
     );
@@ -680,9 +671,10 @@ async fn snapshot(
     view["readIncomplete"] = read_incomplete.into();
     view["partial"] = (read_incomplete || page > 0 || view["moreHistory"] == true).into();
     if view["reviewPolicy"]["managed"] == true {
-        let stored = view["reviewPolicy"]["model"].as_str().unwrap_or_default();
-        view["reviewPolicy"]["model"] =
-            reviewer::select(&models, stored).unwrap_or_default().into();
+        let configured = view["chat"]["model"].as_str().ok_or(STORAGE)?;
+        view["reviewPolicy"]["model"] = reviewer::select(&models, configured, &default_model)
+            .unwrap_or_default()
+            .into();
     }
     view["chat"]["models"] = json!(models);
     view["models"] = json!(models);
@@ -784,6 +776,7 @@ async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
             view["chatHome"] = true.into();
         }
         if let Some(revision) = revision {
+            view["reviewFollowsMain"] = true.into();
             view["automationRevision"] = revision.into();
         }
         if offer {
@@ -1025,9 +1018,13 @@ async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
             }
         };
         let account = who.clone();
-        // Resolve only from the real host catalogue. Never use a model name
-        // supplied in an activation request or grant access to a future model.
-        let model = if op == "enable" && req["enabled"] == true && req["automationDefaults"] == true
+        // Legacy first starts require a live Future default. The current
+        // bundle resolves the main model at review time, not at activation.
+        // Neither takes a reviewer name from the activation request.
+        let model = if op == "enable"
+            && req["enabled"] == true
+            && req["automationDefaults"] == true
+            && req.get("automationRevision").is_none()
         {
             Box::pin(reviewer::pick_default()).await
         } else {
@@ -1053,6 +1050,7 @@ async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
         if let Some(revision) = disabled_revision {
             let mut view = status(&who.scope, false);
             view["automationRevision"] = revision.into();
+            view["reviewFollowsMain"] = true.into();
             view["receipt"] = receipt;
             return Ok(view);
         }

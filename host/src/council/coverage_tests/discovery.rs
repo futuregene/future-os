@@ -52,10 +52,10 @@ async fn first_start_skips_unavailable_critics_and_respects_local_only_start() {
     session(&mock);
     let scope = login().await;
     let catalog = |ids: &[&str]| json!({"models":ids.iter().map(|id|json!({"provider":"future","id":id,"label":"Example","supportsImages":false,"thinkingLevel":"default","contextWindow":1000,"isDefault":false,"recommended":false})).collect::<Vec<_>>(),"defaultModel":"future/test","isScoped":false});
-    mock.push_data("list_models", catalog(&["other", "gpt-6.3-astra"]));
+    mock.push_data("list_models", catalog(&["other", "gpt-6.3-astra", "test"]));
     assert_eq!(
         reviewer::pick_default().await.as_deref(),
-        Some("future/gpt-6.3-astra")
+        Some("future/test")
     );
     mock.default_data(
         "list_models",

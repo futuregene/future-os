@@ -338,22 +338,23 @@ fn bundled_selection_is_not_a_license_to_replace_an_explicit_reviewer() {
         snapshot(&db, now()).unwrap()["reviewPolicy"]["model"],
         MODEL
     );
-    let mut models = [
-        "cli/test",
-        "oMLX/flash",
+    let models = [
         "future/decider",
-        "future/video-gen",
         "future/tts",
-        "future/embedding",
+        "future/video-gen",
+        "future/image-gen",
         "future/test-cli",
+        "future/available",
+        "omlx/flash",
+        "codex-cli/gpt-6.3-astra",
     ]
-    .map(str::to_owned)
-    .to_vec();
-    assert_eq!(select(&models, MODEL), None);
-    models.extend(["future/available".into(), "future/deepseek-flash".into()]);
-    assert_eq!(select(&models, MODEL), Some("future/deepseek-flash"));
-    assert_eq!(
-        select(&models, "future/available"),
-        Some("future/available")
-    );
+    .map(str::to_owned);
+    for invalid in &models[..5] {
+        assert_eq!(select(&models, invalid, "future/available"), None);
+    }
+    assert_eq!(select(&models, MODEL, "future/available"), None);
+    for valid in &models[5..] {
+        assert_eq!(select(&models, "", valid), Some(valid.as_str()));
+        assert_eq!(select(&models, valid, "future/other"), Some(valid.as_str()));
+    }
 }
