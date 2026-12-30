@@ -555,8 +555,18 @@ fn registered_aliases_keep_the_same_display_name_on_every_scan() {
             ("a".into(), "map-seed".into()),
             ("b".into(), "MapSeed".into()),
         ]);
-        let mut groups = Vec::new();
-        let small = workspace::recover(&mut groups, &[], labels, &versions, INITIAL_MINIMUM);
+        let mut groups = vec![cluster::Group {
+            name: "map-seed".into(),
+            ids: vec!["a".into()],
+        }];
+        let small = workspace::recover(
+            &mut groups,
+            &[],
+            labels,
+            &versions,
+            INITIAL_MINIMUM,
+            &rank::Evidence::default(),
+        );
         assert_eq!(small.len(), 2);
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].name, "MapSeed");
@@ -582,12 +592,18 @@ fn registered_projects_recover_one_two_two_without_bypassing_review_or_reopening
         ("g", "Other"),
         ("h", "moon-bay"),
         ("i", "Unregistered"),
+        ("chat", "AnotherApp"),
         ("ignore", "trade-os"),
     ] {
         let row = history::Read {
             cwd: format!("/work/{name}"),
             title: "Review".into(),
-            turns: vec!["Update layout".into()],
+            turns: vec![if id == "chat" {
+                "你有什么技能？"
+            } else {
+                "Update layout"
+            }
+            .into()],
             messages: 1,
             partial: false,
             stamp: None,
@@ -620,7 +636,10 @@ fn registered_projects_recover_one_two_two_without_bypassing_review_or_reopening
         &generation,
         Counts::default(),
         plan,
-        versions,
+        Inventory {
+            versions,
+            ..Default::default()
+        },
         labels,
         None,
     )
@@ -659,4 +678,72 @@ fn registered_projects_recover_one_two_two_without_bypassing_review_or_reopening
             .unwrap(),
         0
     );
+}
+
+#[test]
+fn review_ranks_independent_project_evidence_before_volume() {
+    let mut db = setup();
+    let generation = begin(&mut db, "start", "").unwrap().unwrap();
+    let mut inventory = Inventory::default();
+    let mut labels = HashMap::new();
+    let mut add = |cwd: &str, title: &str, text: &str| {
+        let id = format!("s{}", inventory.docs.len());
+        if !cwd.is_empty() {
+            labels.insert(id.clone(), cwd.to_owned());
+        }
+        inventory.versions.insert(id.clone(), "v".into());
+        inventory.docs.push(planner::Input {
+            id,
+            workspace: (!cwd.is_empty()).then(|| cwd.into()),
+            title: title.into(),
+            turns: vec![text.into()],
+            incremental: false,
+        });
+    };
+    for _ in 0..16 {
+        add("", "", "天气预报");
+    }
+    for task in ["修复布局", "完善导航", "优化导出", "调整字体"] {
+        add("FutureOS", "", task);
+    }
+    for task in ["场地", "灯光", "海报"] {
+        add("", "", &format!("山茶画展的{task}"));
+    }
+    add("", "", "星河项目：设计官网");
+    add("", "", "星河项目：实现注册页");
+    add("", "", "项目名称：青穗。制作首期样刊");
+    add("", "", "今天吃什么");
+    add("", "", "今天吃什么");
+    add("", "春季海报", "春季海报");
+    let plan = local_plan(
+        inventory.docs.iter().map(matching::offline).collect(),
+        &HashSet::new(),
+    );
+    publish_review(
+        &mut db,
+        &generation,
+        Counts::default(),
+        plan,
+        inventory,
+        labels,
+        None,
+    )
+    .unwrap();
+    let (_, mut groups) = page(&db, 0).unwrap();
+    groups.extend(page(&db, PAGE).unwrap().1);
+    let rows = groups
+        .iter()
+        .map(|g| (g.name.as_str(), g.members.len(), g.small_workspace))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rows,
+        [
+            ("FutureOS", 4, false),
+            ("星河", 2, true),
+            ("青穗", 1, true),
+            ("山茶画展", 3, false),
+            ("天气预报", 16, false)
+        ]
+    );
+    assert!(assigned(&db).unwrap().is_empty());
 }

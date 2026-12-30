@@ -6,6 +6,7 @@ mod classify;
 mod cluster;
 mod global;
 pub(super) mod matching;
+mod rank;
 mod reuse;
 mod workspace;
 use super::decisions::{self, JOB};
@@ -83,6 +84,8 @@ pub(super) fn init(db: &Connection) -> Result<()> {
         CREATE TABLE IF NOT EXISTS council_suggestion_destinations(
             session TEXT PRIMARY KEY NOT NULL REFERENCES council_suggestion_members(session) ON DELETE CASCADE,
             project TEXT NOT NULL);
+        -- Historical name: host-verified exceptions for small review groups,
+        -- both registered workspaces and independently supported projects.
         CREATE TABLE IF NOT EXISTS council_small_workspace(
             session TEXT PRIMARY KEY NOT NULL REFERENCES council_suggestion_members(session) ON DELETE CASCADE);
         CREATE INDEX IF NOT EXISTS council_suggestion_positions ON council_suggestion_members(position);
@@ -323,7 +326,18 @@ fn publish(
     plan: planner::Plan,
     versions: HashMap<String, String>,
 ) -> Result<()> {
-    publish_review(db, generation, counts, plan, versions, HashMap::new(), None)
+    publish_review(
+        db,
+        generation,
+        counts,
+        plan,
+        Inventory {
+            versions,
+            ..Default::default()
+        },
+        HashMap::new(),
+        None,
+    )
 }
 
 fn publish_review(
@@ -331,12 +345,14 @@ fn publish_review(
     generation: &str,
     mut counts: Counts,
     plan: planner::Plan,
-    mut versions: HashMap<String, String>,
+    inventory: Inventory,
     labels: HashMap<String, String>,
     publication: Option<global::Publication>,
 ) -> Result<()> {
+    let mut versions = inventory.versions;
+    let evidence = rank::Evidence::new(&inventory.docs, &plan.groups, publication.is_some());
     mutate(db, |tx| {
-        matching::name(tx)?;
+        let targeted = matching::name(tx)?.is_some();
         if let Some(global) = &publication {
             global.catalog.validate(tx)?;
         }
@@ -355,9 +371,8 @@ fn publish_review(
         let projects = super::ledger::membership(tx)?;
         let projects = super::items(&projects, "projects")?;
         let mut small = HashSet::new();
-        if min > 1 {
-            small = workspace::recover(&mut groups, projects, labels, &versions, min);
-            groups.sort_by_cached_key(|g| (std::cmp::Reverse(g.ids.len()), g.name.to_lowercase()));
+        if !targeted {
+            small = workspace::recover(&mut groups, projects, labels, &versions, min, &evidence);
         }
         let mut insert = tx
             .prepare("INSERT INTO council_suggestions(position,name,members) VALUES(?1,?2,?3)")
@@ -571,7 +586,7 @@ impl Inventory {
         counts: &Counts,
         model: Option<planner::Planner>,
         review: Review,
-    ) -> Result<(planner::Plan, HashMap<String, String>)> {
+    ) -> Result<(planner::Plan, Self)> {
         let Self {
             docs: inventory,
             truncated,
@@ -684,7 +699,14 @@ impl Inventory {
         }
         reuse_names(&mut plan.groups, &existing);
         matching::restrict(&mut plan, target.as_deref());
-        Ok((plan, versions))
+        Ok((
+            plan,
+            Self {
+                docs: inventory,
+                truncated,
+                versions,
+            },
+        ))
     }
 }
 
@@ -790,7 +812,7 @@ async fn collect(
         return Err(STORAGE.into());
     }
     let mut publication = None;
-    let (plan, versions) = if let Some(Grant { revision, .. }) = grant {
+    let (plan, inventory) = if let Some(Grant { revision, .. }) = grant {
         // Someone may have filed or dismissed a chat while history was being
         // read. Recheck ownership in the same snapshot as the destinations,
         // before fingerprinting or sending any excerpts.
@@ -822,7 +844,7 @@ async fn collect(
                         &generation,
                         counts,
                         plan,
-                        inventory.versions,
+                        inventory,
                         labels,
                         Some(global::Publication {
                             catalog,
@@ -850,7 +872,7 @@ async fn collect(
             });
         }
         counts.method = Some(method.into());
-        (plan, inventory.versions)
+        (plan, inventory)
     } else {
         inventory
             .plan(who, generation, &counts, model, review.ok_or(STORAGE)?)
@@ -858,7 +880,15 @@ async fn collect(
     };
     let generation = generation.to_owned();
     database(who, move |db| {
-        publish_review(db, &generation, counts, plan, versions, labels, publication)
+        publish_review(
+            db,
+            &generation,
+            counts,
+            plan,
+            inventory,
+            labels,
+            publication,
+        )
     })
     .await
 }

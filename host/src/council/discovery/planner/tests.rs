@@ -566,7 +566,7 @@ async fn every_window_uses_the_same_global_catalog_in_both_guided_routes() {
         target: None,
         revision: Some(7),
     };
-    let (plan, versions) = inventory
+    let (plan, inventory) = inventory
         .plan(
             &who,
             &generation,
@@ -576,7 +576,7 @@ async fn every_window_uses_the_same_global_catalog_in_both_guided_routes() {
         )
         .await
         .unwrap();
-    assert_eq!(versions.len(), BATCH + 3);
+    assert_eq!(inventory.versions.len(), BATCH + 3);
     assert_eq!(plan.groups[0].name, "FirstWindowOnly");
     assert_eq!(plan.groups[1].ids.len(), 3);
     let mut routes = vec![];

@@ -116,7 +116,11 @@ mod tests {
             &generation,
             counts,
             plan,
-            inv.versions.clone(),
+            Inventory {
+                versions: inv.versions.clone(),
+                docs: inv.docs.clone(),
+                ..Default::default()
+            },
             HashMap::new(),
             Some(global::Publication {
                 catalog: published_catalog,

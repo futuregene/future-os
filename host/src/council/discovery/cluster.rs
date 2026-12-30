@@ -465,17 +465,31 @@ pub(super) fn single_task(user: &str) -> Option<String> {
 // Only a whole user subject backed by a title or an explicit declaration
 // can rescue a fragment. Do not infer product names here from casing alone.
 pub(super) fn supports_subject(doc: &Document, label: &str, titled: bool) -> bool {
-    if !doc.cwd.is_empty() || veto(&doc.user, &doc.title) {
-        return false;
+    doc.cwd.is_empty()
+        && user_subject(doc, label).is_some_and(|s| matches!(s, Subject::Declared) || titled)
+}
+
+pub(super) enum Subject {
+    Declared,
+    Phrase,
+}
+
+pub(super) fn user_subject(doc: &Document, label: &str) -> Option<Subject> {
+    if veto(&doc.user, &doc.title) {
+        return None;
     }
     let mut terms = Subjects::default();
     terms.scan_terms(&doc.user, Source::ReviewUser, false);
     let key = label.to_ascii_lowercase();
-    terms
-        .0
-        .get(&key)
-        .is_some_and(|t| !t.fragment && (t.named || (titled && t.phrase)))
-        && !terms.0.values().any(|t| t.named && t.key != key)
+    let term = terms.0.get(&key)?;
+    if term.fragment || terms.0.values().any(|t| t.named && t.key != key) {
+        return None;
+    }
+    if term.named {
+        Some(Subject::Declared)
+    } else {
+        term.phrase.then_some(Subject::Phrase)
+    }
 }
 
 fn veto(user: &str, title: &str) -> bool {

@@ -128,7 +128,7 @@ fn evaluate(case: Case, mode: &str) -> Value {
         &generation,
         Counts::default(),
         plan,
-        inventory.versions,
+        inventory,
         labels,
         (method == "defaultModel").then_some(Publication {
             catalog,

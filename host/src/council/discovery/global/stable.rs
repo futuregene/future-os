@@ -204,17 +204,7 @@ pub(super) fn apply(
     }
     let docs: Evidence<'_> = selected
         .iter()
-        .map(|d| {
-            (
-                d.id.as_str(),
-                Document {
-                    id: d.id.clone(),
-                    title: heading(d),
-                    cwd: workspace_label(d),
-                    user: openings(d).join("\n"),
-                },
-            )
-        })
+        .map(|d| (d.id.as_str(), document(d)))
         .collect();
     let local = local_plan(docs.values().cloned().collect(), &review.reserved);
     let mut owner = HashMap::new();
