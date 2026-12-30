@@ -1,6 +1,6 @@
 import type { CouncilChat, CouncilMutation, CouncilSnapshot } from "@future-os/remote-protocol";
 import { ArrowUp, ChevronDown, Plus } from "lucide-react-native";
-import { Pressable, Text, TextInput, View } from "react-native";
+import { Pressable, Text, TextInput, useWindowDimensions, View } from "react-native";
 import { SelectionSheet } from "../../components/SelectionSheet";
 import { routesWork, routingNotice } from "./chatWork";
 import type { Draft } from "./journal";
@@ -39,7 +39,10 @@ export function ChatComposer({ data, draft, target, editable, disabled, picking,
   const projectId = draft?.chatProject;
   const project = data?.projects.find(p => p.id === projectId);
   const choose = w("选择项目", "Choose project");
-  const placeholder = routing ? w("问进度，开始或继续任务", "Ask, start or continue a task…")
+  const { width, fontScale } = useWindowDimensions();
+  const narrow = width < 380 || fontScale > 1.1 || s.text.fontSize > 17;
+  const placeholder = narrow && (automatic || routing) ? w("提问或交代任务", "Ask or start a task…")
+    : routing ? w("问进度，开始或继续任务", "Ask, start or continue a task…")
     : automatic ? w("有问就答，交代任务就开工", "Get answers or start a task…")
     : target ? w(`发给 ${target}`, `Message ${target}`) : w("和军机处聊聊…", "Message Council…");
   const submit = () => {
@@ -55,11 +58,13 @@ export function ChatComposer({ data, draft, target, editable, disabled, picking,
     </Pressable>}
     <View style={s.inputBar}>
       <Pressable accessibilityRole="button" accessibilityLabel={choose} disabled={!editable || !chat} style={s.touch} onPress={() => pick(true)}><Plus color={ink.accent} size={22} /></Pressable>
-      <TextInput testID="chat-input" multiline editable={editable} style={[s.field, s.flat, { maxHeight: 128 }]} accessibilityLabel={w("对话消息", "Chat message")}
+      <TextInput testID="chat-input" multiline editable={editable} style={[s.field, s.flat, { paddingVertical: 6, maxHeight: 112 }]} accessibilityLabel={w("对话消息", "Chat message")}
         placeholder={placeholder} placeholderTextColor={ink.muted} value={draft?.text ?? ""} onChangeText={text => edit({ text })} />
       <Pressable testID={target ? "fleet-chat-send" : "chat-send"} accessibilityRole="button" accessibilityLabel={target ? w(`发送给 ${target}`, `Send to ${target}`) : w("发送消息", "Send message")}
-        disabled={disabled} accessibilityState={{ disabled }} style={[s.touch, { backgroundColor: disabled ? ink.wash : ink.accent, borderRadius: 14 }]} onPress={submit}>
-        <ArrowUp size={21} color={disabled ? ink.accent : ink.page} />
+        disabled={disabled} accessibilityState={{ disabled }} style={s.touch} onPress={submit}>
+        <View style={{ backgroundColor: disabled ? ink.wash : ink.accent, borderRadius: 18, padding: 8 }}>
+          <ArrowUp size={20} color={disabled ? ink.muted : ink.page} />
+        </View>
       </Pressable>
     </View>
     {picking && <SelectionSheet visible title={choose} closeLabel={w("关闭", "Close")} emptyLabel={w("暂无项目", "No projects")} selectedValue={projectId ?? ""}

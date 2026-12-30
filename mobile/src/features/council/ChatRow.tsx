@@ -6,8 +6,8 @@ import { basename } from "../../remote/localPath";
 import { MarkdownText } from "../../components/MarkdownText";
 import { Action, labels, useInk, useStyles, useWords, type Words } from "./ui";
 
-export function ChatRow({ message, messages, selected, highlighted, host, quote, open, jump }: {
-  message: CouncilChatMessage; messages: CouncilChatMessage[]; selected: boolean; highlighted?: boolean; host?: string;
+export function ChatRow({ message, messages, selected, highlighted, host, hideHost, adjacent, quote, open, jump }: {
+  message: CouncilChatMessage; messages: CouncilChatMessage[]; selected: boolean; highlighted?: boolean; host?: string; hideHost?: boolean; adjacent?: boolean;
   quote(): void; open(card: CouncilChatCard): void; jump(id: string, revision?: number): void;
 }) {
   const s = useStyles(); const ink = useInk(); const w = useWords();
@@ -23,7 +23,11 @@ export function ChatRow({ message, messages, selected, highlighted, host, quote,
     onPanResponderRelease: (_, g) => { if (Math.abs(g.dx) > 48 && Math.abs(g.dy) < 45) quote(); },
   });
   const links: { id: string; revision?: number; excerpt?: string }[] = [...message.quotes ?? []];
-  if (message.replyTo && !links.some(q => q.id === message.replyTo)) links.unshift({ id: message.replyTo });
+  // A direct reply to the line just above needs a jump target, not a second
+  // copy of the question. Explicit quotes and non-adjacent replies stay intact.
+  const implicit = message.replyTo && !links.some(q => q.id === message.replyTo) ? message.replyTo : undefined;
+  const previous = adjacent && implicit ? messages.find(m => m.id === implicit) : undefined;
+  if (implicit && !previous) links.unshift({ id: implicit });
   const types = {
     project: [Folder, w("项目", "Project")], session: [MessagesSquare, w("会话", "Conversation")],
     result: [PackageOpen, w("成果", "Result")], brief: [ListTodo, w("待办", "To-do")],
@@ -32,14 +36,18 @@ export function ChatRow({ message, messages, selected, highlighted, host, quote,
   } as const;
   return <View testID={`chat-message-${message.id}`} style={{ alignItems: mine ? "flex-end" : "flex-start" }} {...gesture.panHandlers}>
     <View style={{ maxWidth: "92%", alignItems: mine ? "flex-end" : "flex-start" }}>
-      <View style={[s.row, { flexDirection: mine ? "row-reverse" : "row", minHeight: 34, gap: 6 }]}>
-        <Text style={s.hint} numberOfLines={1}>{[host, who, clock].filter(Boolean).join(" · ")}</Text>
+      <View style={[s.row, { flexDirection: mine ? "row-reverse" : "row", minHeight: 30, gap: 4 }]}>
+        <Text style={s.hint} numberOfLines={1}>{[!hideHost && host, who, clock].filter(Boolean).join(" · ")}</Text>
+        {previous && <Pressable accessibilityRole="button" accessibilityLabel={`${w("跳到原消息", "Jump to original")} · ${previous.text}`}
+          testID={`chat-jump-${message.id}-${previous.id}`} hitSlop={5} onPress={() => jump(previous.id)} style={{ padding: 8 }}>
+          <CornerUpLeft size={14} color={ink.muted} />
+        </Pressable>}
         {ready && <Pressable accessibilityRole="button" accessibilityState={{ selected }} accessibilityLabel={`${action} · ${message.text}`}
           testID={`chat-quote-${message.id}`} hitSlop={6} onPress={quote} style={{ padding: 7 }}>
           {selected ? <Check color={ink.accent} size={16} /> : <Quote color={ink.muted} size={14} />}
         </Pressable>}
       </View>
-      <View style={[s.panel, { gap: 7, borderRadius: 17, borderTopLeftRadius: mine ? 17 : 4, borderTopRightRadius: mine ? 4 : 17,
+      <View style={[s.panel, { gap: 6, minHeight: 0, paddingVertical: 8, borderRadius: 15, borderTopLeftRadius: mine ? 15 : 4, borderTopRightRadius: mine ? 4 : 15,
         backgroundColor: mine ? ink.wash : ink.card, borderColor: highlighted || selected ? ink.accent : mine ? ink.wash : ink.line }]}>
         {links.map((link, i) => {
           const original = messages.find(m => m.id === link.id && (link.revision === undefined || m.revision === link.revision));
@@ -60,8 +68,8 @@ export function ChatRow({ message, messages, selected, highlighted, host, quote,
           const [Icon, label] = type;
           return <Pressable key={`${card.kind}:${card.id}:${i}`} accessibilityRole="button" accessibilityLabel={`${label} · ${card.title}`}
             testID={`chat-card-${card.kind}-${card.id}`} onPress={() => open(card)}
-            style={({ pressed }) => [s.row, s.inset, { minHeight: 50, backgroundColor: mine ? ink.card : ink.wash, gap: 9 }, pressed && s.pressed]}>
-            <Icon color={ink.accent} size={19} /><View style={{ flexShrink: 1 }}>
+            style={({ pressed }) => [s.row, { minHeight: 44, paddingTop: 5, borderTopWidth: 1, borderColor: ink.line }, pressed && s.pressed]}>
+            <Icon color={ink.accent} size={16} /><View style={{ flexShrink: 1 }}>
               <Text style={s.hint}>{[label, card.buildId].filter(Boolean).join(" · ")}</Text>
               <Text style={s.accent} numberOfLines={2}>{card.title}</Text>
             </View><ChevronRight color={ink.accent} size={16} />

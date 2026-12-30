@@ -69,7 +69,7 @@ test("chat is first only on a capable computer, retains a multi-quote draft acro
 
 test("historical search and around reads do not replace the live board; jump back, then quote by exact revision", async () => {
   seed(reply); response.chat!.more = true; response.chat!.before = 101;
-  await mount(screen()); await input(chat, "Check the index too"); await press("Search history");
+  await mount(screen()); await input(chat, "Check the index too"); await more("search");
   await input("Keywords", "missing"); await input("Date", "2026-12-25"); await pick("Project · All projects", "atlas");
   const history = { ...response, projects: [], entries: [], chat: { ...response.chat!, automatic: true as const, routing: true as const, revision: 1, messages: [user], more: false } };
   api.mockResolvedValueOnce(history); await press("Search");
@@ -242,7 +242,7 @@ test("quotes may not cross a project boundary; a foreign history result cannot p
   expect(messages()).toContain("Use quotes from one project only");
   const journal = await readJournal(storageKey("mac", "shot"));
   expect(journal.drafts[slot("chat", "pair")]?.chatQuotes).toEqual([{ id: "u", revision: 4 }]);
-  await press("Search history"); await input("Keywords", "outside");
+  await more("search"); await input("Keywords", "outside");
   api.mockResolvedValueOnce({ ...response, scopeId: "other", chat: { ...response.chat!, messages: [{ ...user, text: "Wrong computer" }] } });
   await press("Search"); expect(messages()).not.toContain("Wrong computer"); expect(mutations()).toEqual([]);
 });

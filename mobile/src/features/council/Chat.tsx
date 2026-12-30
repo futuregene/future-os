@@ -1,7 +1,7 @@
 import type { CouncilChat, CouncilChatMessage, CouncilChatQuote } from "@future-os/remote-protocol";
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ComponentRef, type Ref } from "react";
 import { AppState, Keyboard, Pressable, ScrollView, Text, View } from "react-native";
-import { ArrowDown, CornerUpLeft, Search, X } from "lucide-react-native";
+import { ArrowDown, CornerUpLeft, X } from "lucide-react-native";
 import { ChatComposer, ChatIntro, type ChatRequest } from "./ChatComposer";
 import { ChatRow, QuoteEditor } from "./ChatRow";
 import { destination } from "./ChatDestination";
@@ -12,7 +12,7 @@ import { Action, Card, Content, Field, Pick, time, useInk, useStyles, useWords }
 type Page = { messages: CouncilChatMessage[]; more: boolean; before?: number };
 type Filters = { query?: string; projectId?: string; day?: string };
 type Place = { page?: Page; highlight?: string; y: number; search: boolean };
-export type ChatNavigation = { back(): boolean };
+export type ChatNavigation = { back(): boolean; search(): void };
 
 // A history read is not a new board. Keep an around-window separate from the
 // live tail: concatenating the two could silently leave a hole in the thread.
@@ -101,7 +101,10 @@ export function Chat({ c, push, chat, draftKey, covered, navigation, today }: Sc
     setPage(prev.page); mark(prev.highlight); showSearch(prev.search); remember(places.slice(0, -1));
     return true;
   }
-  useImperativeHandle(navigation, () => ({ back: goBack }));
+  useImperativeHandle(navigation, () => ({
+    back: goBack,
+    search() { if (!editor && !c.opening) { warn(""); showSearch(true); } },
+  }));
   async function read(query: Filters & { before?: number; around?: string }) {
     const seq = ++request.current;
     warn("");
@@ -176,19 +179,15 @@ export function Chat({ c, push, chat, draftKey, covered, navigation, today }: Sc
   const close = w("关闭", "Close");
   return <View style={s.fill} testID="council-chat">
     <View style={[s.fill, (search || !!editor) && { display: "none" }]}>
-      <View style={[s.row, { paddingHorizontal: 12, justifyContent: "space-between" }]}>
-        {places.length ? <Action compact label={backLabel} icon={<CornerUpLeft size={16} color={ink.accent} />} onPress={goBack} />
-          : <Text style={s.title}>{w("对话", "Chat")}</Text>}
-        <View style={s.row}>
-          {(away || page || places.length > 0) && <Pressable accessibilityRole="button" accessibilityLabel={w("回到最新", "Jump to latest")} onPress={latest} style={s.touch}><ArrowDown color={ink.accent} size={19} /></Pressable>}
-          <Pressable disabled={!!c.opening} accessibilityRole="button" accessibilityLabel={searchLabel} testID="chat-search" style={s.touch} onPress={() => { warn(""); showSearch(true); }}><Search size={19} color={ink.ink} /></Pressable>
-        </View>
-      </View>
+      {(away || page || places.length > 0) && <View style={[s.row, { paddingHorizontal: 12, justifyContent: "flex-end" }]}>
+        {places.length > 0 && <Action compact label={backLabel} icon={<CornerUpLeft size={16} color={ink.accent} />} onPress={goBack} />}
+        <Pressable accessibilityRole="button" accessibilityLabel={w("回到最新", "Jump to latest")} onPress={latest} style={s.touch}><ArrowDown color={ink.accent} size={19} /></Pressable>
+      </View>}
       {approvals > 0 && <Pressable accessibilityRole="button" onPress={today} style={s.note}>
         <Text style={s.warn}>{w(`${approvals} 项需要授权，请到「待办」查看 ›`, `${approvals} need permission. Review in To-dos ›`)}</Text>
       </Pressable>}
       <ScrollView ref={scroll} style={s.fill} testID="chat-thread" keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" scrollEventThrottle={32}
-        contentContainerStyle={{ paddingHorizontal: 14, paddingBottom: 16, gap: 9, width: "100%", maxWidth: 840, alignSelf: "center" }}
+        contentContainerStyle={{ paddingHorizontal: 14, paddingTop: 8, paddingBottom: 12, gap: 8, width: "100%", maxWidth: 840, alignSelf: "center" }}
         onContentSizeChange={position} onLayout={position} onScroll={e => {
           if (hidden || target.current !== undefined) return;
           const { contentOffset, layoutMeasurement, contentSize } = e.nativeEvent;
@@ -205,7 +204,7 @@ export function Chat({ c, push, chat, draftKey, covered, navigation, today }: Sc
           if (target.current === m.id) position();
         }}>
           {(!i || day(rows[i - 1]!.atMs) !== day(m.atMs)) && <Text style={[s.hint, { textAlign: "center" }]}>{day(m.atMs) === day(c.synced) ? w("今天", "Today") : day(m.atMs)}</Text>}
-          <ChatRow message={m} messages={known} selected={quotes.some(q => q.id === m.id)} highlighted={highlight === m.id} quote={() => toggle(m)}
+          <ChatRow adjacent={i > 0 && rows[i - 1]?.id === m.replyTo} message={m} messages={known} selected={quotes.some(q => q.id === m.id)} highlighted={highlight === m.id} quote={() => toggle(m)}
             open={card => {
               if (covered) return;
               if (card.kind === "session" && destination(c.data, card)?.page === "session" && c.canOpen(card.id) && c.live()) c.openSession(card.id);

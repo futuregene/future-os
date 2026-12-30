@@ -84,7 +84,8 @@ test("web replay blocks focus behind the tip, remeasures on rotation, and discar
     await act(async () => layer.props.onAccessibilityEscape());
     expect(content.inert).toBe(false);
     expect(tree.root.findAllByType(ScrollView)[0]).toBe(board);
-    expect(messages()).toContain("Start new work");
+    expect(messages()).not.toContain("Start new work");
+    expect(messages()).toContain("Trail journal");
     expect(field("Local draft").props.value).toBe("saved on Projects");
     expect(mutations()).toEqual([]);
   } finally { Platform.OS = platform; }
@@ -335,7 +336,7 @@ test("device action, entry and exit name their machine; a failed reconnect does 
 
 test("an unanswered batch reports pending sends, refuses snooze and reconciles without sending again", async () => {
   response.projects[0]!.participation = "decisions";
-  await mount(screen()); await press("1 to decide ›"); await press("Review →");
+  await mount(screen()); expect(messages()).not.toContain("Daily briefing"); await press("All to-dos"); await press("Decisions"); await press("Review →");
   await press("Submit answer"); expect(mutations()).toEqual([]);
   await press("Pine mist. Quiet hills in the morning mist.");
   api.mockResolvedValueOnce(response);

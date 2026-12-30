@@ -45,6 +45,14 @@ const pick = async (value: string) => {
   const sheet = tree.root.findByType(SelectionSheet).props;
   await act(async () => { sheet.onClose(); sheet.onSelect(value); });
 };
+const newWork = async () => {
+  await press("More");
+  expect(tree.root.findByType(SelectionSheet).props.options).toContainEqual(expect.objectContaining({ value: "new" }));
+  await pick("new"); await load();
+};
+const openComputer = async (index: number) => {
+  await press("More"); await pick("computer"); await pick(deviceKey(devices[index]!)); await load();
+};
 const combine = async () => { await press("More"); await pick("combined"); await load(); };
 const enterCombined = async () => { await enter(); await combine(); };
 const jump = async (label: string) => { await press(label); await load(); };
@@ -137,7 +145,7 @@ test("Results resolves continuation and excerpt IDs within one host and keeps fe
   await jump("Studio A · Only an excerpt"); expect(messages()).toContain("Run excerpt · not delivered"); await jump("Back");
   await jump("Studio B · Spring page proofs");
   expect(tree.root.findByProps({ testID: "fleet-destination" }).props.children).toBe("Studio B");
-  await input("Feedback · r3", "Keep this layout"); await jump("Record feedback only");
+  await press("Leave feedback"); await input("Feedback · r3", "Keep this layout"); await jump("Record feedback only");
   expect(writes()).toEqual([["B", expect.objectContaining({ op: "feedback", sourceId: "proof", scopeId: "account-B", buildId: "r3" })]]);
   await jump("Back"); expect(tree.root.findByType(FleetBoard).props.tab).toBe("results");
 });
@@ -222,15 +230,15 @@ test("filtering is local, settings target one named pairing, and work requires a
   await tab(1); await jump("Studio B · Trail journal"); expect(messages()).toContain("Memory"); await jump("Back");
   await press("Choose computer"); await pick(deviceKey(devices[1]!));
   expect(tree.root.findByType(FleetBoard).props.feeds).toHaveLength(1);
-  await jump("New work"); expect(tree.root.findByProps({ testID: "fleet-destination" }).props.children).toBe("Studio B"); await jump("Back");
-  await combine(); await press("New work"); await pick(deviceKey(devices[2]!)); await load();
+  await newWork(); expect(tree.root.findByProps({ testID: "fleet-destination" }).props.children).toBe("Studio B"); await jump("Back");
+  await combine(); await newWork(); await pick(deviceKey(devices[2]!)); await load();
   expect(tree.root.findByProps({ testID: "fleet-destination" }).props.children).toBe("Studio C"); await jump("Back");
   await press("More"); await pick("settings"); await pick(deviceKey(devices[3]!));
   expect(props.onSettings).toHaveBeenCalledWith("D", "pair-D");
   await press("More"); await pick("refresh"); await load();
   await press("More"); await pick("computer"); await pick(deviceKey(devices[0]!)); await load();
-  expect(messages()).toContain("Daily briefing");await jump("Back");
-  await jump("Open · Studio C"); await jump("Back");
+  expect(messages()).toContain("Decision A"); expect(messages()).not.toContain("Daily briefing"); await jump("Back");
+  await openComputer(2); await jump("Back");
   expect(writes()).toEqual([]);
 });
 
@@ -317,7 +325,7 @@ test("an interrupted answer is not resent by a batch advance or another host", a
 });
 
 test("settings in an individual view keep the host binding and do not apply across the fleet", async () => {
-  await enterCombined();await jump("Open · Studio C");await press("More");await pick("policy");
+  await enterCombined();await openComputer(2);await press("More");await pick("policy");
   expect(props.onSettings).toHaveBeenCalledWith("C", "pair-C");expect(writes()).toEqual([]);
 });
 
@@ -339,7 +347,7 @@ test("a sleeping item stays unseen, and a removed destination in an open picker 
   host("A").desktops = devices.map(d => d.desktopId === "D" ? { ...d, name: "" } : d);
   await enterCombined(); await jump("Studio A · Decision A");
   expect(mark).not.toHaveBeenCalled();await jump("Back");
-  await press("New work");await pick("absent");
+  await newWork();await pick("absent");
   expect(tree.root.findAllByProps({ testID: "fleet-destination" })).toHaveLength(0);
   host("E").desktopOnline = false; await rerender(); await press("Choose computer");
   expect(tree.root.findByType(SelectionSheet).props.options).toHaveLength(4); await pick(deviceKey(devices[4]!));
@@ -358,7 +366,7 @@ test("paused app never initiates snapshot downloads and rechecks on resume", asy
 
 
 test.each(["work", "idea"])("the overview confirms a delivered %s on the chosen computer, never the currently open computer", async kind => {
-  await enterCombined(); await press("New work"); await pick(deviceKey(devices[1]!)); await load();
+  await enterCombined(); await newWork(); await pick(deviceKey(devices[1]!)); await load();
   const idea = kind === "idea";
   await input("What do you need?", "Packing list");
   await press("More options"); await press("How to help · Auto"); await pick(idea ? "idea" : "bad-option");
@@ -375,7 +383,7 @@ test("an automatic suggestion belongs only to the chosen computer and expires wi
     host(id).data.decider = { enabled: true, revision: 3 };
     host(id).data.autoIntent = true;
   }
-  await enterCombined(); await press("New work"); await pick(deviceKey(devices[1]!)); await load();
+  await enterCombined(); await newWork(); await pick(deviceKey(devices[1]!)); await load();
   await input("What do you need?", "Only for B");
   const b = host("B");
   let resolve!: (reply: CouncilSnapshot) => void;
@@ -389,7 +397,7 @@ test("an automatic suggestion belongs only to the chosen computer and expires wi
 });
 
 test("a missing receipt keeps the draft open without claiming delivery", async () => {
-  await enterCombined(); await press("New work"); await pick(deviceKey(devices[1]!)); await load();
+  await enterCombined(); await newWork(); await pick(deviceKey(devices[1]!)); await load();
   await input("What do you need?", "Packing list");
   host("B").councilRequest.mockResolvedValueOnce(host("B").data);
   await jump("Send");
@@ -402,7 +410,8 @@ test("a missing receipt keeps the draft open without claiming delivery", async (
 test("a single question also has a clear next step and a shortcut to the activity list", async () => {
   host("A").desktops = devices.slice(0, 1);
   await enter(); expect(messages()).toContain("Today’s to-dos · 1");
-  await jump("Review →"); await press("Dusk. Warmer and more saturated."); await jump("Submit answer");
+  expect(byId("council-fleet-review")).toBeUndefined();
+  await jump("Studio A · Decision A"); await press("Dusk. Warmer and more saturated."); await jump("Submit answer");
   expect(messages()).toContain("1 reply delivered");
   expect(messages()).not.toMatch(/Skipped|Unconfirmed|Snoozed/);
   await jump("View progress"); expect(tree.root.findAllByType(FleetBoard)[0]!.props.tab).toBe("activity");

@@ -33,8 +33,8 @@ function Choices({ question, disabled, selected, choose }: {
   const pair = canCompare && !expanded;
   const multi = question.mode === "multi";
   return <View style={s.group}>
-    <View style={s.wrap}>
-      <Text style={s.title}>{multi ? w("可多选", "Choose one or more") : w("选一个方案", "Choose one")}</Text>
+    <View style={[s.wrap, { justifyContent: "space-between" }]}>
+      <Text style={s.subhead}>{multi ? w("可多选", "Choose one or more") : w("选一个方案", "Choose one")}</Text>
       {canCompare && <Action label={expanded ? w("并排看", "Side by side") : w("展开对比", "Expand")} onPress={() => expand(!expanded)} />}
     </View>
     <View style={pair ? s.tiles : s.group}>{question.options.map(option => {
@@ -43,7 +43,7 @@ function Choices({ question, disabled, selected, choose }: {
         accessibilityLabel={[option.label, option.note].filter(Boolean).join(". ")} disabled={disabled} style={[s.panel, pair && s.tile, active && s.picked]}
         onPress={() => choose(councilPick(question, selected, option.id))}>
         <Text style={s.title}>{active ? "✓ " : "○ "}{option.label}</Text>
-        {!!option.note && <Text style={s.text}>{option.note}</Text>}
+        {!!option.note && <Text style={s.summary}>{option.note}</Text>}
       </Pressable>;
     })}</View>
   </View>;
@@ -88,7 +88,7 @@ export function Focus({ c, batch, back, covered, step }: ScreenProps & { batch: 
   const noSnooze = stale || waiting || tooLate || !c.data.agentAvailable || c.blocked(reminderKey);
   const checked = q.options.filter(o => selected.includes(o.id));
   const disabled = stale || waiting || !c.data.agentAvailable || project?.paused || c.blocked(key) || !checked.length || checked.length !== selected.length;
-  const compact = width < 365 || fontScale > 1.15 || s.text.fontSize > 17;
+  const compact = width < 340 || fontScale > 1.15 || s.text.fontSize > 17;
   const brief = councilBrief(c.data, session);
   const next = (outcome: "sent" | "snoozed" | "skipped") => {
     if (step) step.next(outcome === "skipped" && waiting ? "pending" : outcome);
@@ -146,9 +146,9 @@ export function Focus({ c, batch, back, covered, step }: ScreenProps & { batch: 
         <Action label={w("这次跳过", "Skip this time")} disabled={c.busy} onPress={() => { if (waiting) setPending(n => n + 1); next("skipped"); }} />
       </View>
     </Content>
-    <View style={[s.foot, !compact && s.row]}>
+    <View style={[s.foot, { paddingVertical: 6, gap: 6 }, !compact && s.row]}>
       <View style={!compact && s.fill}>
-        <Text numberOfLines={2} style={s.title}>{checked.map(o => o.label).join(" · ") || (queued ? w("等待自动批复，无需提交", "Automatic reply queued. No need to submit.") : w("请先选择方案", "Choose an option first"))}</Text>
+        <Text numberOfLines={2} style={s.actionText}>{checked.map(o => o.label).join(" · ") || (queued ? w("等待自动批复，无需提交", "Automatic reply queued. No need to submit.") : w("请先选择方案", "Choose an option first"))}</Text>
         <Text style={s.hint} numberOfLines={2}>{[c.host, project?.name, session.title].filter(Boolean).join(" · ")}</Text>
       </View>
       <Action primary testID="answer-council" label={waiting ? w("等待确认", "Unconfirmed") : position + 1 < size ? w("答复并看下一件", "Submit & next →") : w("提交答复", "Submit answer")} disabled={disabled} onPress={() => void answer()} />

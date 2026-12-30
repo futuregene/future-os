@@ -1,16 +1,17 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { BackHandler, Keyboard, Pressable, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { Activity, MessagesSquare, PackageOpen, ChevronDown, ChevronLeft, Ellipsis, Folder, Plus, ListTodo } from "lucide-react-native";
+import { Activity, MessagesSquare, PackageOpen, ChevronDown, ChevronLeft, Ellipsis, Folder, ListTodo } from "lucide-react-native";
 import { DesktopScope, useRemoteControls } from "../../remote/RemoteContext";
 import { SelectionSheet } from "../../components/SelectionSheet";
-import { Action, Brand, Content, useFleetOutline, useInk, useStyles, useWords } from "./ui";
+import { Action, Brand, Content, useFleetOutline, useInk, useKeyboardVisible, useStyles, useWords } from "./ui";
 import { ownerKey, type Origin, type Feed, type Progress, type Step, type Ticket, type Visit } from "./fleet";
 import { FleetFeed, councilDevices, deviceKey, type Device, type Reading } from "./FleetFeed";
 import { readLastComputer, rememberComputer } from "./reader";
 import { ReviewSummary } from "./ReviewSummary";
 import { Running } from "./Running";
 import { FleetBoard } from "./FleetBoard";
+import type { ChatNavigation } from "./Chat";
 import { FleetChat } from "./FleetChat";
 import { hasThread } from "./FleetChatHistory";
 import { answerKey, questions, type Route, type Tab } from "./routes";
@@ -47,7 +48,8 @@ export function Fleet({ onBack, settings, detail, desktopId, startCombined }: {
   }, [filter]);
   const [chosen, selectTab] = useState<Tab>();
   const [sentTo, setSentTo] = useState<Record<string, number>>({});
-  const chatBack = useRef<(() => boolean) | undefined>(undefined);
+  const chatNav = useRef<ChatNavigation>(null);
+  const keyboard = useKeyboardVisible();
   const [menu, setMenu] = useState<Menu>();
   const [visit, show] = useState<Visit>();
   const [notice, notify] = useState<{ owner: Origin; kind: "idea" | "work" }>();
@@ -104,7 +106,7 @@ export function Fleet({ onBack, settings, detail, desktopId, startCombined }: {
   const ready = current && identity(current.owner);
   const sent = batch?.results.filter(x => x === "sent").length ?? 0;
   const leave = () => {
-    if (tab === "chat" && chatBack.current?.()) return;
+    if (tab === "chat" && chatNav.current?.back()) return;
     if (tab === "activity") selectTab(undefined); else onBack();
   };
   useEffect(() => {
@@ -117,6 +119,8 @@ export function Fleet({ onBack, settings, detail, desktopId, startCombined }: {
   const titles = { filter: w("选择电脑", "Choose computer"), work: w("在哪台电脑上开始？", "Where should work start?"),
     computer: w("打开单台电脑", "Open one computer"), more: w("更多", "More"), settings: w("设置哪台电脑？", "Which computer’s settings?") };
   const options = menu === "more" ? [
+    ...(tab === "chat" ? [{ value: "search", label: w("搜索消息", "Search messages") }] : []),
+    ...(visible.length ? [{ value: "new", label: w("交代工作", "New work") }] : []),
     ...(!combined && feeds.length > 1 ? [{ value: "combined", label: merged }] : []),
     ...(hasChat ? [{ value: "activity", label: w("运行中", "Running") }] : []),
     { value: "refresh", label: w("刷新", "Refresh") }, { value: "computer", label: titles.computer },
@@ -124,6 +128,11 @@ export function Fleet({ onBack, settings, detail, desktopId, startCombined }: {
   ] : (menu === "settings" ? devices : feeds).map(device => ({ value: deviceKey(device), label: device.name }));
   const select = (value: string) => {
     if (menu === "more") {
+      if (value === "search" && tab === "chat") chatNav.current?.search();
+      if (value === "new" && visible.length) {
+        if (focused) open(focused, { page: "compose", target: {} });
+        else setMenu("work");
+      }
       if (value === "combined" && feeds.length > 1) choose(null);
       if (value === "refresh") bump(n => n + 1);
       if (value === "activity") selectTab("activity");
@@ -142,7 +151,7 @@ export function Fleet({ onBack, settings, detail, desktopId, startCombined }: {
     }
   };
   const unavailable = combined && feeds.length !== machines.length;
-  const board = { feeds: visible, unavailable, open, review, browse: (feed: Feed) => open(feed) };
+  const board = { feeds: visible, unavailable, open, review, single: !combined };
   const tabs = [
     ...(hasChat ? [["chat", w("对话", "Chat"), MessagesSquare] as const] : []),
     ["today", w("待办", "To-dos"), ListTodo], ["projects", w("项目", "Projects"), Folder], ["results", w("成果", "Results"), PackageOpen],
@@ -161,11 +170,6 @@ export function Fleet({ onBack, settings, detail, desktopId, startCombined }: {
           <Text style={s.deviceName} numberOfLines={1} ellipsizeMode="middle">{name}</Text>
           <ChevronDown size={15} color={ink.accent} />
         </Pressable>
-        {tab !== "chat" && <Pressable testID="fleet-new-work" accessibilityRole="button" accessibilityLabel={w("交代工作", "New work")} accessibilityState={{ disabled: !visible.length }}
-          style={[s.touch, !visible.length && s.disabled]} disabled={!visible.length}
-          onPress={() => { if (focused && visible[0]) open(visible[0], { page: "compose", target: {} }); else setMenu("work"); }}>
-          <Plus size={21} color={ink.accent} />
-        </Pressable>}
         <Pressable accessibilityLabel={titles.more} accessibilityRole="button" style={s.touch} onPress={() => setMenu("more")}><Ellipsis color={ink.ink} size={21} /></Pressable>
       </View>}
       {menu && <SelectionSheet key={menu} visible title={titles[menu]} options={options} selectedValue={menu === "filter" && focused ? deviceKey(focused) : null}
@@ -176,7 +180,7 @@ export function Fleet({ onBack, settings, detail, desktopId, startCombined }: {
           : w(`「${recipient.name}」已收到。交付后可在「成果」查看。`, `${recipient.name} received your request. Deliveries will appear in Results.`)}</Text>
         <Action compact label={w("知道了", "Dismiss")} onPress={() => notify(undefined)} />
       </View>}
-      {tab === "chat" ? <FleetChat key={focused?.reader ?? "combined"} feeds={chats} single={!combined} covered={covered} back={chatBack} open={open}
+      {tab === "chat" ? <FleetChat key={focused?.reader ?? "combined"} feeds={chats} single={!combined} covered={covered} navigation={chatNav} open={open}
         approvals={visible.reduce((total, f) => total + f.data.sessions.filter(x => x.status === "approval").length, 0)}
         refresh={feed => { const key = deviceKey(feed); setSentTo(old => ({ ...old, [key]: (old[key] ?? 0) + 1 })); }} /> : visible.length ? <>
         {tab === "activity" && <FleetBoard key={filter} {...board} tab="activity" covered={covered || !!menu} />}
@@ -190,9 +194,9 @@ export function Fleet({ onBack, settings, detail, desktopId, startCombined }: {
         {tab === "activity" && <Running sources={[]} partial covered={covered || !!menu} />}
         <Action label={w("刷新", "Refresh")} onPress={() => bump(n => n + 1)} />
       </Content>}
-      <View style={[s.row, s.foot, outline]}>{tabs.map(([id, label, Icon]) => <Pressable key={id} testID={id === "activity" ? "council-activity" : `council-tab-${id}`} accessibilityLabel={id === "activity" ? label : undefined} accessibilityRole="tab" accessibilityState={{ selected: id === tab }} style={[s.fill, s.touch]} onPress={() => { Keyboard.dismiss(); selectTab(id); }}>
-        <Icon size={17} color={tab === id ? ink.accent : ink.muted} /><Text style={tab === id ? s.actionText : s.hint}>{label}</Text>
-      </Pressable>)}</View>
+      {(!keyboard || tab !== "chat") && <View style={[s.row, s.foot, outline]}>{tabs.map(([id, label, Icon]) => <Pressable key={id} testID={id === "activity" ? "council-activity" : `council-tab-${id}`} accessibilityLabel={id === "activity" ? label : undefined} accessibilityRole="tab" accessibilityState={{ selected: id === tab }} style={[s.fill, s.touch]} onPress={() => { Keyboard.dismiss(); selectTab(id); }}>
+        <Icon size={18} color={tab === id ? ink.accent : ink.muted} /><Text style={[s.tabText, tab === id && s.tabActive]}>{label}</Text>
+      </Pressable>)}</View>}
     </View>
     {covered && <View style={[s.fleetScreen, StyleSheet.absoluteFill]} accessibilityViewIsModal>
       {current && ready ? detail(current, back, ready, step) : <View style={[s.fleetScreen, padding]}><Content><View style={[s.inset, outline, { gap: 16, borderWidth: 1 }]}>

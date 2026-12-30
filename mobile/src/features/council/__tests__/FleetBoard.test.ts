@@ -1,4 +1,4 @@
-import { action, api, messages, mount, press, setLanguage, tree } from "./harness";
+import { action, api, messages, mount, pick, press, setLanguage, tree } from "./harness";
 import { createElement } from "react";
 import { act } from "react-test-renderer";
 import { AppState, ScrollView, StyleSheet, Text, View } from "react-native";
@@ -14,8 +14,8 @@ import { darkTheme, lightTheme } from "../../../theme/theme";
 import type { Feed } from "../fleet";
 import type { Tab } from "../routes";
 
-const open = jest.fn(), browse = jest.fn(), review = jest.fn();
-const board = (feeds: Feed[], tab: Tab = "today", covered = false) => createElement(FleetBoard, { feeds, tab, covered, open, browse, review, unavailable: false });
+const open = jest.fn(), review = jest.fn();
+const board = (feeds: Feed[], tab: Tab = "today", covered = false) => createElement(FleetBoard, { feeds, tab, covered, open, review, unavailable: false });
 const update = async (...args: Parameters<typeof board>) => { await act(async () => tree.update(board(...args))); };
 function feed(name: string, pairId = "pair"): Feed {
   const data = councilScene(false);
@@ -36,7 +36,7 @@ const titles = () => tree.root.findAllByType(Card).map(c => c.props.label);
 const original = Object.getOwnPropertyDescriptor(AppState, "currentState")!;
 const foreground = (active: boolean) => Object.defineProperty(AppState, "currentState", { configurable: true, value: active ? "active" : "background" });
 beforeEach(async () => {
-  foreground(true); open.mockClear(); review.mockClear(); browse.mockClear();
+  foreground(true); open.mockClear(); review.mockClear();
   await AsyncStorage.setItem(fleetTipsKey, "1");
 });
 afterEach(() => { Object.defineProperty(AppState, "currentState", original); expect(api).not.toHaveBeenCalled(); });
@@ -83,10 +83,10 @@ test("fleet project sorting is global but computes activity and sizes on the ori
   phone.data.sessions[0]!.updatedAtMs += 90_000;
   await mount(board([desk, lab, phone], "projects"));
   expect(titles()).toEqual(["Desk · Orchid", "Phone · Trail journal", "Lab · Aster"]);
-  await press("Name"); expect(titles()).toEqual(["Lab · Aster", "Desk · Orchid", "Phone · Trail journal"]);
-  await press("Most chats"); expect(titles()).toEqual(["Desk · Orchid", "Phone · Trail journal", "Lab · Aster"]);
+  await pick("Sort projects", "name"); expect(titles()).toEqual(["Lab · Aster", "Desk · Orchid", "Phone · Trail journal"]);
+  await pick("Sort projects", "size"); expect(titles()).toEqual(["Desk · Orchid", "Phone · Trail journal", "Lab · Aster"]);
   await press("Lab · Aster"); expect(open).toHaveBeenCalledWith(lab, { page: "project", projectId: "atlas" });
-  await press("Recent"); expect(titles()[0]).toBe("Phone · Trail journal");
+  await pick("Sort projects", "recent"); expect(titles()[0]).toBe("Phone · Trail journal");
 });
 
 test("large project lists sort the entire set before paging, independently of unassigned conversations", async () => {
@@ -98,7 +98,7 @@ test("large project lists sort the entire set before paging, independently of un
   }
   await mount(board([desk], "projects"));
   expect(titles()).toHaveLength(10); expect(titles()[0]).toBe("Desk · Trail journal");
-  await press("Name"); expect(titles()).not.toContain("Desk · Trail journal");
+  await pick("Sort projects", "name"); expect(titles()).not.toContain("Desk · Trail journal");
   await press("Show more · Projects"); expect(titles()).toHaveLength(12);
   expect(titles().at(-1)).toBe("Desk · Trail journal");
   await press("Unassigned conversations · 11"); expect(titles()).toHaveLength(16);
@@ -123,10 +123,10 @@ test("identical project names and ids remain separate; counts and navigation com
   await press("Laptop · Trail journal"); expect(open).toHaveBeenLastCalledWith(b, { page: "project", projectId: "atlas" });
   await press("Desk · Trail journal"); expect(open).toHaveBeenLastCalledWith(a, { page: "project", projectId: "atlas" });
   await press("Laptop · Unfiled"); expect(open).toHaveBeenLastCalledWith(b, { page: "session", sessionId: "unfiled" });
-  await press("Open · Laptop"); expect(browse).toHaveBeenCalledWith(b);
+  expect(messages()).not.toContain("Open · Laptop");
   project.description = ""; setLanguage("zh-CN"); await update([b], "projects");
   expect(messages()).toContain("已暂停"); expect(messages()).not.toContain(project.brief);
-  expect(messages()).not.toContain("Desk"); await press("打开 · Laptop");
+  expect(messages()).not.toContain("Desk"); expect(messages()).not.toContain("打开 · Laptop");
 });
 
 test("activity attributes overlapping runs, superseded work, receipts, duties and deliveries to the correct source", async () => {
@@ -211,7 +211,7 @@ test("first-visit tips never navigate or mark cards seen, and replay invalidates
   await press("Hide tips"); expect(await AsyncStorage.getItem(fleetTipsKey)).toBe("1");
   act(() => stale(event(60, 100))); await frame(); expect(await seen(a)).toEqual([]);
   measure(); await press("Show tips"); await frame(); expect(await seen(a)).toEqual([]);
-  expect(open).not.toHaveBeenCalled(); expect(review).not.toHaveBeenCalled(); expect(browse).not.toHaveBeenCalled();
+  expect(open).not.toHaveBeenCalled(); expect(review).not.toHaveBeenCalled();
   await press("Hide tips"); await update([a], "activity"); await update([a]);
   expect(messages()).not.toContain("Only Submit");
   measure(); await frame(); expect(await seen(a)).toEqual(["opaque"]);

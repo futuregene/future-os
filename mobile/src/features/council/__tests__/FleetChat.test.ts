@@ -1,6 +1,6 @@
 import { field, flush, input, messages, mockRemote, mount, press, props, tree } from "./harness";
 import { createContext, createElement, useContext } from "react";
-import { AppState } from "react-native";
+import { AppState, Keyboard } from "react-native";
 import { act } from "react-test-renderer";
 import type { CouncilChatMessage, CouncilRequest, CouncilSnapshot } from "@future-os/remote-protocol";
 import { SelectionSheet } from "../../../components/SelectionSheet";
@@ -59,6 +59,32 @@ beforeEach(() => {
 });
 afterEach(() => Object.defineProperty(AppState, "currentState", initial));
 
+test("a focused phone chat has one host label, no second toolbar, and search in More", async () => {
+  await mount(screen()); await load();
+  expect(messages().match(/Desk A/g)).toHaveLength(1);
+  expect(button("Search messages")).toBeUndefined();
+  expect(button("Choose a computer")).toBeUndefined();
+  await press("More");
+  expect(tree.root.findByType(SelectionSheet).props.options).toContainEqual(expect.objectContaining({ value: "search" }));
+  await pick("search");
+  expect(field("Search history")).toBeDefined();
+  expect(writes()).toEqual([]);
+});
+
+test("the keyboard gives chat the tab bar space without resetting the active draft", async () => {
+  const keyboard = jest.spyOn(Keyboard, "addListener");
+  const tabs = () => tree.root.findAll(node => node.props.accessibilityRole === "tab" && typeof node.props.onPress === "function");
+  await mount(screen()); await load();
+  await input("Chat message", "Keep this");
+  expect(tabs()).toHaveLength(4);
+  act(() => { for (const [name, fn] of keyboard.mock.calls) if (name === "keyboardDidShow") fn({ endCoordinates: { height: 275 } } as never); });
+  expect(tabs()).toHaveLength(0);
+  expect(field("Chat message").props.value).toBe("Keep this");
+  act(() => { for (const [name, fn] of keyboard.mock.calls) if (name === "keyboardDidHide") fn({} as never); });
+  expect(tabs()).toHaveLength(4);
+  expect(writes()).toEqual([]);
+});
+
 test("by default the header, chat and send target use the same computer, even after changing it", async () => {
   await mount(screen()); await load();
   expect(rows().map(r => r.props.host)).toEqual(["Desk A", "Desk A"]);
@@ -111,7 +137,7 @@ test("per-reader cursors, original jump and return keep colliding links on the s
 });
 
 test("search text goes to one computer only; an around-window can be quoted without losing the search", async () => {
-  await enter(); await press("Search messages"); await pick(readerKey("B", "pair-B", "account-B"));
+  await enter(); await press("More"); await pick("search"); await pick(readerKey("B", "pair-B", "account-B"));
   await input("Search history", "Earlier"); await click("Search"); await click("Earlier B");
   expect(reads("A")).toEqual([]);
   expect(reads("B")).toEqual([["B", expect.objectContaining({ query: "Earlier" })], ["B", expect.objectContaining({ around: "old" })]]);
@@ -232,11 +258,14 @@ test("a mixed fleet keeps the old wall and Running, but a legacy machine cannot 
   await press("More"); await pick("activity"); expect(messages()).toContain("Details and receipts"); await click("Back");
   expect(rows()).toHaveLength(2);
   await press("Choose computer"); await pick(JSON.stringify(["B", "pair-B"]));
-  expect(rows()).toHaveLength(0); expect(messages()).toContain("Review →"); expect(writes()).toEqual([]);
+  expect(rows()).toHaveLength(0);
+  expect(messages()).toContain("Needs permission");
+  expect(button("Desk B · Which cover fits the spring issue?")).toBeDefined();
+  expect(writes()).toEqual([]);
 });
 
 test("a removed recipient cannot silently redirect or reuse an open search on the only remaining computer", async () => {
-  await enter(); await recipient("B"); await press("Search messages"); await input("Search history", "Only B");
+  await enter(); await recipient("B"); await press("More"); await pick("search"); await input("Search history", "Only B");
   const search = button("Search").props.onPress;
   host("A").desktops = [devices[0]!]; await rerender(); await act(async () => search());
   expect(field("Chat message")).toBeUndefined(); expect(reads("B")).toEqual([]); expect(reads("A")).toEqual([]);

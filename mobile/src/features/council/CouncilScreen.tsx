@@ -11,7 +11,7 @@ import { Fleet } from "./CouncilFleet";
 import { ownerKey, type Step } from "./fleet";
 import { useGate } from "./Gate";
 import { problem, useCouncil, type Controller } from "./useCouncil";
-import { Action, Brand, Card, Content, Disclosure, confirmAction, labels, time, useInk, useStyles, useWords } from "./ui";
+import { Action, Brand, Card, Content, Disclosure, confirmAction, labels, time, useInk, useKeyboardVisible, useStyles, useWords } from "./ui";
 import { answerKey, composeKey, questions, type Route, type ScreenProps, type Tab } from "./routes";
 import { Generating, useDiscovery } from "./Discovery";
 import { Board } from "./Board";
@@ -132,7 +132,7 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
   const draftKey = slot("chat", gate.pairId);
   const [examplesHidden, hideExamples] = useState(false);
   const [menu, setMenu] = useState<"devices" | "more" | "intent">();
-  const [keyboard, setKeyboard] = useState(false);
+  const keyboard = useKeyboardVisible();
   const [reconnectError, setReconnectError] = useState(false);
   const route = stack[stack.length - 1];
   const remote = gate.remote;
@@ -173,11 +173,6 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
     else onBack();
   };
   useEffect(() => {
-    const show = Keyboard.addListener("keyboardDidShow", () => setKeyboard(true));
-    const hide = Keyboard.addListener("keyboardDidHide", () => setKeyboard(false));
-    return () => { show.remove(); hide.remove(); };
-  }, []);
-  useEffect(() => {
     if (guide.visible || source.inChat) return;
     const sub = BackHandler.addEventListener("hardwareBackPress", () => { if (source.active) source.cancel(); else back(); return true; });
     return () => sub.remove();
@@ -194,6 +189,8 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
   const resumeChat = () => { setStack([]); setTab("chat"); };
   const menuItems = {
     more: [
+      ...(!route && tab === "projects" ? [{ value: "new", label: w("开始一件新工作", "Start new work") }] : []),
+      ...(!route && tab === "chat" ? [{ value: "search", label: w("搜索消息", "Search messages") }] : []),
       ...(chat ? [{ value: "activity", label: w("运行中", "Running") }] : []),
       { value: "refresh", label: w("重新核对", "Refresh") }, { value: "drafts", label: w("本机草稿", "Local drafts") },
       { value: "receipts", label: w("发送记录", "Receipts") },
@@ -210,7 +207,9 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
       if (value !== "idea" && value !== "explore" && value !== "delegate") return;
       c?.edit(key, { intent: value, autoIntent: false });
       push({ page: "compose", target: {} });
-    } else if (value === "exit") onBack();
+    } else if (value === "search" && !route && tab === "chat") chatNav.current?.search();
+    else if (value === "new" && !route && tab === "projects") push({ page: "compose", target: {} });
+    else if (value === "exit") onBack();
     else if (value === "activity" && chat) {
       if (tab !== "activity") priorTab.current = tab;
       if (c?.page) c.setPage(0);
@@ -277,10 +276,12 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
               <Pressable accessibilityRole="button" accessibilityLabel={w("选择帮忙方式", "Choose intent")} style={s.touch} onPress={() => setMenu("intent")}><Plus color={ink.accent} size={22} /></Pressable>
               <TextInput style={[s.field, s.flat]} accessibilityLabel={w("本机草稿", "Local draft")} placeholder={w("想让助手做什么？", "What do you need?")} placeholderTextColor={ink.muted}
                 value={draft?.text ?? ""} onChangeText={text => c.edit(key, { text, ...(!draft && { autoIntent: true }) })} />
-              <Pressable accessibilityRole="button" accessibilityLabel={w("核对目标与内容", "Review target and content")} style={[s.touch, s.primary, { borderRadius: 14 }]} onPress={() => push({ page: "compose", target: {} })}><ArrowUp size={21} color={ink.page} /></Pressable>
+              <Pressable accessibilityRole="button" accessibilityLabel={w("核对目标与内容", "Review target and content")} style={s.touch} onPress={() => push({ page: "compose", target: {} })}>
+                <View style={{ backgroundColor: ink.accent, borderRadius: 18, padding: 8 }}><ArrowUp size={20} color={ink.page} /></View>
+              </Pressable>
             </View>}
             {(!keyboard || guide.visible) && <View style={s.row}>{tabs.map(([name, label, Icon, anchor]) => <Pressable key={name} disabled={!!opening} testID={name === "activity" ? "council-activity" : `council-tab-${name}`} accessibilityLabel={name === "activity" ? label : undefined} ref={anchor} onLayout={measure} accessibilityRole="tab" accessibilityState={{ selected: tab === name }} onPress={() => { if (c.page && ((name !== tab && (name === "results" || tab === "results")) || name === "activity" || name === "chat" || (name === "today" && !c.journal.all))) c.setPage(0); setTab(name); }} style={[s.fill, s.touch]}>
-              <Icon size={17} color={tab === name ? ink.accent : ink.muted} /><Text style={tab === name ? s.actionText : s.hint}>{label}</Text>
+              <Icon size={18} color={tab === name ? ink.accent : ink.muted} /><Text style={[s.tabText, tab === name && s.tabActive]}>{label}</Text>
             </Pressable>)}</View>}
           </View>
         </View>}

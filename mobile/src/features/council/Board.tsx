@@ -1,6 +1,6 @@
 import { useMemo, useState, type ReactNode } from "react";
-import { ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
-import { Archive, ListTodo } from "lucide-react-native";
+import { Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
+import { Archive, ChevronDown } from "lucide-react-native";
 import { councilOutcomes, councilProjectIdeas, councilProjectList, type CouncilEntry, type CouncilProject } from "@future-os/remote-protocol";
 import { Suggestions, type useDiscovery } from "./Discovery";
 import { IdeaList } from "./IdeaList";
@@ -17,12 +17,13 @@ import { useBriefReader } from "./useBriefReader";
 import { briefStatus, entryStatus, StatusCard } from "./StatusCard";
 
 export type ProjectOrder = "recent" | "name" | "size";
-type ProjectRow = { key: string; project: CouncilProject; host?: string; open(): void };
+type ProjectRow = { hideHost?: boolean; key: string; project: CouncilProject; host?: string; open(): void };
 
 export function ProjectList({ sorted, create, empty }: {
   sorted(order: ProjectOrder): ProjectRow[]; create?: ReactNode; empty: string;
 }) {
   const s = useStyles(); const w = useWords(); const outline = useFleetOutline(); const ink = useInk();
+  const [sorting, setSorting] = useState(false);
   const [order, sort] = useState<ProjectOrder>("size");
   const [limit, setLimit] = useState(10);
   const rows = sorted(order);
@@ -30,17 +31,21 @@ export function ProjectList({ sorted, create, empty }: {
   const divider = { backgroundColor: "transparent", borderColor: ink.line, borderRadius: 0, borderWidth: 0,
     borderBottomWidth: StyleSheet.hairlineWidth, paddingHorizontal: 2, paddingVertical: 7 };
   return <View testID="council-project-list">
-    <View style={s.row}>
+    <View style={[s.row, { minHeight: 44 }]}>
       <Text accessibilityRole="header" style={[s.title, s.fill]}>{w("项目", "Projects")} · {rows.length}</Text>
+      {rows.length > 1 && <Pressable testID="council-sort" accessibilityRole="button" accessibilityLabel={w("项目排序", "Sort projects")}
+        accessibilityValue={{ text: choices[order] }} onPress={() => setSorting(true)} style={[s.row, s.control]}>
+        <Text numberOfLines={1} style={s.hint}>{choices[order]}</Text><ChevronDown size={15} color={ink.muted} />
+      </Pressable>}
       {create}
     </View>
+    {sorting && <SelectionSheet visible title={w("项目排序", "Sort projects")} selectedValue={order}
+      options={Object.entries(choices).map(([value, label]) => ({ value, label }))}
+      onClose={() => setSorting(false)} onSelect={value => {
+        if (value === "name" || value === "size" || value === "recent") sort(value);
+      }} closeLabel={w("关闭", "Close")} emptyLabel={w("暂无项目", "No projects")} />}
     {!rows.length ? <Text style={s.hint}>{empty}</Text> : <>
-      <View style={s.wrap}>
-        <Text style={s.hint}>{w("排序", "Sort by")}</Text>
-        {(Object.keys(choices) as ProjectOrder[]).map(value => <Action key={value} compact testID={`council-sort-${value}`}
-          label={choices[value]} selected={order === value} onPress={() => sort(value)} />)}
-      </View>
-      {rows.slice(0, limit).map(({ key, project, host, open }) => {
+      {rows.slice(0, limit).map(({ key, project, host, hideHost, open }) => {
         const count = new Set(project.sessionIds).size;
         const size = w(`${count} 段会话`, count === 1 ? "1 chat" : `${count} chats`);
         const status = project.paused ? w("已暂停", "Paused") : undefined;
@@ -49,7 +54,7 @@ export function ProjectList({ sorted, create, empty }: {
           <View style={s.row}>
             <View style={s.fill}>
               <Text style={s.text} numberOfLines={2}>{project.name}</Text>
-              {!!host && <Text style={s.hint}>{host}</Text>}
+              {!!host && !hideHost && <Text numberOfLines={1} style={s.hint}>{host}</Text>}
             </View>
             {status && <Text style={s.hint}>{status}</Text>}
             <Text style={s.hint}>{size}</Text><Text style={s.hint}>›</Text>
@@ -66,8 +71,8 @@ export function EntryRow({ entry, push }: Pick<ScreenProps, "push"> & { entry: C
   const meta = [entry.pinned && w("置顶", "Pinned"), l[entry.kind], entry.buildId, entry.seen && w("已阅", "Read")].filter(Boolean).join(" · ");
   return <StatusCard status={entryStatus(entry)} source={<Text style={s.hint}>{meta}</Text>} onPress={() => push({ page: "entry", entry })}>
     <Text numberOfLines={3} style={s.title}>{entry.title}</Text>
-    {entry.evidence && <Text numberOfLines={2} style={s.text}>{entry.evidence}</Text>}
-    <Text style={s.hint}>{time(entry.updatedAtMs)}  ›</Text>
+    {entry.evidence && <Text numberOfLines={2} style={s.summary}>{entry.evidence}</Text>}
+    <Text style={s.hint}>{new Date(entry.updatedAtMs).toLocaleDateString()}</Text>
   </StatusCard>;
 }
 
@@ -89,6 +94,7 @@ export function Board({ c, push, tab, scan, reader, covered, setTab, examplesHid
   const [limit, setLimit] = useState(30);
   const all = !!c.journal.all;
   const records = all && (filter === "records" || filter === "seen");
+  const inlineFilters = width >= 340 && fontScale <= 1.15 && s.text.fontSize <= 17;
   const canTile = width >= 360 && fontScale <= 1.1 && s.text.fontSize <= 17;
   const tiles = all && !!c.journal.tiles && canTile;
   const data = c.data;
@@ -166,7 +172,6 @@ export function Board({ c, push, tab, scan, reader, covered, setTab, examplesHid
       {unassigned.slice(0, limit).map(sessionRow)}
       {unassigned.length > limit && <Action label={w("查看更多", "Show more")} onPress={() => setLimit(limit + 30)} />}
     </Disclosure>}
-    <Action label={w("开始一件新工作", "Start new work")} onPress={() => push({ page: "compose", target: {} })} />
   </Content>;
   if (tab === "activity") {
     const rank = ["approval", "failed", "unknown", "waiting", "running"];
@@ -207,29 +212,32 @@ export function Board({ c, push, tab, scan, reader, covered, setTab, examplesHid
       {wakeAt(item) > now && <Text style={s.hint}>{w("稍后至", "Snoozed until")} {time(wakeAt(item))}</Text>}
       {item.reminder?.dueMs !== undefined && <Text style={manual.includes(item) ? s.warn : s.hint}>{w("截止", "Due")} {time(item.reminder.dueMs)}</Text>}
       <View style={s.row}><Text style={[s.title, s.fill]}>{item.session.question?.title}</Text><Text style={s.hint}>›</Text></View>
-      {!!(item.session.question?.context || item.session.question?.background) && <Text style={s.text} numberOfLines={3}>{item.session.question.context || item.session.question.background}</Text>}
+      {!!(item.session.question?.context || item.session.question?.background) && <Text style={s.summary} numberOfLines={2}>{item.session.question.context || item.session.question.background}</Text>}
       {c.journal.drafts[answerKey(item)] && <Text style={s.actionText}>{w("继续草稿 →", "Continue draft →")}</Text>}
     </StatusCard>
   </View>);
   const count = manual.length + approvals.length;
   const clear = !partial && !c.locked && !c.journal.pending.length && !batch.length && !approvals.length && !exceptions.length;
   const hasReplies = data.briefReviews?.some(row => row.status === "sent");
-  const showBriefing = !!batch.length || !!approvals.length || hasReplies || partial;
+  // Don't repeat a single visible question as an entire briefing below it.
+  const showBriefing = batch.length > 1 || !!approvals.length || !!later || !!queued.length || hasReplies || partial;
   const title = records ? filters.records : all ? w("全部待办", "All to-dos") : todayTitle(w, count);
+  const narrow = width < 380 || fontScale > 1.1 || s.text.fontSize > 17;
   return <Content testID="council-inbox" covered={covered} onViewport={reading.onViewport}>
-    <View style={s.wrap}><ListTodo size={18} color={ink.accent} /><Text style={s.title}>{title}</Text>
-      <Action label={all ? w("今日", "Today") : w("全部待办", "All to-dos")} onPress={() => {
+    <View style={[s.wrap, { minHeight: 44 }]}><Text style={[s.title, { marginRight: "auto" }]}>{title}</Text>
+      <Action compact label={all ? w("今日", "Today") : w("全部待办", "All to-dos")} onPress={() => {
         if (!all) { show("all"); return; }
         if (c.page) c.setPage(0);
         c.preference({ all: false });
       }} />
-      {!!reviewBatch.length && <Action label={w("逐件看 →", "Review →")} onPress={() => push({ page: "focus", batch: reviewBatch })} />}
+      {!!reviewBatch.length && (!narrow || reviewBatch.length > 1) && <Action compact label={w("逐件看 →", "Review →")} onPress={() => push({ page: "focus", batch: reviewBatch })} />}
     </View>
     {all && <>
-      {markAll}
       <HistoryPages c={c} />
-      <Field label={w("搜索事项或项目", "Search items or projects")} value={query} onChangeText={setQuery} />
-      <Pick title={w("项目", "Project")} value={projectId} onSelect={setProjectId} onOpenChange={setPicking} options={[{ value: "", label: w("所有项目", "All projects") }, ...data.projects.map(x => ({ value: x.id, label: x.name }))]} />
+      <View style={inlineFilters ? s.row : s.group}>
+        <View style={inlineFilters && s.fill}><Field label={w("搜索事项或项目", "Search items or projects")} value={query} onChangeText={setQuery} /></View>
+        <View style={inlineFilters && s.fill}><Pick title={w("项目", "Project")} value={projectId} onSelect={setProjectId} onOpenChange={setPicking} options={[{ value: "", label: w("所有项目", "All projects") }, ...data.projects.map(x => ({ value: x.id, label: x.name }))]} /></View>
+      </View>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.row}>{(Object.keys(filters) as (keyof typeof filters)[]).map(f => <Action compact key={f} label={filters[f]} selected={filter === f} onPress={() => setFilter(f)} />)}
         {canTile && <Action label={tiles ? w("单列", "List") : w("双列", "Grid")} onPress={() => c.preference({ tiles: !tiles })} />}
         <Action icon={<Archive size={16} color={ink.accent} />} label={`${w("已收起", "Folded")} ${folded.length}`} onPress={() => setTray(true)} />
@@ -258,7 +266,7 @@ export function Board({ c, push, tab, scan, reader, covered, setTab, examplesHid
       {!!queued.length && <Action compact label={w(`${queued.length} 件待自动批复 ›`, `${queued.length} auto-replies pending ›`)} onPress={() => push({ page: "focus", batch: queued })} />}
       {!!later && <Action compact label={`${w("稍后", "Snoozed")} ${later} ›`} onPress={() => show("later")} />}
     </DailyBriefing>}
-    {!all && markAll}
+    {markAll}
     {!all && !data.projects.length && <Action testID="council-open-projects" label={ideas.length || scan.status?.count ? w("查看建议项目 →", "See suggested projects →") : w("前往项目 →", "Go to projects →")} onPress={() => setTab("projects")} />}
     {!all && clear && !live.length && !data.entries.length && !hasReplies && <Examples examplesHidden={examplesHidden} hideExamples={hideExamples} />}
   </Content>;

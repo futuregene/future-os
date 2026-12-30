@@ -16,8 +16,8 @@ import { Action, Card, Content, Disclosure, time, useFleetOutline, useInk, useSt
 export const fleetTipsKey = "futureos.council.fleet.tips.1";
 
 type Props = {
-  feeds: Feed[]; tab: Tab; covered: boolean; unavailable: boolean;
-  open(feed: Feed, route: Route): void; review(items: Ticket[]): void; browse(feed: Feed): void;
+  feeds: Feed[]; single?: boolean; tab: Tab; covered: boolean; unavailable: boolean;
+  open(feed: Feed, route: Route): void; review(items: Ticket[]): void;
 };
 type Row<T> = { feed: Feed; item: T };
 function collect<T>(feeds: Feed[], select: (data: CouncilSnapshot) => T[]): Row<T>[] {
@@ -38,13 +38,14 @@ function queued({ feed, item }: Ticket) {
     && r.sessionId === item.session.id && r.questionId === item.session.question!.id);
 }
 
-function OriginCard({ feed, title, project, detail, note, warning, status, onPress }: {
-  feed: Feed; title: string; project?: string; detail?: string; note?: string; warning?: boolean; status?: CardStatus; onPress(): void;
+function OriginCard({ feed, single, title, project, detail, note, warning, status, onPress }: {
+  feed: Feed; single?: boolean; title: string; project?: string; detail?: string; note?: string; warning?: boolean; status?: CardStatus; onPress(): void;
 }) {
   const s = useStyles();
   const outline = useFleetOutline();
   const label = `${feed.name} · ${title}`;
-  const source = <Text style={s.hint}>{feed.name}{!!project && <Text style={s.hint}> · {project}</Text>}</Text>;
+  const context = [!single && feed.name, project].filter(Boolean).join(" · ");
+  const source = context ? <Text style={s.hint} numberOfLines={2}>{context}</Text> : null;
   const body = <>
     <View style={s.row}><Text style={[s.title, s.fill]} numberOfLines={3}>{title}</Text><Text style={s.hint}>›</Text></View>
     {!!detail && <Text style={s.hint} numberOfLines={2}>{detail}</Text>}
@@ -59,7 +60,7 @@ export function FleetBoard(props: Props) {
   return <Board key={props.tab} {...props} />;
 }
 
-function Board({ feeds, tab, covered, unavailable, open, review, browse }: Props) {
+function Board({ feeds, tab, covered, unavailable, open, review, single }: Props) {
   const s = useStyles(); const w = useWords();
   const [limits, setLimits] = useState<Record<string, number>>({});
   const [resultLimit, setResultLimit] = useState(12);
@@ -91,19 +92,22 @@ function Board({ feeds, tab, covered, unavailable, open, review, browse }: Props
 
   // Bound native views, not the review queue. Expanding one section shouldn't
   // mount every loaded conversation and result on every computer.
+  const groups = [approvals, deadlines, decisions, failures, unknown, waiting, invitations, auto, later].filter(group => group.length).length;
   function section<T>(id: string, title: string, rows: T[], render: (row: T) => ReactNode, size = pageSize) {
     if (!rows.length) return null;
     const limit = tab === "results" ? resultLimit : limits[id] ?? size;
     return <Fragment key={id}>
-      <Text accessibilityRole="header" style={s.title}>{title} · {rows.length}</Text>
+      {(!today || groups > 1 || id === "later" || id === "deadlines") &&
+        <Text accessibilityRole="header" style={today ? s.subhead : s.title}>{title} · {rows.length}</Text>}
       {rows.slice(0, limit).map(render)}
       {tab !== "results" && limit < rows.length && <Action label={`${w("查看更多", "Show more")} · ${title}`} onPress={() => setLimits({ ...limits, [id]: limit + 12 })} />}
     </Fragment>;
   }
   const signature = (t: Ticket) => [t.feed.reader, answerKey(t.item), t.item.session.runId, readableKey(t)];
   // Never apply positions captured before showing or dismissing the inline tip.
-  const reading = useFleetReader(covered || !today || tips.requested !== false, JSON.stringify([
-    tips.requested, partial, approvals.slice(0, limits.permissions ?? pageSize).map(r => key(r.feed, r.item.id)),
+  const tip = single ? false : tips.requested;
+  const reading = useFleetReader(covered || !today || tip !== false, JSON.stringify([
+    single, tip, groups, partial, approvals.slice(0, limits.permissions ?? pageSize).map(r => key(r.feed, r.item.id)),
     deadlines.slice(0, limits.deadlines ?? pageSize).map(signature),
     decisions.slice(0, limits.decisions ?? pageSize).map(signature), invitations.slice(0, limits.invitations ?? pageSize).map(signature),
     waiting.slice(0, limits.waiting ?? pageSize).map(r => key(r.feed, r.item.id)),
@@ -118,34 +122,34 @@ function Board({ feeds, tab, covered, unavailable, open, review, browse }: Props
     const note = [snoozed && `${w("稍后至", "Snoozed until")} ${time(until)}`,
       reminder?.dueMs !== undefined && `${w("截止", "Due")} ${time(reminder.dueMs)}`].filter(Boolean).join(" · ");
     return <View key={key(feed, answerKey(item))} testID="council-fleet-brief-card" onLayout={snoozed ? undefined : reading.onCard(ticket)}>
-      <OriginCard feed={feed} project={projectName(feed, item.projectId) ?? session.title} title={q.title} detail={q.context || q.background}
+      <OriginCard single={single} feed={feed} project={projectName(feed, item.projectId) ?? session.title} title={q.title} detail={q.context || q.background}
         status={briefStatus(snoozed, automatic, item.invitation)} note={note} warning={!snoozed && !automatic} onPress={() => review([ticket])} />
     </View>;
   };
-  const sessionRow = ({ feed, item }: Row<CouncilSession>) => <OriginCard key={key(feed, item.id)} feed={feed} title={item.title}
+  const sessionRow = ({ feed, item }: Row<CouncilSession>) => <OriginCard single={single} key={key(feed, item.id)} feed={feed} title={item.title}
     project={projectFor(feed.data, item.id)?.name} detail={item.summary} status={item.status} note={time(item.updatedAtMs)}
     onPress={() => open(feed, { page: "session", sessionId: item.id })} />;
-  const entryRow = ({ feed, item }: Row<CouncilEntry>) => <OriginCard key={key(feed, item.id)} feed={feed} title={item.title}
+  const entryRow = ({ feed, item }: Row<CouncilEntry>) => <OriginCard single={single} key={key(feed, item.id)} feed={feed} title={item.title}
     project={projectName(feed, item.projectId)} detail={item.evidence || item.text}
     status={entryStatus(item)} note={[item.pinned && w("置顶", "Pinned"), item.buildId, item.seen && w("已阅", "Read"), time(item.updatedAtMs)].filter(Boolean).join(" · ")}
     onPress={() => open(feed, { page: "entry", entry: item })} />;
 
-  const outcome = ({ feed, item }: Row<CouncilEntry>) => <OutcomeRow key={key(feed, item.id)} fleet data={feed.data} host={feed.name} entry={item}
+  const outcome = ({ feed, item }: Row<CouncilEntry>) => <OutcomeRow key={key(feed, item.id)} fleet hideHost={single} data={feed.data} host={feed.name} entry={item}
     onPress={() => open(feed, { page: "entry", entry: item })} />;
   function inbox() {
     const count = manual.length + approvals.length;
     return <>
       <View testID="council-fleet-daily" style={[outline, { gap: 2 }]}>
-        <View style={s.row}>
+        <View style={[s.row, { minHeight: 40 }]}>
           <Text accessibilityRole="header" style={[s.title, s.fill]}>
             {todayTitle(w, count)}
           </Text>
-          {tips.requested === false && <Pressable testID="council-fleet-tips" accessibilityRole="button" accessibilityLabel={w("查看提示", "Show tips")} onPress={tips.replay} style={s.touch}>
+          {!single && tip === false && <Pressable testID="council-fleet-tips" accessibilityRole="button" accessibilityLabel={w("查看提示", "Show tips")} onPress={tips.replay} style={s.touch}>
             <CircleHelp color={ink.muted} size={18} />
           </Pressable>}
-          {!!manual.length && <Action testID="council-fleet-review" primary={!!decisions.length} label={w("开始答复", "Review →")} onPress={() => review(manual)} />}
+          {manual.length > (single ? 1 : 0) && <Action testID="council-fleet-review" primary={!!decisions.length} label={w("开始答复", "Review →")} onPress={() => review(manual)} />}
         </View>
-        {!!tips.requested && <View style={s.row}>
+        {!!tip && <View style={s.row}>
           <Text style={[s.hint, s.fill]}>{w("先看电脑名。提交才会回复原电脑，邀请可跳过。", "Check the computer. Only Submit sends a reply. Invitations are optional.")}</Text>
           <Pressable testID="council-fleet-tips" accessibilityRole="button" accessibilityLabel={w("关闭提示", "Hide tips")} onPress={tips.close} style={s.touch}>
             <X color={ink.muted} size={18} />
@@ -175,7 +179,7 @@ function Board({ feeds, tab, covered, unavailable, open, review, browse }: Props
     const sorted = (order: ProjectOrder) => feeds.flatMap(feed => {
       const activity = order === "name" ? undefined : councilProjectActivity(feed.data, order === "size" ? "sessions" : "all");
       return feed.data.projects.map(project => ({
-        key: projectKey(feed, project.id), project, host: feed.name,
+        key: projectKey(feed, project.id), project, host: feed.name, hideHost: single,
         latest: activity?.get(project.id) ?? 0, size: new Set(project.sessionIds).size,
         open: () => open(feed, { page: "project", projectId: project.id }),
       }));
@@ -208,14 +212,14 @@ function Board({ feeds, tab, covered, unavailable, open, review, browse }: Props
       {section("work", w("工作进展", "Work in progress"), work, row => row.feed.data.workControl && row.item.control ?
         <WorkCard key={key(row.feed, row.item.id)} entry={row.item} host={row.feed.name} project={projectName(row.feed, row.item.projectId)}
           open={view => open(row.feed, { page: "work", view, entry: row.item })} /> : entryRow(row))}
-      {section("sent", w("最近自动答复", "Recent auto-replies"), sent, ({ feed, item }) => <OriginCard key={key(feed, item.id)} feed={feed} project={projectName(feed, item.projectId)}
+      {section("sent", w("最近自动答复", "Recent auto-replies"), sent, ({ feed, item }) => <OriginCard single={single} key={key(feed, item.id)} feed={feed} project={projectName(feed, item.projectId)}
         title={[item.title, item.label].filter(Boolean).join(" → ")} detail={item.reason} note={time(item.updatedAtMs)} onPress={() => open(feed, { page: "replies", reviewId: item.id })} />)}
       {section("live", w("活跃会话", "Active conversations"), live, sessionRow)}
       <View style={s.wrap}>{feeds.map(feed => <Action key={feed.reader} label={`${w("发送记录", "Receipts")} · ${feed.name}`}
         onPress={() => open(feed, { page: "receipts" })} />)}</View>
       {section("receipts", w("发送记录", "Receipts"), receipts, ({ feed, item: r }) => {
         const title = feed.data.entries.find(e => e.id === r.entryId)?.title ?? feed.data.sessions.find(x => x.id === r.sessionId)?.title;
-        return <OriginCard key={key(feed, r.requestId)} feed={feed} title={title ?? w("发送记录", "Receipt")} note={w("发送记录", "Receipt")} status={r.status} onPress={() => open(feed, { page: "receipts" })} />;
+        return <OriginCard single={single} key={key(feed, r.requestId)} feed={feed} title={title ?? w("发送记录", "Receipt")} note={w("发送记录", "Receipt")} status={r.status} onPress={() => open(feed, { page: "receipts" })} />;
       })}
     </>;
   }
@@ -228,8 +232,6 @@ function Board({ feeds, tab, covered, unavailable, open, review, browse }: Props
       {section("previews", w("可查看的预览 · 尚未交付", "Available previews · Not delivered"), previews, outcome)}
       {section("excerpts", w("回复摘录 · 未核实", "Reply excerpts · unverified"), excerpts, outcome)}
     </>}
-    <View style={s.rule} />
-    <View style={s.wrap}>{feeds.map(feed => <Action key={feed.reader} label={`${w("打开", "Open")} · ${feed.name}`} onPress={() => browse(feed)} />)}</View>
   </>;
   const moreResults = tab === "results" && Math.max(results.length, previews.length, excerpts.length) > resultLimit;
   return <Content testID="council-fleet-board" covered={covered} onViewport={today ? reading.onViewport : undefined}

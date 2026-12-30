@@ -9,8 +9,8 @@ export function DailyBriefing({ c, children }: PropsWithChildren<{ c: Controller
   // The host returns recent reviews, not a daily total. Only confirmed
   // automatic replies belong here; neither queued nor manually answered do.
   const sent = (c.data.briefReviews ?? []).filter(item => item.status === "sent");
-  return <View testID="council-daily" style={[s.inset, { gap: 2, paddingBottom: 5 }]}>
-    <Text accessibilityRole="header" style={s.hint}>{w("今日简报", "Daily briefing")}  ·  {new Date(c.synced).toLocaleDateString()}
+  return <View testID="council-daily" style={{ gap: 2, paddingTop: 8 }}>
+    <Text accessibilityRole="header" style={s.subhead}>{w("今日简报", "Daily briefing")}
       {(c.data.partial || c.data.moreHistory || c.page > 0) && w(" · 仅显示部分记录", " · Loaded only")}</Text>
     <ScrollView horizontal testID="council-counts" showsHorizontalScrollIndicator={false} contentContainerStyle={[s.row, { gap: 2 }]}>
       {children}

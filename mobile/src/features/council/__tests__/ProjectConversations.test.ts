@@ -28,7 +28,7 @@ test("a legacy host's labels never filter or decorate project and conversation p
 });
 
 test("return from a conversation or brief restores the same project view, draft and scroll, not the next visit", async () => {
-  await openProject(); await press("Edit"); await input("Goal", "Working draft");
+  await openProject(); await press("Brief and scope"); await press("Edit"); await input("Goal", "Working draft");
   const original = tree.root.findAllByType(ScrollView).find(n => n.props.testID === "council-project")!;
   act(() => original.props.onScroll({ nativeEvent: { contentOffset: { y: 111 } } }));
   await press("Cover design"); await press("Review question");
