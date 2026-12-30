@@ -943,14 +943,15 @@ async fn reconcile_settled_runs(now_ms: i64, verified: &mut HashSet<String>) {
     let Ok(rows) = crate::store::list_unverified_settled_runs(since_ms) else {
         return;
     };
-    for row in rows {
+    let candidates: HashSet<&str> = rows.iter().map(|row| row.run_id.as_str()).collect();
+    for row in &rows {
         if verified.contains(&row.run_id) {
             continue;
         }
         let canonical = AGENT_REPLICAS
             .canonical_for_local(&row.run_id)
             .unwrap_or_else(|| row.run_id.clone());
-        match reconcile_settled_run_once(&row, &canonical).await {
+        match reconcile_settled_run_once(row, &canonical).await {
             Ok(SettledRunOutcome::Repaired(status)) => {
                 tracing::info!(event = "reconcile_settled_runs", status = %status,
                     "FutureOS settled run {} repaired from the Agent ledger to {status}",
@@ -978,6 +979,10 @@ async fn reconcile_settled_runs(now_ms: i64, verified: &mut HashSet<String>) {
             ),
         }
     }
+    // Bound the memo by the current candidate window: rows older than seven
+    // days leave the query, and a process that runs for weeks must not keep
+    // every run id it ever verified.
+    verified.retain(|run_id| candidates.contains(run_id.as_str()));
 }
 
 /// Reconcile one locally-settled run row against the Agent's ledger.
@@ -1274,6 +1279,37 @@ mod settled_run_tests {
         assert!(
             verified.is_empty(),
             "nothing may be memoized from a query that never ran"
+        );
+    }
+
+    /// The verified-run memo is bounded by the seven-day candidate window: an
+    /// id that left the window is dropped, and a row still in it stays.
+    #[tokio::test]
+    async fn verified_settled_runs_are_pruned_when_they_leave_the_candidate_window() {
+        let (_home, _thread, run_id) = settled_failure("reconcile-settled-prune", "sess-prune");
+        let _mock = mock_agent();
+        let now = store::now_millis();
+        let mut verified = HashSet::new();
+        verified.insert("a-run-from-an-older-window".to_string());
+        verified.insert(run_id.clone());
+
+        reconcile_settled_runs(now, &mut verified).await;
+        assert!(
+            verified.contains(&run_id),
+            "a row still in the window keeps its memo: {verified:?}"
+        );
+        assert!(
+            !verified.contains("a-run-from-an-older-window"),
+            "the memo must be bounded by the current candidate set: {verified:?}"
+        );
+
+        // Once the row is older than the window, the candidate query no longer
+        // returns it and its memo is released too.
+        let after_window = now + (SETTLED_RUN_RECHECK_SECS as i64 + 1) * 1000;
+        reconcile_settled_runs(after_window, &mut verified).await;
+        assert!(
+            verified.is_empty(),
+            "no memo may outlive its candidate window: {verified:?}"
         );
     }
 
