@@ -105,6 +105,8 @@ The automatic filing switch includes model assistance. Turning it off preserves 
 
 **Decider** is a separate, optional Future platform service. It uses credits and can receive workspace labels, titles, request excerpts and project details. Routing suggestions and automatic model selection can also send a draft excerpt, phase and candidate model names. Turning it on does not override local-only background filing. Turning it off cannot recall data already sent.
 
+**Routing timeout:** With a Future main model and Decider enabled, Council can ask Decider for help interpreting the request. After 3 seconds the main model handles the chat with its original context. Late decisions cannot start another task. For task intake, routing advice or automatic model selection, the same account’s Future main model can make one tool-free fallback call using the same cleaned data and candidates. Both requests may use credits. The 3 seconds limit the wait for Decider, not the time to answer or finish the task.
+
 ## Check progress or take over one assignment
 
 Start by describing what you want. Expand the work options and choose **Ask first** to keep the final reply while allowing suggestions. **Take over** prevents automatic review and replies; a new assignment in this mode starts without tools. Following existing settings never enables extra permissions.
