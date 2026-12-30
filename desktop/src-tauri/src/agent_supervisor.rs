@@ -984,14 +984,14 @@ pub(crate) fn request_quit<R: tauri::Runtime>(app: tauri::AppHandle<R>, force: b
                     .buttons(MessageDialogButtons::OkCancelCustom("Exit anyway".into(), "Keep open".into()))
                     .show(move |confirmed| {
                         QUIT_PENDING.store(false, Ordering::Release);
-                        if confirmed { crate::process_watchdog::mark_clean_exit(); arm_force_exit(); QUIT_CONFIRMED.store(true, Ordering::Release); app.exit(0); }
+                        if confirmed { crate::process_watchdog::mark_clean_exit(); arm_force_exit(); QUIT_CONFIRMED.store(true, Ordering::Release); crate::gui::exit_after_native_fullscreen(app); }
                     });
                 return;
             }
         }
         QUIT_CONFIRMED.store(true, Ordering::Release);
         crate::process_watchdog::mark_clean_exit();
-        app.exit(0);
+        crate::gui::exit_after_native_fullscreen(app);
     }) {
         QUIT_PENDING.store(false, Ordering::Release);
         fallback.dialog().message(format!("Cannot start exit waiter: {error}. Cleanup status remains available."))
