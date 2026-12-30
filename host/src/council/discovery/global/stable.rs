@@ -127,6 +127,70 @@ fn separate(parts: &[&Group], proposed: &str, docs: &Evidence<'_>) -> bool {
     backed == parts.len() || matches!(parts, [a, b] if backed == 1 && parallel_tasks(a, b, docs))
 }
 
+// The model sometimes separates a task from its product. At publication
+// such a fragment would vanish. Reunite it only when a complete user-backed
+// subject covers exactly one viable new suggestion plus undersized votes.
+fn recover_fragments(
+    votes: &mut [Group],
+    local: &[Group],
+    docs: &Evidence<'_>,
+    reserved: &HashSet<String>,
+    occupied: &HashSet<String>,
+) {
+    if !votes.iter().any(|g| g.ids.len() < INITIAL_MINIMUM) {
+        return;
+    }
+    let sources: HashMap<_, _> = votes
+        .iter()
+        .enumerate()
+        .filter(|(_, g)| !reserved.contains(&product_key(&g.name)))
+        .flat_map(|(i, g)| g.ids.iter().map(move |id| (id.clone(), i)))
+        .collect();
+    for g in local.iter().filter(|g| g.ids.len() > INITIAL_MINIMUM) {
+        let Some(parts) = g
+            .ids
+            .iter()
+            .map(|id| sources.get(id).copied())
+            .collect::<Option<BTreeSet<_>>>()
+        else {
+            continue;
+        };
+        if parts.len() < 2
+            || parts.iter().map(|&i| votes[i].ids.len()).sum::<usize>() != g.ids.len()
+        {
+            continue;
+        }
+        let mut viable = parts
+            .iter()
+            .copied()
+            .filter(|&i| votes[i].ids.len() >= INITIAL_MINIMUM);
+        let (Some(target), None) = (viable.next(), viable.next()) else {
+            continue;
+        };
+        let key = product_key(&g.name);
+        let titled = g
+            .ids
+            .iter()
+            .any(|id| docs[id.as_str()].title.eq_ignore_ascii_case(&g.name));
+        if reserved.contains(&key)
+            || private(&g.name)
+            || history::clean_label(&g.name) != g.name
+            || (occupied.contains(&key) && product_key(&votes[target].name) != key)
+            || !g
+                .ids
+                .iter()
+                .all(|id| cluster::supports_subject(&docs[id.as_str()], &g.name, titled))
+        {
+            continue;
+        }
+        for i in parts {
+            votes[i].ids.clear();
+        }
+        votes[target].ids.clone_from(&g.ids);
+        votes[target].name.clone_from(&g.name);
+    }
+}
+
 pub(super) fn apply(
     groups: &mut Vec<Group>,
     voted: usize,
@@ -170,7 +234,17 @@ pub(super) fn apply(
     }
     // Supplemented workspace suggestions reserve their names too, but
     // are already local decisions. Only revise actual model groups.
+    recover_fragments(
+        &mut groups[..voted],
+        &local.groups,
+        &docs,
+        &reserved,
+        &occupied,
+    );
     for (index, mut group) in std::mem::take(groups).into_iter().enumerate() {
+        if group.ids.is_empty() {
+            continue;
+        }
         let original = product_key(&group.name);
         if index >= voted || group.ids.len() < INITIAL_MINIMUM || reserved.contains(&original) {
             groups.push(group);

@@ -474,6 +474,83 @@ fn stable_review_never_joins_colliding_groups_or_attaches_a_deferred_member() {
 }
 
 #[test]
+fn only_unpublishable_fragments_of_one_named_subject_can_rejoin_it() {
+    let mut docs = project_rows(
+        None,
+        &[
+            "Review salt marsh trails",
+            "Check salt marsh budget",
+            "Update salt marsh guide",
+            "Prepare salt marsh photos",
+            "Revise salt marsh exhibits",
+            "Plan salt marsh tours",
+        ],
+    );
+    docs[3].title = "salt marsh".into();
+    let plan = |rows: &[planner::Input], votes: &[usize], authority: &Review| {
+        let by_id = votes
+            .iter()
+            .enumerate()
+            .map(|(i, v)| ((i + 1).to_string(), *v))
+            .collect::<HashMap<_, _>>();
+        let text = json!({"projects":[["盐沼巡护", ""], ["盐沼展览", ""]],"by_id":by_id});
+        proposal(
+            &text.to_string(),
+            &rows.iter().collect::<Vec<_>>(),
+            authority,
+        )
+        .unwrap()
+        .groups
+    };
+    let votes = [1, 1, 1, 2, 2];
+    let result = plan(&docs[..5], &votes, &review());
+    assert_eq!(result.len(), 1);
+    assert_eq!(result[0].ids, ["s00", "s01", "s02", "s03", "s04"]);
+    assert_eq!(plan(&docs, &[1, 1, 1, 2, 2, 2], &review()).len(), 2);
+    assert_eq!(plan(&docs, &[1, 1, 1, 2, 2, 0], &review())[0].ids.len(), 3);
+    let mut reserved = review();
+    reserved.reserved.insert("盐沼展览".into());
+    assert_eq!(plan(&docs[..5], &votes, &reserved)[0].ids.len(), 3);
+    reserved.existing.push("盐沼展览".into());
+    assert_eq!(plan(&docs[..5], &votes, &reserved).len(), 2);
+    docs[3].title.clear();
+    assert_eq!(plan(&docs[..5], &votes, &review()).len(), 2);
+    docs[3].workspace = Some("MarshGallery".into());
+    docs[3].title = "salt marsh".into();
+    assert_eq!(plan(&docs[..5], &votes, &review()).len(), 2);
+}
+
+#[test]
+fn a_named_project_outweighs_an_incidental_mention_in_a_stranded_vote() {
+    let mut docs = project_rows(
+        None,
+        &[
+            "飞舟项目：检查夜间模式",
+            "飞舟项目：优化缩放手势",
+            "飞舟项目：更新主题切换",
+            "我指的是 飞舟 项目的导入助手",
+        ],
+    );
+    docs[3].turns.push("还有 BrightField".into());
+    let plan = |docs: &[planner::Input]| {
+        let text =
+            json!({"projects":[["飞舟",""],["BrightField",""]],"by_id":{"1":1,"2":1,"3":1,"4":2}});
+        proposal(
+            &text.to_string(),
+            &docs.iter().collect::<Vec<_>>(),
+            &review(),
+        )
+        .unwrap()
+        .groups
+    };
+    assert_eq!(plan(&docs)[0].ids.len(), 4);
+    docs[3].turns[1] = "另一个项目：BrightField".into();
+    assert_eq!(plan(&docs)[0].ids.len(), 3);
+    docs[3].turns[1] = "不属于飞舟项目".into();
+    assert_eq!(plan(&docs)[0].ids.len(), 3);
+}
+
+#[test]
 fn request_and_response_are_limited_to_project_assignments() {
     let docs = (1..=5).map(doc).collect::<Vec<_>>();
     let inputs = docs.iter().collect::<Vec<_>>();
