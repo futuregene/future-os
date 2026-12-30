@@ -414,8 +414,8 @@ function Activation({ council }: { council: Council }) {
     <section className="cc-activation cc-stack cc-panel cc-pad">
       <h3>{t("activation.title", { host: council.host })}</h3>
       <p>{t(automationRevision === undefined ? "activation.filing" : "activation.routing")}</p>
-      <p>{t("activation.review")}</p>
-      <p>{t("activation.cost")}</p>
+      <p>{t(council.reviewFollowsMain ? "activation.mainReview" : "activation.review")}</p>
+      <p>{t(council.reviewFollowsMain ? "activation.mainCost" : "activation.cost")}</p>
       <div className="cc-row">
         <button type="button" className="cc-primary" disabled={disabled} onClick={() => void council.mutate({ ...enable, automationDefaults: true, automationRevision })}>
           {t(automationRevision === undefined ? "activation.enable" : "enable")}
@@ -449,7 +449,7 @@ export function CouncilSettings({ council }: { council: Council }) {
                 <h3>{t("enable")}</h3>
                 {!enabled && <p>{t("intro")}</p>}
                 {enabled && <small>{t("disableHint")}</small>}
-                {notice && <small>{t(`activation.${notice}`)}</small>}
+                {notice && <small>{t(notice === "waitingForModel" && snapshot?.reviewFollowsMain ? "activation.waitingForMain" : `activation.${notice}`)}</small>}
                 {enabled && !snapshot?.autoIntent && snapshot?.autoOrganize && <small>{t(snapshot.organizeLocalOnly ? "filingLocalStatus" : "filingModelStatus")}</small>}
               </div>
               <Switch checked={enabled} label={t("enable")} disabled={!council.writable || council.locked({ op: "enable", enabled: !enabled })} onChange={value => void council.mutate({ op: "enable", enabled: value })} />
@@ -469,6 +469,7 @@ export function CouncilSettings({ council }: { council: Council }) {
           <span className="cc-grow">
             <strong>{t("chat.model")}</strong>
             <small>{t(modelHint[chatMode(snapshot.chat)], { host: council.host })}</small>
+            {snapshot.reviewFollowsMain && <small>{t("chat.mainReviewHint")}</small>}
           </span>
           <select
             aria-label={t("chat.model")}

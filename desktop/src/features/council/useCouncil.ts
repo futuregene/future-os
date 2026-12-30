@@ -21,6 +21,7 @@ interface Projection {
   enabled: boolean;
   automationDefaults?: true;
   automationRevision?: number;
+  reviewFollowsMain?: true;
   briefKeys?: string[];
   snapshot?: CouncilSnapshot;
   running?: CouncilSnapshot["sessions"];
@@ -161,7 +162,7 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
       }
       if (!enabled)
         book.clearUnsent();
-      const base = { account, target, scopeId, enabled, book, automationDefaults: status.automationDefaults, automationRevision: status.automationRevision, briefKeys: status.briefKeys };
+      const base = { account, target, scopeId, enabled, book, automationDefaults: status.automationDefaults, automationRevision: status.automationRevision, reviewFollowsMain: status.reviewFollowsMain, briefKeys: status.briefKeys };
       if (current?.scopeId !== scopeId || !enabled || !active)
         setProjection(base);
       if (enabled && active) {
@@ -287,7 +288,7 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
       book.reconcile(receipts);
       if (!result.enabled)
         book.clearUnsent();
-      setProjection({ ...current, running: result.enabled ? runningSessions(result) : undefined, enabled: result.enabled, automationDefaults: result.automationDefaults, automationRevision: result.automationRevision, briefKeys: result.briefKeys, snapshot: result.enabled ? result : undefined, memoryProject: undefined, at: Date.now() });
+      setProjection({ ...current, running: result.enabled ? runningSessions(result) : undefined, enabled: result.enabled, automationDefaults: result.automationDefaults, automationRevision: result.automationRevision, reviewFollowsMain: result.reviewFollowsMain, briefKeys: result.briefKeys, snapshot: result.enabled ? result : undefined, memoryProject: undefined, at: Date.now() });
       if (!receipt)
         throw new Error("COUNCIL_NO_RECEIPT");
       setNotice(receipt.status === "saved" ? undefined : message(receiptNotice(receipt)));
@@ -369,6 +370,7 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
     enabled: !!current?.enabled,
     automationDefaults: !current?.enabled && (current?.automationDefaults === true || current?.automationRevision !== undefined),
     automationRevision: current?.automationRevision,
+    reviewFollowsMain: current?.reviewFollowsMain,
     snapshot,
     running: problem || peer?.agentAvailable === false ? undefined : current?.running,
     opening: open && !settings && !issue && !snapshot && current?.scopeId === opening?.scopeId ? opening : undefined,

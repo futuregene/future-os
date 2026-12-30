@@ -2,6 +2,7 @@
   "chat": {
     "tab": "Chat",
     "model": "Main model",
+    "mainReviewHint": "Reviews use the main model without tools.",
     "modelHint": "Used for Council chat on {{host}}. Does not change the model for delegated work.",
     "automaticModelHint": "On {{host}}, this model answers questions and decides when to start a task. New tasks use this model unless it selects another enabled model.",
     "routingModelHint": "On {{host}}, this model may read work records and reply excerpts within the current scope. It can answer questions, start or continue work, or pass along new instructions. New tasks use this model unless it selects another enabled model.",
@@ -425,6 +426,9 @@
   "noThread": "No matching local conversation. Refresh and try again.",
   "enable": "Enable Council",
   "activation": {
+    "mainReview": "The main model reviews eligible new assignments across current and future projects. It receives only the question, context, options and excerpts from the task and acceptance criteria. After an automatic reply, the original session can continue with its existing tool permissions.",
+    "mainCost": "Up to 5 reviews per day. Future services use account credits. Other providers and continued work may cost extra. New workers have full access by default and can run commands and modify files outside the workspace without per-action approval. Read-only tasks use no tools.",
+    "waitingForMain": "The main model is unavailable. Answer to-dos yourself or switch the main model.",
     "legacyGrant": "Some features are limited by earlier settings on this computer. Turn Council off and back on to use the new defaults.",
     "waitingForModel": "No Future text model is available right now. You can answer to-dos yourself. Reviews resume when a model is available.",
     "title": "Enable Council on {{host}}?",

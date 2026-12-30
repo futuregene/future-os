@@ -6,7 +6,7 @@ Describe the outcome you want and what is off limits. Leave routine details to y
 
 ## Open Council
 
-1. Sign in on the work computer and open **Settings → Council** there or on a paired phone. Confirming **Enable Council** turns on routing (Decider), background filing and automatic replies with execution for eligible assignments. These features send cleaned excerpts to Future and use account credits. Opening settings alone does not start a scan.
+1. Sign in on the work computer and open **Settings → Council** there or on a paired phone. Confirming **Enable Council** turns on routing (Decider), background filing and automatic replies with execution for eligible assignments. Routing and filing may send cleaned excerpts to Future and use account credits. The main model receives review evidence; for CLI models, the corresponding CLI service handles it. Opening settings alone does not start a scan.
 2. Open **Council** in the phone’s conversation list or the desktop sidebar. When you first open one computer’s Council, let the computer group past conversations or skip to Chat. If Decider is on, review the notice before a platform-assisted scan.
 3. While reading, Council shows the conversation count, total and percentage. It then groups the conversations and opens **Projects** with suggestions above existing projects, one row per project. Expand a row to rename a new project, uncheck conversations or add it separately. Or select **Add all** and confirm the project and conversation totals. New projects usually require three distinct conversations. A registered, project-specific workspace can be proposed for your review with just one or two. Manual creation and additions to existing projects have no such minimum.
 4. Projects are ordered by latest activity by default; you can sort by name or conversation count. Sorting only changes the display.
@@ -127,13 +127,13 @@ Only one note can wait at a time. Cancel it before forwarding. Follow-ups may in
 
 ## Which questions can Council answer automatically?
 
-Council selects a Future text model and can replace a retired automatic selection from the live catalogue. While the catalogue is unavailable, you can answer yourself; no review slot is spent. An upgrade preserves explicitly pinned reviewers, project scopes and limits. Only eligible single-choice questions on new assignments qualify. Global review skips paused projects and work you lead or explore together.
+Automatic reviews use the Council main model, including local and CLI models. Without an explicit selection, they follow the work computer’s default. Reviews run separately without tools. If the model is unavailable, the question remains yours; Council does not send it to another provider. Changing the main model stops pending automatic replies from the previous model. An upgrade preserves explicitly pinned reviewers, project scopes and limits. Only eligible single-choice questions on new assignments qualify. Global review skips paused projects and work you lead or explore together.
 
 - **Suggest only:** You decide whether to edit and send. Copying a suggestion doesn’t send it.
 - **Formatting only:** Council may answer exact report length or layout choices. The follow-up has no tools.
 - **Auto-reply and execute:** Delegate both the stage and the assignment, with explicit acceptance criteria. Also allows standard choices about tests versus implementation first, local draft format and local prototype layout. The original conversation can continue for one turn and **edit files using existing session permissions**. Exploration, read-only work and ordinary full-access conversations don’t qualify. This cannot approve tools, payments, external sends, deletion or publishing.
 
-The reviewer gets checked question details and options, not the transcript. Reviewing a standard execution choice also shares the checked task and acceptance criteria. Reviews use credits. First-use automation defaults to five reviews per UTC day across eligible projects, including failures. Follow-up work can cost extra.
+The reviewer gets checked question details and options, not the transcript. Reviewing a standard execution choice also shares the checked task and acceptance criteria. Review charges depend on the selected service. The default is five reviews per UTC day across eligible projects, including failures. Follow-up work can cost extra.
 
 To intervene, use **Stop auto-reply**. Editing a draft won’t stop it. Council waits at least 60 seconds after queuing; the reply expires after 15 minutes. At most one automatic answer per assignment. Negative feedback switches the entire active scope to suggestions, including all projects if selected. It cannot undo a send.
 

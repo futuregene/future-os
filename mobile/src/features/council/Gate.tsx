@@ -18,7 +18,7 @@ import { Action, Brand, Pick, useInk, useStyles, useWords } from "./ui";
 
 // The lightweight probe is the only passive request. Never persist a signed-in
 // bit or infer access from a pairing, the agent, or a successful past mutation.
-type Status = Pick<CouncilSnapshot, "scopeId" | "enabled" | "signedIn" | "briefKeys" | "automationDefaults" | "automationRevision" | "chatHome">;
+type Status = Pick<CouncilSnapshot, "scopeId" | "enabled" | "signedIn" | "briefKeys" | "automationDefaults" | "automationRevision" | "reviewFollowsMain" | "chatHome">;
 export function useGate(desktopId: string) {
   const remote = useRemoteControls();
   const { councilRequest, desktopReadable, desktopOnline, desktopSettingsRevision } = remote;
@@ -39,9 +39,9 @@ export function useGate(desktopId: string) {
     const seq = ++generation.current;
     setChecking(true);
     try {
-      const { signedIn, enabled, scopeId, briefKeys, automationDefaults, automationRevision, chatHome } = await councilRequest(desktopId, { op: "status" });
+      const { signedIn, enabled, scopeId, briefKeys, automationDefaults, automationRevision, reviewFollowsMain, chatHome } = await councilRequest(desktopId, { op: "status" });
       if (seq !== generation.current) return;
-      setProbe({ status: { signedIn, enabled, scopeId, briefKeys, automationDefaults, automationRevision, chatHome }, binding });
+      setProbe({ status: { signedIn, enabled, scopeId, briefKeys, automationDefaults, automationRevision, reviewFollowsMain, chatHome }, binding });
       setFailed(false);
     } catch {
       if (seq === generation.current) setFailed(true);
@@ -117,7 +117,7 @@ export function CouncilEntryPoint({ desktopId, onOpen, onStartup, shortcut, comp
   </View>;
 }
 
-function Activation({ target, disabled, bundled, enable }: { target: string; disabled: boolean; bundled: boolean; enable(automate: boolean): void }) {
+function Activation({ target, disabled, bundled, follow, enable }: { follow?: true; target: string; disabled: boolean; bundled: boolean; enable(automate: boolean): void }) {
   const s = useStyles(); const w = useWords();
   return <View testID="council-activation" style={s.panel}>
     <Text accessibilityRole="header" style={s.title}>{w(`在 ${target} 上启用军机处`, `Enable Council on ${target}`)}</Text>
@@ -126,9 +126,11 @@ function Activation({ target, disabled, bundled, enable }: { target: string; dis
       "For your current and future projects on this computer, Decider interprets requests and helps choose models. Local models or Decider can help file conversations and create projects automatically in the background.")}</Text>
     <Text style={s.text}>{w("新建执行会话默认完全访问，可读写工作区外的文件、运行命令，无需逐次授权。只读任务不使用工具。",
       "New execution sessions default to full access. Tools can run commands and modify files outside the workspace without per-action approval. Read-only tasks use no tools.")}</Text>
-    <Text style={s.text}>{w("有可用的 Future 模型时，军机处可自动批复新委托中符合条件的问题，按已有工具权限继续执行。每天最多 5 次付费审阅。",
+    <Text style={s.text}>{follow ? w("主模型会审阅符合条件的新委托，每天最多 5 次。自动批复后，原会话可按已有权限继续工作。",
+      "The main model reviews eligible new assignments up to 5 times a day. After an automatic reply the original session can continue with existing permissions.") : w("有可用的 Future 模型时，军机处可自动批复新委托中符合条件的问题，按已有工具权限继续执行。每天最多 5 次付费审阅。",
       "When a Future model is available, Council can auto-reply to eligible questions on new assignments and continue with existing tool permissions. Up to 5 paid reviews a day.")}</Text>
-    <Text style={s.hint}>{w("Future 会收到清理后的工作区名称、会话标题、需求片段、项目信息，以及审阅所需的问题、背景、选项、原任务和验收标准片段。使用模型消耗账号额度，继续执行可能另行计费。",
+    <Text style={s.hint}>{follow ? w("Future 会收到清理后的工作区名称、会话标题、需求片段和项目信息。主模型审阅时只接收问题、背景、选项及任务和验收要求的摘录。Future 服务消耗账号额度，其他模型和后续执行可能另行计费。",
+      "Future receives cleaned workspace names, titles, request excerpts and project details. The main model receives only the question, context, options and excerpts from the task and acceptance criteria for review. Future services use account credits. Other providers and continued work may cost extra.") : w("Future 会收到清理后的工作区名称、会话标题、需求片段、项目信息，以及审阅所需的问题、背景、选项、原任务和验收标准片段。使用模型消耗账号额度，继续执行可能另行计费。",
       "Future receives cleaned workspace names, titles, request excerpts and project details. Reviews also send questions, context, options and excerpts from the original task and acceptance criteria. Model use costs account credits. Continued work may cost extra.")}</Text>
     <Action testID="council-enable-automation" primary label={bundled ? w("启用军机处", "Enable Council") : w("启用军机处和自动化", "Enable Council with automation")} disabled={disabled} onPress={() => enable(true)} />
     {!bundled && <Action testID="council-enable-local" label={w("仅启用本地整理", "Enable with local filing only")} disabled={disabled} onPress={() => enable(false)} />}
@@ -169,7 +171,7 @@ export function CouncilSettings({ desktopId, targetInHeader }: { desktopId: stri
   }
   return <ScrollView testID="council-device-settings" keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={s.content}>
     {!offer && !targetInHeader && <Text style={s.label} numberOfLines={1}>{w("工作电脑", "Work computer")} · {target}</Text>}
-    {offer ? <Activation bundled={bundled} target={target} disabled={!canEdit} enable={automate => void toggle(true, automate)} />
+    {offer ? <Activation follow={status.reviewFollowsMain} bundled={bundled} target={target} disabled={!canEdit} enable={automate => void toggle(true, automate)} />
       : <SettingsSwitch label={w("启用军机处", "Enable Council")} value={gate.verified && gate.allowed} disabled={!canEdit} onChange={value => void toggle(value)}
       description={gate.allowed ? w("新建执行会话默认完全访问，无需逐次授权。关闭不会终止已开始的工作。", "New workers default to full access without per-tool approval. Turning off won’t stop work in progress.")
         : w("首次进入时，电脑根据工作区、标题和你的需求提出项目建议，供你确认。之后可自动整理新会话。", "On first open, your computer suggests projects from workspaces, titles and your requests for you to confirm. Later conversations may be filed automatically.")} />}
@@ -203,6 +205,7 @@ function DevicePolicy({ desktopId, scopeId, gate, reader }: { desktopId: string;
   return <View style={s.group}>
     {notice && <Text style={s.hint}>{notice === "legacyGrant"
       ? w("这台电脑仍沿用旧设置，部分功能受限。如需使用新版默认设置，请关闭后重新启用军机处。", "Some features are limited by earlier settings on this computer. Turn Council off and back on to use the new defaults.")
+      : c.data?.reviewFollowsMain ? w("主模型暂不可用。你可以自己答复待办，也可以切换主模型。", "The main model is unavailable. Answer to-dos yourself or switch the main model.")
       : w("暂未找到可用的 Future 文本模型。待办可由你处理，模型可用后会恢复审阅。", "No Future text model is available right now. You can answer to-dos yourself. Reviews resume when a model is available.")}</Text>}
     <SettingsSwitch label={w("启动时打开军机处", "Open Council on startup")} value={!!startup} disabled={startup === undefined || saving || gate.checking}
       description={w("仅在这部手机连接这台电脑时生效。", "Only on this phone with this computer selected.")}
@@ -212,10 +215,11 @@ function DevicePolicy({ desktopId, scopeId, gate, reader }: { desktopId: string;
       <Pick title={w("主模型", "Main model")} value={chat.model} disabled={gate.checking || c.blocked("setChatModel")}
         options={[{ value: "", label: w("跟随电脑默认模型", "Computer default") }, ...Array.from(new Set((chat.models ?? c.data?.models)?.filter(Boolean)), value => ({ value, label: value }))]}
         onSelect={model => { if (chat.model !== model && (!model || c.data?.models.includes(model))) void c.send({ op: "setChatModel", model, revision: chat.revision }); }} />
-      <Text style={s.hint}>{routesWork(chat)
+      {(routesWork(chat) || !c.data?.reviewFollowsMain) && <Text style={s.hint}>{routesWork(chat)
         ? w(`在「${gate.target}」上，主模型可以回答问题、新建或继续任务、转达补充要求。${routingNotice(w)}新任务默认使用主模型，也可由主模型从已启用的模型中另选。`,
           `On ${gate.target}, this model can answer questions, start or continue tasks, and pass along instructions. ${routingNotice(w)} New tasks use this model unless it selects another enabled model.`)
-        : w(`只用于「${gate.target}」的军机处对话，不改变执行工作的模型。`, `Only for Council chat on ${gate.target}. The model for delegated work stays the same.`)}</Text>
+        : w(`只用于「${gate.target}」的军机处对话，不改变执行工作的模型。`, `Only for Council chat on ${gate.target}. The model for delegated work stays the same.`)}</Text>}
+      {c.data?.reviewFollowsMain && <Text style={s.hint}>{w("自动审阅跟随主模型，不调用工具。", "Reviews use the main model without tools.")}</Text>}
       {c.journal?.pending.some(p => p.slot === "setChatModel") && <Text style={s.warn}>{w("尚未确认保存，请刷新核对。", "Save unconfirmed. Refresh to check.")}</Text>}
     </View>}
     {c.data?.autoOrganize && c.data.organizeLocalOnly && !c.data.autoIntent && <Text style={s.hint}>{w("自动整理仅在电脑本地进行，不调用模型。可在高级设置中关闭。", "Automatic filing runs locally without models. Turn it off in Advanced settings.")}</Text>}

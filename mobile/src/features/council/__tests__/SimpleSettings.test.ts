@@ -225,3 +225,17 @@ it("uses one host-scoped activation on bundled hosts and hides separate permissi
   await press("Enable Council");
   expect(mutations()[2]).toMatchObject({ op: "enable", enabled: true, automationDefaults: true, automationRevision: 9 });
 });
+
+it("describes managed main-model reviews without suggesting a Future substitution for a missing CLI", async () => {
+  setup({ managed: true, mode: "execute" });
+  setResponse({ ...response, enabled: false, automationRevision: 1, reviewFollowsMain: true });
+  await mount(settings());
+  expect(messages()).toContain("The main model reviews eligible new assignments");
+  setResponse({ ...response, enabled: true, automationRevision: 2, organizeLocalOnly: false, decider: { enabled: true, revision: 2 },
+    chat: { model: "opencode-cli/opencode-go/mini", revision: 3, more: false, messages: [] } });
+  await press("Refresh"); await flush();
+  expect(messages()).toContain("Reviews use the main model without tools");
+  expect(messages()).toContain("The main model is unavailable");
+  expect(messages()).not.toContain("No Future text model");
+  expect(mutations()).toEqual([]);
+});

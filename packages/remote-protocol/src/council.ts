@@ -267,7 +267,7 @@ export interface CouncilDiscovery {
   groups: { name: string; sessions: CouncilSession[]; minNewSessions?: number; projectId?: string; projectRevision?: number; generation?: string }[];
 }
 export interface CouncilReviewPolicy {
-  /** The host chooses an available Future reviewer; an empty model means waiting for the catalogue. */
+  /** Host-managed review. An empty model means no eligible model is available. */
   managed?: true;
   /** Optional paid advice for non-standard questions, never extra execution authority. */
   semantic?: boolean;
@@ -383,6 +383,8 @@ export interface CouncilSnapshot {
   automationDefaults?: true;
   /** Host bundles automation. Echo the disabled status revision only after confirming activation. */
   automationRevision?: number;
+  /** The activation offer or active automatic reviewer follows the Council main model. */
+  reviewFollowsMain?: true;
   /** Supported by this host, not permission to send text. */
   autoIntent?: true;
   /** Explicit desktop host capabilities; never infer file access on a paired machine. */

@@ -406,3 +406,27 @@ it("uses one versioned activation and never renders individual controls or a sta
   await click(en.enable);
   expect(writes[2]?.input).toMatchObject({ op: "enable", enabled: true, automationDefaults: true, automationRevision: 9 });
 });
+
+it("discloses the main reviewer only when advertised, without a separate selector", async () => {
+  local.enabled = false;
+  local.automationRevision = 1;
+  local.reviewFollowsMain = true;
+  await render();
+  expect(container.textContent).toContain(en.activation.mainReview);
+  expect(container.textContent).toContain(en.activation.mainCost);
+  local.enabled = true;
+  local.organizeLocalOnly = false;
+  local.decider = { enabled: true, revision: 2 };
+  local.chat = { model: "omlx/flash", revision: 2, more: false, messages: [] };
+  local.reviewPolicy = { ...local.reviewPolicy!, managed: true, mode: "execute", model: "" };
+  await refresh();
+  expect(container.textContent).toContain(en.chat.mainReviewHint);
+  expect(container.textContent).toContain(en.activation.waitingForMain);
+  expect(container.textContent).not.toContain(en.activation.waitingForModel);
+  expect(container.querySelectorAll(".cc-coordinator select")).toHaveLength(1);
+  local.reviewPolicy.model = local.chat.model;
+  local.models = [local.chat.model];
+  await refresh();
+  expect(container.textContent).not.toContain(en.activation.waitingForMain);
+  expect(writes).toEqual([]);
+});
