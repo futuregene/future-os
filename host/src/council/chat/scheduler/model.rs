@@ -50,9 +50,12 @@ impl Model {
     pub(super) async fn new(turn: &Turn, input: Value) -> Result<Self> {
         let mut tools: Vec<ToolDef> =
             serde_json::from_str(include_str!("tools.json")).map_err(|_| INVALID)?;
-        if turn.input["automatic"] != true || input["dispatchAvailable"] != true {
-            tools.retain(|t| t.function.name != "dispatch");
-        }
+        let automatic = turn.input["automatic"] == true && input["dispatchAvailable"] == true;
+        tools.retain(|t| match t.function.name.as_str() {
+            "dispatch" => automatic,
+            "quick_lookup" => automatic && quick::available(turn),
+            _ => true,
+        });
         let client = if turn.model.starts_with("future/") {
             None
         } else {

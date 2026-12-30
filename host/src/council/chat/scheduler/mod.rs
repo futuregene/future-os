@@ -12,6 +12,7 @@ mod tests;
 
 pub(super) enum Decision {
     Answer(String, bool),
+    QuickLookup,
     Dispatch(Box<Route>, bool),
 }
 
@@ -124,7 +125,6 @@ pub(super) async fn decide(
         "text":turn.input["text"], "recent":recent, "quotes":bot::excerpts(&turn.input,"quotes")?,
         "recentWork":directory.recent(), "dispatchAvailable":turn.input["automatic"]
     });
-    Box::pin(gate::suggest(who, &turn, &mut input)).await;
     input["localTime"] = chrono::Local::now().to_rfc3339().into();
     if input["dispatchAvailable"] == true {
         input["workerModels"] = turn.input["workerModels"].clone();
@@ -136,21 +136,65 @@ pub(super) async fn decide(
     if let Some(request) = turn.input.get("clarification") {
         input["pendingOriginalRequest"] = request.clone();
     }
+    let mut restriction = Box::pin(gate::restriction(who, &turn, &input));
     let mut model = model::Model::new(&turn, input).await?;
+    // Planning can read Council records but cannot start work. Drop outstanding
+    // advice on a direct answer; only an action needs the remaining budget.
+    let (plan, blocked) = {
+        let mut lead = Box::pin(plan(who, &turn, &mut directory, &mut model));
+        tokio::select! {
+            result = &mut lead => match result? {
+                reply @ Decision::Answer(..) => return Ok(reply),
+                action => (action, restriction.await),
+            },
+            blocked = &mut restriction => (lead.await?, blocked),
+        }
+    };
+    if !blocked || matches!(plan, Decision::Answer(..)) {
+        return Ok(plan);
+    }
+    // A reply/hold veto cannot be overridden. Drop the proposed action and
+    // let the lead explain or clarify with no tools and no replay of the call.
+    model.answer_only()?;
+    match model.step(who, &turn).await? {
+        model::Step::Text(text) => answer(&text),
+        model::Step::Calls(_) => Err(bot::RESPONSE.into()),
+    }
+}
+
+async fn plan(
+    who: &Account,
+    turn: &Arc<Turn>,
+    directory: &mut catalog::Catalog,
+    model: &mut model::Model,
+) -> Result<Decision> {
     const STEPS: usize = 6;
     let mut repeated_read = false;
     for step in 0..STEPS {
-        let calls = match model.step(who, &turn).await? {
+        let calls = match model.step(who, turn).await? {
             model::Step::Text(text) => return answer(&text),
             model::Step::Calls(calls) => calls,
         };
-        if calls.iter().any(|c| c.function.name == "dispatch") {
+        if calls
+            .iter()
+            .any(|c| matches!(c.function.name.as_str(), "dispatch" | "quick_lookup"))
+        {
             if calls.len() != 1 {
                 return Err(bot::RESPONSE.into());
             }
-            let request = serde_json::from_str::<Dispatch>(&calls[0].function.arguments)
-                .map_err(|_| bot::RESPONSE)?;
-            return directory.resolve(&turn, request);
+            let function = &calls[0].function;
+            if function.name == "quick_lookup" {
+                // The lead cannot copy board data into a public query.
+                if serde_json::from_str::<Value>(&function.arguments).map_err(|_| bot::RESPONSE)?
+                    != json!({})
+                {
+                    return Err(bot::RESPONSE.into());
+                }
+                return Ok(Decision::QuickLookup);
+            }
+            let request =
+                serde_json::from_str::<Dispatch>(&function.arguments).map_err(|_| bot::RESPONSE)?;
+            return directory.resolve(turn, request);
         }
         let mut progress = false;
         for call in calls {
@@ -162,7 +206,7 @@ pub(super) async fn decide(
                 "read" => {
                     let request = serde_json::from_str::<Read>(args).map_err(|_| bot::RESPONSE)?;
                     directory
-                        .read(who, &turn, &request.id, request.page.unwrap_or(1))
+                        .read(who, turn, &request.id, request.page.unwrap_or(1))
                         .await?
                 }
                 _ => return Err(bot::RESPONSE.into()),

@@ -70,8 +70,20 @@ async fn clock_questions_have_fresh_host_time_and_only_a_chat_reply() {
     sign_out().await;
 }
 
+fn advice(server: &MockPlatform, choice: usize) {
+    let mut p = json!({"abstain":u8::from(choice==4)});
+    for j in 0..4 {
+        p[format!("o{j}")] = u8::from(choice == j).into();
+    }
+    server.push(
+        "/api/v1/systemone",
+        200,
+        json!({"answers":{"q0":{"probabilities":p}}}),
+    );
+}
+
 #[tokio::test]
-async fn opted_in_chat_uses_one_scoped_decision_without_authorizing_a_worker() {
+async fn restrictive_advice_blocks_actions_but_never_creates_work_itself() {
     let _home = TestHome::new("chat-advice");
     let (server, mock, who) = start().await;
     call(
@@ -80,44 +92,43 @@ async fn opted_in_chat_uses_one_scoped_decision_without_authorizing_a_worker() {
     )
     .await
     .unwrap();
-    let path = "/api/v1/systemone";
-    let prompts = [
-        "When was this?",
-        "What is today's rate?",
-        "Make a report after I pick a venue",
-        "Pay the invoice now",
-        "Which title?",
-    ];
-    for (i, text) in prompts.into_iter().enumerate() {
-        let mut p = json!({"abstain":u8::from(i==4)});
-        for j in 0..4 {
-            p[format!("o{j}")] = u8::from(i == j).into();
+    for (i, (text, hint, action)) in [
+        (
+            "Pay the invoice now",
+            3,
+            Some(tool("dispatch", json!({"action":"create"}))),
+        ),
+        (
+            "What is the budget?",
+            0,
+            Some(tool("quick_lookup", json!({}))),
+        ),
+        ("When was this?", 2, None),
+        ("Which title?", 4, None),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let prior = posts(&server).len();
+        advice(&server, hint);
+        if let Some(ref call) = action {
+            batch(&server, vec![call.clone()]);
         }
-        server.push(path, 200, json!({"answers":{"q0":{"probabilities":p}}}));
-        answer(&server, "A private response, not an instruction.");
-        let req = task(&format!("chat-{i}"), text);
+        answer(&server, "Please clarify.");
+        let req = task(&format!("advice-{i}"), text);
         let row = send_turn(&who, req.clone()).await;
-        assert_eq!(row["text"], "A private response, not an instruction.");
+        assert_eq!(row["text"], "Please clarify.");
         call(&who, req).await.unwrap();
-        let posted = posts(&server);
-        assert_eq!(posted.len(), i + 1);
-        let user: Value =
-            serde_json::from_str(posted[i]["messages"][1]["content"].as_str().unwrap()).unwrap();
-        assert_eq!(user["text"], text);
-        assert_eq!(user["dispatchAvailable"], matches!(i, 1 | 2 | 4), "{user}");
-        assert_eq!(
-            posted[i]["tools"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|t| t["function"]["name"] == "dispatch"),
-            matches!(i, 1 | 2 | 4)
-        );
-        if i == 2 {
-            assert_eq!(user["routeHint"], "work");
-        }
-        if i == 4 {
-            assert!(user.get("routeHint").is_none());
+        let sent = posts(&server);
+        assert_eq!(sent.len(), prior + 1 + usize::from(action.is_some()));
+        if action.is_some() {
+            let last = sent.last().unwrap();
+            assert!(last.get("tools").is_none());
+            assert_eq!(last["messages"].as_array().unwrap().len(), 2);
+            let input: Value =
+                serde_json::from_str(last["messages"][1]["content"].as_str().unwrap()).unwrap();
+            assert_eq!(input["dispatchAvailable"], false);
+            assert_eq!(input["text"], text);
         }
     }
     for (i, text) in [
@@ -134,11 +145,17 @@ async fn opted_in_chat_uses_one_scoped_decision_without_authorizing_a_worker() {
     let calls: Vec<_> = server
         .requests()
         .into_iter()
-        .filter(|(_, url, _)| url == path)
+        .filter(|(_, url, _)| url == "/api/v1/systemone")
         .collect();
-    assert_eq!(calls.len(), prompts.len());
-    for ((_, _, body), text) in calls.iter().zip(prompts) {
-        let wire: Value = serde_json::from_str(body).unwrap();
+    // Direct answers can cancel advice before transmission.
+    assert!((2..=4).contains(&calls.len()));
+    for (_, _, body) in calls {
+        let wire: Value = serde_json::from_str(&body).unwrap();
+        let text = wire["state"]["text"].as_str().unwrap();
+        assert!(matches!(
+            text,
+            "Pay the invoice now" | "What is the budget?" | "When was this?" | "Which title?"
+        ));
         assert_eq!(
             wire["state"],
             json!({"candidateWork":[],"dispatchAvailable":true,"text":text})
@@ -157,7 +174,7 @@ async fn opted_in_chat_uses_one_scoped_decision_without_authorizing_a_worker() {
 }
 
 #[tokio::test]
-async fn live_news_can_start_one_fresh_worker_even_with_a_lookup_hint() {
+async fn live_news_starts_one_fresh_worker_with_parallel_lookup_advice() {
     let _home = TestHome::new("chat-live-news");
     let (server, mock, who) = start().await;
     call(
@@ -166,11 +183,7 @@ async fn live_news_can_start_one_fresh_worker_even_with_a_lookup_hint() {
     )
     .await
     .unwrap();
-    server.push(
-        "/api/v1/systemone",
-        200,
-        json!({"answers":{"q0":{"probabilities":{"o0":0,"o1":1,"o2":0,"o3":0,"abstain":0}}}}),
-    );
+    advice(&server, 1);
     batch(&server, vec![tool("dispatch", json!({"action":"create"}))]);
     let text = "告诉我 hackernews 有什么最新新闻";
     let req = task("news", text);
@@ -185,12 +198,80 @@ async fn live_news_can_start_one_fresh_worker_even_with_a_lookup_hint() {
     assert_eq!(sent.len(), 1);
     let input: Value =
         serde_json::from_str(sent[0]["messages"][1]["content"].as_str().unwrap()).unwrap();
-    assert_eq!(input["routeHint"], "lookup");
+    assert!(input.get("routeHint").is_none());
+    assert!(server
+        .requests()
+        .iter()
+        .any(|(_, url, _)| url == "/api/v1/systemone"));
     assert_eq!(input["dispatchAvailable"], true);
     assert_eq!(mock.requests_of("new_session").len(), 1);
     let prompts = mock.requests_of("prompt");
     assert_eq!(prompts.len(), 1);
     assert!(prompts[0].message.starts_with(text));
+    sign_out().await;
+}
+
+#[tokio::test]
+async fn public_lookup_is_temporary_and_sees_only_the_current_question() {
+    let _home = TestHome::new("chat-public-lookup");
+    let (server, mock, who) = start().await;
+    answer(&server, "Private answer.");
+    let earlier = send_turn(&who, task("first", "Private question.")).await;
+    let question = "What's the temperature in London?";
+    batch(&server, vec![tool("quick_lookup", json!({}))]);
+    server.push_chat_stream(&[
+        json!({"choices":[{"index":0,"delta":{"role":"assistant","content":"Unverified guess: 29 degrees."},"finish_reason":null}]}),
+        json!({"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]})]);
+    let req = task("weather", question);
+    assert_eq!(
+        send_turn(&who, req.clone()).await["text"],
+        "I couldn't verify this against a live source."
+    );
+    call(&who, req).await.unwrap();
+    let sent = posts(&server);
+    assert_eq!(sent.len(), 3);
+    let lookup = &sent[2];
+    let input = lookup["messages"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .to_string();
+    assert!(
+        input.contains(question) && !input.contains("Private"),
+        "{input}"
+    );
+    assert_eq!(lookup["tools"][0]["function"]["name"], "web_search");
+    let mut quoted = task("quoted", question);
+    quoted["quotes"] = json!([{"id":earlier["id"],"revision":1}]);
+    for (req, calls) in [
+        (quoted, vec![tool("quick_lookup", json!({}))]),
+        (
+            task("private", "Check /private/sample"),
+            vec![tool("quick_lookup", json!({}))],
+        ),
+        (
+            task("discuss", "Just discuss the weather"),
+            vec![tool("quick_lookup", json!({}))],
+        ),
+        (
+            task("extra", question),
+            vec![tool("quick_lookup", json!({"query":"private"}))],
+        ),
+        (
+            task("mixed", question),
+            vec![
+                tool("quick_lookup", json!({})),
+                tool("dispatch", json!({"action":"create"})),
+            ],
+        ),
+    ] {
+        batch(&server, calls);
+        assert_eq!(send_turn(&who, req).await["state"], "failed");
+    }
+    assert_eq!(posts(&server).len(), 8);
+    assert!(mock.requests_of("new_session").is_empty());
+    assert!(mock.requests_of("prompt").is_empty());
     sign_out().await;
 }
 
@@ -290,7 +371,7 @@ async fn tool_catalog_is_turn_scoped_typed_and_never_executes_an_unconfirmed_wri
             .iter()
             .map(|x| x["function"]["name"].as_str().unwrap())
             .collect::<Vec<_>>(),
-        ["search", "read", "dispatch"]
+        ["search", "read", "quick_lookup", "dispatch"]
     );
     assert_eq!(sent[2]["messages"][5]["role"], "tool");
     assert!(sent[2]["messages"][5]["content"]

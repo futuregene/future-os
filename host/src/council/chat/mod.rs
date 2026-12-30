@@ -328,6 +328,9 @@ pub(super) fn launch(who: Account, mut turn: Turn, view: Option<&Value>) {
                     clarifying = clarify;
                     Ok(Ok(bot::Outcome::Reply(text, vec![])))
                 }
+                Ok(Ok(Decision::QuickLookup)) => {
+                    Ok(Ok(bot::Outcome::Start(0, bot::Mode::Quick, None)))
+                }
                 Ok(Ok(Decision::Dispatch(route, resume))) => {
                     stage = "handoff";
                     if resume {

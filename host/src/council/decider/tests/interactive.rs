@@ -86,7 +86,7 @@ async fn slow_intake_asks_the_selected_lead_once_with_the_same_bounded_candidate
 }
 
 #[tokio::test]
-async fn slow_chat_uses_the_original_context_and_replay_cannot_start_a_second_turn() {
+async fn chat_answers_before_slow_advice_and_replay_cannot_start_a_second_turn() {
     let _home = TestHome::new("chat-lead-timeout");
     let (listener, who, _, mock) = fixture().await;
     let db = council::open(&who.path).unwrap();
@@ -94,13 +94,25 @@ async fn slow_chat_uses_the_original_context_and_replay_cannot_start_a_second_tu
         INSERT INTO council_chat_messages(id,role,body,created_ms,revision,state,reply_to) VALUES('reply','assistant','Hall A costs 3800.',2,1,'sent','earlier');").unwrap();
     let req = json!({"scopeId":who.scope,"op":"chat","routing":true,"automatic":true,"revision":2,"requestId":"once","text":"How much was the first hall?"});
     let sent = council::request(req.clone(), false).await.unwrap();
-    let (mut late, primary) = incoming_body(&listener, PRIMARY).await;
+    // Either request can reach the socket first. Withhold the Decider reply
+    // until after the chat has settled, well before its three-second deadline.
+    let bound = tokio::time::Instant::now() + Duration::from_secs(2);
+    let (first, second) = tokio::time::timeout_at(bound, async {
+        let first = incoming_body(&listener, "POST ").await;
+        let second = incoming_body(&listener, "POST ").await;
+        (first, second)
+    })
+    .await
+    .expect("lead and advice must overlap");
+    let ((_late, primary), (mut socket, body)) = if first.1["model"] == "decider" {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    assert_eq!(primary["model"], "decider");
     assert!(!primary.to_string().contains("3800"));
     let repeated = council::request(req.clone(), false).await.unwrap();
     assert_eq!(sent["receipt"], repeated["receipt"]);
-    // The background chat uses the shared host runtime. Stall the actual HTTP
-    // response instead of advancing a clock that runtime cannot observe.
-    let (mut socket, body) = incoming_body(&listener, BACKUP).await;
     assert_eq!(body["model"], "lead");
     let input: Value =
         serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
@@ -108,11 +120,8 @@ async fn slow_chat_uses_the_original_context_and_replay_cannot_start_a_second_tu
     assert_eq!(input["text"], req["text"]);
     assert!(input.get("routeHint").is_none());
     assert_eq!(input["dispatchAvailable"], true);
-    let _ = late
-        .write_all(b"HTTP/1.1 503 Busy\r\nContent-Length: 0\r\n\r\n")
-        .await;
     respond(&mut socket, completion("3800")).await;
-    tokio::time::timeout(Duration::from_secs(8), async {
+    tokio::time::timeout_at(bound, async {
         loop {
             let replies: i64 = db
                 .query_row(

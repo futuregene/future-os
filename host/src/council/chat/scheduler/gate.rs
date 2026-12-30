@@ -29,13 +29,25 @@ fn state(input: &Value) -> Value {
     json!({"dispatchAvailable":true, "candidateWork":candidates, "text":clean_turn(input["text"].as_str().unwrap_or_default())})
 }
 
-pub(super) async fn suggest(who: &Account, turn: &Turn, input: &mut Value) {
-    let Some(revision) = turn.decider_revision else {
-        return;
-    };
-    if input["dispatchAvailable"] != true {
-        return;
+// Capture only the sanitized fields before moving the full input to the lead.
+pub(super) fn restriction<'a>(
+    who: &'a Account,
+    turn: &Turn,
+    input: &Value,
+) -> impl std::future::Future<Output = bool> + 'a {
+    let request = turn
+        .decider_revision
+        .filter(|_| input["dispatchAvailable"] == true)
+        .map(|revision| (revision, state(input)));
+    async move {
+        match request {
+            Some((revision, data)) => blocks_action(who, revision, data).await,
+            None => false,
+        }
     }
+}
+
+async fn blocks_action(who: &Account, revision: i64, data: Value) -> bool {
     let question = decider::Question {
         instruction: include_str!("intent.txt").trim().to_owned(),
         options: [
@@ -47,30 +59,10 @@ pub(super) async fn suggest(who: &Account, turn: &Turn, input: &mut Value) {
         .map(str::to_owned)
         .into(),
     };
-    let Ok(Some(answer)) = decider::timely(
-        decider::deadline(),
-        who,
-        revision,
-        &state(input),
-        &[question],
+    matches!(
+        decider::timely(decider::deadline(), who, revision, &data, &[question]).await,
+        Ok(Some(answer)) if matches!(answer.as_slice(), [Some(0 | 3)])
     )
-    .await
-    else {
-        return;
-    };
-    let hint = match answer.as_slice() {
-        [Some(0)] => "reply",
-        [Some(1)] => "lookup",
-        [Some(2)] => "work",
-        [Some(3)] => "hold",
-        _ => return,
-    };
-    input["routeHint"] = hint.into();
-    // Board reads cannot fetch live sources. Keep the existing handoff
-    // available for the lead to verify the request, never start one here.
-    if matches!(hint, "reply" | "hold") {
-        input["dispatchAvailable"] = false.into();
-    }
 }
 
 #[cfg(test)]
