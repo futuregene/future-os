@@ -18,6 +18,8 @@ export interface SettingsEntry {
   /** Key in the `settings` namespace. */
   labelKey: string;
   tab: SettingsTab;
+  /** Shown only on test builds; release builds hide the whole page. */
+  testOnly?: boolean;
 }
 
 export const SETTINGS_ENTRIES: readonly SettingsEntry[] = [
@@ -47,7 +49,7 @@ export const SETTINGS_ENTRIES: readonly SettingsEntry[] = [
   { labelKey: "autoUpgradeSkills.title", tab: "skills" },
   { labelKey: "skillRecommend.title", tab: "skills" },
   { labelKey: "apps.title", tab: "apps" },
-  { labelKey: "dialog.tabs.council", tab: "council" },
+  { labelKey: "dialog.tabs.council", tab: "council", testOnly: true },
   { labelKey: "computerUse.title", tab: "computerUse" },
   // 账号
   { labelKey: "account.futureGene", tab: "account" },
@@ -63,6 +65,14 @@ export const SETTINGS_ENTRIES: readonly SettingsEntry[] = [
 
 /** How many matches the nav column shows at once: more than a reader scans. */
 export const SETTINGS_SEARCH_LIMIT = 8;
+
+/**
+ * The entries a build can find by name: release builds leave out pages that
+ * are still test-build only, matching the nav column that hides them.
+ */
+export function settingsEntriesForBuild(testBuild: boolean): readonly SettingsEntry[] {
+  return testBuild ? SETTINGS_ENTRIES : SETTINGS_ENTRIES.filter(entry => !entry.testOnly);
+}
 
 /** The page's own name, as the nav and the page header both print it. */
 export function settingsTabTitleKey(tab: SettingsTab): string {

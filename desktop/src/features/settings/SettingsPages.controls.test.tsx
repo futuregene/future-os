@@ -13,6 +13,10 @@ import { StoragePage } from "./StoragePage";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
+vi.mock("../../integrations/tauri/useBuildInfo", () => ({
+  useBuildInfo: () => ({ data: { version: "0.0.2-130+nightly", isRelease: false } }),
+}));
+
 const mocks = vi.hoisted(() => ({
   availability: { available: true, code: null as string | null, resolved: true },
   isLinux: false,

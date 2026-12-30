@@ -9,6 +9,10 @@ import { ReplyPage } from "./ReplyPage";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
+vi.mock("../../integrations/tauri/useBuildInfo", () => ({
+  useBuildInfo: () => ({ data: { version: "0.0.2-130+nightly", isRelease: false } }),
+}));
+
 function mount(node: ReactElement) {
   const container = document.createElement("div");
   document.body.append(container);

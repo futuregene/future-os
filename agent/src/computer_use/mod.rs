@@ -420,10 +420,181 @@ pub fn helper_app_candidates() -> Vec<PathBuf> {
     candidates
 }
 
-pub fn helper_installed() -> Option<PathBuf> {
+#[cfg(target_os = "macos")]
+static MACOS_HELPER_SYNC_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
+#[cfg(target_os = "macos")]
+fn copy_helper_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_helper_dir(&entry.path(), &target)?;
+        } else {
+            std::fs::copy(entry.path(), &target)?;
+        }
+    }
+    Ok(())
+}
+
+/// Install or refresh the independent per-user helper app bundle on macOS.
+///
+/// macOS attributes Screen Recording for an app nested inside another app
+/// bundle (the copy shipped under `FutureOS.app/Contents/Helpers`) to the
+/// outer FutureOS app. Launching the helper from its own stable directory
+/// keeps its TCC identity independent, so the permission belongs to
+/// `FutureOS Computer Use` itself. The bundle is copied, not modified, so its
+/// code signature stays valid.
+#[cfg(target_os = "macos")]
+fn install_macos_helper_bundle(source: &Path, dest: &Path) -> std::result::Result<(), String> {
+    let parent = dest
+        .parent()
+        .ok_or_else(|| format!("invalid helper path {}", dest.display()))?;
+    std::fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
+    let staging = parent.join(format!(
+        ".FutureOS Computer Use.installing-{}.app",
+        std::process::id()
+    ));
+    if staging.exists() {
+        let _ = std::fs::remove_dir_all(&staging);
+    }
+    if let Err(error) = copy_helper_dir(source, &staging) {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(format!(
+            "copy {} to {}: {error}",
+            source.display(),
+            staging.display()
+        ));
+    }
+    let verified = std::process::Command::new("/usr/bin/codesign")
+        .args(["--verify", "--deep", "--strict"])
+        .arg(&staging)
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false);
+    if !verified {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err("installed helper failed codesign verification".into());
+    }
+    if dest.exists() {
+        if let Err(error) = std::fs::remove_dir_all(dest) {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(format!("remove old helper {}: {error}", dest.display()));
+        }
+    }
+    if let Err(error) = std::fs::rename(&staging, dest) {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(format!("move helper to {}: {error}", dest.display()));
+    }
+    Ok(())
+}
+
+/// Prefer the helper bundled with the currently running FutureOS app so an
+/// update refreshes the per-user copy, then fall back to any staged helper.
+#[cfg(target_os = "macos")]
+fn macos_current_app_bundled_helper() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    let contents = dir.parent()?;
+    if contents.file_name().and_then(|name| name.to_str()) != Some("Contents") {
+        return None;
+    }
+    let app_bundle = contents.parent()?;
+    if app_bundle.extension().and_then(|ext| ext.to_str()) != Some("app") {
+        return None;
+    }
+    [
+        contents.join("Helpers").join(HELPER_APP_NAME),
+        contents.join("MacOS").join(HELPER_APP_NAME),
+        contents.join("MacOS").join("Helpers").join(HELPER_APP_NAME),
+        contents.join("computer-use").join(HELPER_APP_NAME),
+    ]
+    .into_iter()
+    .find(|candidate| helper_executable_in(candidate).is_file())
+}
+
+/// Returns the install source and whether it belongs to the currently running
+/// FutureOS app bundle (only that source may refresh an existing per-user copy).
+#[cfg(target_os = "macos")]
+fn macos_helper_install_source(dest: &Path) -> Option<(PathBuf, bool)> {
+    if let Some(bundled) = macos_current_app_bundled_helper() {
+        if bundled.as_path() != dest {
+            return Some((bundled, true));
+        }
+    }
     helper_app_candidates()
         .into_iter()
-        .find(|candidate| helper_executable_in(candidate).is_file() || candidate.is_file())
+        .find(|candidate| candidate.as_path() != dest && helper_executable_in(candidate).is_file())
+        .map(|candidate| (candidate, false))
+}
+
+#[cfg(target_os = "macos")]
+fn helper_installed_macos() -> Option<PathBuf> {
+    if let Ok(explicit) = std::env::var("FUTURE_COMPUTER_USE_HELPER") {
+        let trimmed = explicit.trim();
+        if !trimmed.is_empty() {
+            let path = PathBuf::from(trimmed);
+            if helper_executable_in(&path).is_file() {
+                return Some(path);
+            }
+        }
+    }
+    let dest = installed_helper_app_path();
+    let _guard = MACOS_HELPER_SYNC_LOCK.lock();
+    let dest_ok = helper_executable_in(&dest).is_file();
+    let source = macos_helper_install_source(&dest);
+    let mut replaced = false;
+    if let Some((source_path, from_current_app)) = source.as_ref() {
+        let source_path = source_path.as_path();
+        if source_path.is_dir() {
+            let version_changed = match (
+                helper_bundle_version(source_path),
+                helper_bundle_version(&dest),
+            ) {
+                (Some(shipped), Some(installed)) => shipped != installed,
+                (Some(_), None) => true,
+                _ => false,
+            };
+            let needs_install = !dest_ok || (*from_current_app && version_changed);
+            if needs_install {
+                if install_macos_helper_bundle(source_path, &dest).is_ok() {
+                    replaced = true;
+                } else if !dest_ok {
+                    return Some(source_path.to_path_buf());
+                }
+            }
+        } else if !dest_ok {
+            return Some(source_path.to_path_buf());
+        }
+    }
+    if replaced {
+        // Older builds launched the nested helper, which may still hold the
+        // socket. Ask it to exit; the next request launches the independent
+        // per-user copy.
+        let _ = send_request_once(&json!({"command": "shutdown"}));
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    if helper_executable_in(&dest).is_file() {
+        Some(dest)
+    } else {
+        source
+            .map(|(path, _)| path)
+            .filter(|path| helper_executable_in(path).is_file())
+    }
+}
+
+pub fn helper_installed() -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        helper_installed_macos()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        helper_app_candidates()
+            .into_iter()
+            .find(|candidate| helper_executable_in(candidate).is_file() || candidate.is_file())
+    }
 }
 
 /// Helper endpoint: a Unix socket on macOS/Linux/Android (moved by
@@ -927,6 +1098,11 @@ pub fn request_with_launch(request: &Value, launch: bool) -> Result<Value> {
     if !AVAILABLE {
         return Err(anyhow!("Computer Use is unavailable in this build"));
     }
+    // On macOS make sure the independent per-user helper copy exists and is
+    // current before talking to the socket, so an old nested helper process
+    // is stopped instead of silently serving the request.
+    #[cfg(target_os = "macos")]
+    let _ = helper_installed();
     let mut send = |req: &Value| send_request_once(req);
     let mut launch_helper_fn = || -> Result<()> {
         let helper = helper_installed().ok_or_else(|| {
@@ -1089,14 +1265,18 @@ fn environment_prerequisite() -> (bool, String) {
     }
 }
 
-fn installed_helper_version(helper_path: &str) -> Option<String> {
-    let plist = Path::new(helper_path).join("Contents").join("Info.plist");
+fn helper_bundle_version(helper_path: &Path) -> Option<String> {
+    let plist = helper_path.join("Contents").join("Info.plist");
     let text = std::fs::read_to_string(plist).ok()?;
     let after_key = text.split_once("<key>CFBundleShortVersionString</key>")?.1;
     let start = after_key.find("<string>")? + "<string>".len();
     let end = after_key[start..].find("</string>")?;
     let version = after_key[start..start + end].trim();
     (!version.is_empty()).then(|| version.to_string())
+}
+
+fn installed_helper_version(helper_path: &str) -> Option<String> {
+    helper_bundle_version(Path::new(helper_path))
 }
 
 fn build_prerequisites(input: &PrerequisiteInput) -> Vec<ComputerUsePrerequisite> {

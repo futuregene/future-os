@@ -66,7 +66,13 @@ Computer Use prerequisites without running `make install`:
 - Linux `.deb` packages install it to `/usr/libexec/futureos/`; the portable
 tarball places it next to `futureos`.
 - The macOS app bundle carries `FutureOS Computer Use.app` under
-  `Contents/Helpers/`, signed with the app's identity.
+  `Contents/Helpers/`, signed with the app's identity. On first use (and when
+  the bundled helper version changes after an app update) the Agent copies it
+  to `~/Library/Application Support/FutureOS/Helpers/` and verifies its
+  signature before launching it from there. macOS attributes Screen Recording
+  of an app nested inside another app bundle to the outer app on macOS 26, so
+  the helper must run from its own independent location for its permission to
+  be checked correctly.
 
 ## Protocol (v1)
 
@@ -191,9 +197,10 @@ Safety enforced by the helper/Agent across platforms:
 
 ## macOS backend
 
-The helper is launched through `open -g` so macOS attributes Screen Recording
-and Accessibility permissions to **FutureOS Computer Use**, not to Terminal,
-the Agent sidecar or `future`. Ad-hoc signing is used by default for local
+The independent per-user bundle is launched through `open -g` so macOS
+attributes Screen Recording and Accessibility permissions to **FutureOS
+Computer Use**, not to Terminal, the Agent sidecar, `future`, or an enclosing
+`FutureOS.app` bundle. Ad-hoc signing is used by default for local
 development (`FUTURE_CODESIGN_IDENTITY=-`). TCC tracks the code signing
 designated requirement, so rebuilding with ad-hoc signing can reset the grant;
 use a stable local signing identity for day-to-day development and
