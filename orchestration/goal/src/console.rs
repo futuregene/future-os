@@ -16,6 +16,12 @@
 //! `FUTURE_GOAL_ROOT` env var), one goal per directory, event-sourced:
 //! `goal status` replays the ledger each time.
 
+mod orchestration;
+use crate::scheduler::relay;
+
+#[path = "recovery.rs"]
+mod recovery;
+
 use std::collections::HashMap;
 use std::time::SystemTime;
 
@@ -565,7 +571,7 @@ fn build_cli_registry() -> CommandRegistry {
         agent,
         "report",
         "worker mid-run progress note (ledger event, projection-side consumption — never a push)",
-        "report --goal G --agent-id A [--todo-id T] --message \"...\"",
+        "report --goal G --agent-id A [--todo-id T] [--to B] [--kind message|finding|blocker] --message \"...\"",
     );
     r.command(
         agent,
@@ -645,14 +651,14 @@ fn build_cli_registry() -> CommandRegistry {
     r.command(
         ops,
         "quota",
-        "quota should-run / usage / spend / decisions",
-        "quota should-run --goal G [--format json] | usage [--goal G] [--all] | spend --goal G  | decisions --goal G [--limit N]",
+        "quota should-run / usage / spend / decisions / evaluate",
+        "quota should-run --goal G [--format json] | usage [--goal G] [--all] | spend --goal G  | decisions --goal G [--limit N] | evaluate --goal G [--compare G2,G3]",
     );
     r.command(
         ops,
         "scheduler",
-        "scheduler tick/show/record-host-failure/ack/liveness",
-        "scheduler tick|show|record-host-failure|ack|liveness --goal G [--agent-id A] [--threshold-secs N (liveness)] [--format json (show|liveness)]",
+        "scheduler tick/show/record-host-failure/ack/liveness/relay",
+        "scheduler tick|show|record-host-failure|ack|liveness --goal G [--agent-id A] [--threshold-secs N (liveness)] [--format json (show|liveness)] | relay --goal G --agents A,B --todos T,U --max-turns N --max-parallel N --execute",
     );
     r.command(
         ops,
@@ -4568,11 +4574,14 @@ fn status_label(goal: &Goal, t: &Todo) -> &'static str {
 
 fn cmd_quota(store: &Store, args: &[String]) -> Result<()> {
     match args.first().map(|s| s.as_str()) {
+        Some("evaluate") => orchestration::evaluate(store, &args[1..]),
         Some("should-run") => quota_should_run(store, &args[1..]),
         Some("usage") => quota_usage(store, &args[1..]),
         Some("spend") => quota_spend(store, &args[1..]),
         Some("decisions") => quota_decisions(store, &args[1..]),
-        _ => bail!("quota subcommand must be `should-run`, `usage`, `spend`, or `decisions`"),
+        _ => bail!(
+            "quota subcommand must be `should-run`, `usage`, `spend`, `decisions`, or `evaluate`"
+        ),
     }
 }
 
@@ -4749,13 +4758,14 @@ fn quota_spend(store: &Store, args: &[String]) -> Result<()> {
 /// — drive the persisted scheduler state machine across decision cycles.
 async fn cmd_scheduler(store: &mut Store, args: &[String]) -> Result<()> {
     match args.first().map(|s| s.as_str()) {
+        Some("relay") => orchestration::relay(store, &args[1..]).await,
         Some("tick") => scheduler_tick(store, &args[1..]).await,
         Some("show") => scheduler_show(store, &args[1..]),
         Some("record-host-failure") => scheduler_record_failure(store, &args[1..]),
         Some("ack") => scheduler_ack(store, &args[1..]),
         Some("liveness") => scheduler_liveness(store, &args[1..]),
         _ => bail!(
-            "scheduler subcommand must be `tick`, `show`, `record-host-failure`, `ack`, or `liveness`"
+            "scheduler subcommand must be `tick`, `show`, `record-host-failure`, `ack`, `liveness`, or `relay`"
         ),
     }
 }
@@ -5633,16 +5643,17 @@ async fn cmd_run(store: &mut Store, args: &[String]) -> Result<()> {
     // instructions targeting THIS worker and abort the session mid-turn so the
     // next turn drains the instruction into its envelope. Aborted after the
     // run loop.
+    let session = recovery::Session::new(&session_id, parent_session);
     let steer_handle = tokio::spawn(steer_worker_watch(
         store.goal_dir(&goal_id).join("events.jsonl"),
         agent_id.clone(),
-        session_id.clone(),
+        session.id.subscribe(),
     ));
     let result = run_turns(
         &mut client,
         store,
         &goal_id,
-        &session_id,
+        &session,
         max_turns,
         lease_secs,
         agent_id.as_deref(),
@@ -5665,6 +5676,7 @@ async fn cmd_run(store: &mut Store, args: &[String]) -> Result<()> {
     // causes: the workspace guard refusing turn 1 (degrade-to-serial) or a
     // wait/terminal first decision. Best-effort — a delete failure must not
     // fail the run itself.
+    let session_id = session.id.borrow().clone();
     let discarded_unused_session = created_session && !executed_turn;
     if discarded_unused_session {
         match client.delete_session(&session_id).await {
@@ -5771,6 +5783,9 @@ fn claim_selected_with_lease(
                 {
                     todo_id_opt = Some(tid);
                     break;
+                }
+                if relay::in_relay() {
+                    bail!("lost relay claim for {tid}");
                 }
                 println!("   ⚔ claim race lost on {tid} — re-deciding");
                 let fresh = store
@@ -5942,7 +5957,7 @@ async fn run_turns(
     client: &mut crate::agent_client::AgentClient,
     store: &mut Store,
     goal_id: &str,
-    session_id: &str,
+    session: &recovery::Session,
     max_turns: u32,
     lease_secs: u64,
     agent_id: Option<&str>,
@@ -5958,7 +5973,7 @@ async fn run_turns(
         client,
         store,
         goal_id,
-        session_id,
+        session,
         max_turns,
         lease_secs,
         agent_id,
@@ -6025,7 +6040,7 @@ async fn run_turns_inner(
     client: &mut crate::agent_client::AgentClient,
     store: &mut Store,
     goal_id: &str,
-    session_id: &str,
+    session: &recovery::Session,
     max_turns: u32,
     lease_secs: u64,
     agent_id: Option<&str>,
@@ -6038,18 +6053,6 @@ async fn run_turns_inner(
     worker_config: &crate::worker_config::WorkerConfig,
 ) -> Result<()> {
     let mut turn = 0u32;
-    // P2: goal-monotonic turn counter. `turn` below restarts at 1 on every
-    // `run` process, so a worker relaunched across runs (or resumed after a
-    // timeout) would re-emit `turn-1` heartbeat receipts and decision
-    // summaries, making cross-run provenance unreadable from the ledger. The
-    // number of already-recorded decision summaries equals the count of turns
-    // that have STARTED on this goal (timeout turns included, because the
-    // receipt is written before the turn executes), so offset the local
-    // counter by it to obtain a goal-wide monotonic turn number.
-    let base_turn = store
-        .events(goal_id)
-        .map(|events| crate::quota::decision_summary::decision_summaries(&events).len() as u32)
-        .unwrap_or(0);
     // Continue note for the NEXT turn: set when the previous turn ended
     // incomplete; consumed exactly once by the next execute_turn call.
     let mut next_continue_note: Option<String> = None;
@@ -6089,23 +6092,13 @@ async fn run_turns_inner(
         if turn > max_turns {
             bail!("max-turns ({max_turns}) reached without validated closure");
         }
-        // Goal-wide turn number: `turn` is local to this run process, so every
-        // persisted reference (decision summary, heartbeat receipt, run record,
-        // client_request_id) must use the offset value to stay distinguishable
-        // across runs.
-        let global_turn = base_turn + turn;
         let goal = store
             .replay(goal_id)?
             .ok_or_else(|| anyhow::anyhow!("goal {goal_id} not found (deleted while running?)"))?;
-        let mut packet = decide_for(&goal, SystemTime::now(), agent_id);
+        let mut packet = relay::run_decision(&goal, SystemTime::now(), agent_id)?;
         // P1-1②③: persist the compact decision projection + the heartbeat
         // receipt for this turn (projection-only; replay ignores both).
-        crate::quota::decision_summary::record_turn_decision(
-            store,
-            &packet,
-            agent_id,
-            global_turn,
-        )?;
+        let global_turn = recovery::reserve_turn(store, &packet, agent_id, &goal.history)?;
         println!(
             "── turn {global_turn}: decision={} mode={} | {}",
             packet.decision,
@@ -6206,6 +6199,24 @@ async fn run_turns_inner(
             .replay(goal_id)?
             .ok_or_else(|| anyhow::anyhow!("goal {goal_id} not found (deleted while running?)"))?;
         let todo = goal.todo(&todo_id).unwrap().clone();
+        let events = store.events(goal_id)?;
+        let remaining = recovery::cooldown(store, &worker_config.model, now_epoch(), None)?;
+        if remaining > 0 {
+            *last_failure_kind = Some(crate::state::FailureKind::InfraRecoverable);
+            bail!(
+                "model {} circuit open for {remaining}s; no prompt sent",
+                worker_config.model
+            );
+        }
+        let prior =
+            recovery::before_turn(&goal.history, &events, &todo_id, max_incomplete_retries)?;
+        if prior.is_some() && (turn > 1 || !created_session) {
+            session
+                .rotate(client, store, &goal, agent_id, worker_config)
+                .await?;
+        }
+        let current_session = session.id.borrow().clone();
+        let session_id = current_session.as_str();
         let boundary = store
             .replay(goal_id)?
             .ok_or_else(|| anyhow::anyhow!("goal {goal_id} not found (deleted while running?)"))?;
@@ -6242,28 +6253,15 @@ async fn run_turns_inner(
                 c.id, c.text
             )
         }));
-        notes.extend(
-            store
-                .events(goal_id)?
-                .iter()
-                .rev()
-                .filter_map(|entry| match &entry.event {
-                    Event::ProgressReported {
-                        todo_id: reported,
-                        message,
-                        ..
-                    } if reported == &todo_id => Some(format!(
-                        "Reported milestone (claim, verify against artifacts): {}",
-                        crate::decision::truncate(message, 600)
-                    )),
-                    _ => None,
-                })
-                .take(2),
-        );
+        notes.extend(prior.map(recovery::handoff));
+        notes.extend(crate::turn_envelope::collaboration::report_notes(
+            &events, goal_id, &todo_id, agent_id,
+        ));
         notes.extend(next_continue_note.take());
         let turn_note = (!notes.is_empty()).then(|| notes.join("\n\n"));
         // Past this point the turn reaches the model, so the session is in use
         // and must outlive the run (see the unused-session cleanup in `cmd_run`).
+        relay::check_boundary(&boundary, agent_id, &todo_id)?;
         *executed_turn = true;
         let turn_future = execute_turn(
             client,
@@ -6272,7 +6270,7 @@ async fn run_turns_inner(
             agent_id,
             &todo,
             global_turn,
-            goal.history.last(),
+            prior.or_else(|| goal.history.last()),
             true,
             Some(runs_dir),
             Some(&progress),
@@ -6288,6 +6286,14 @@ async fn run_turns_inner(
                 // resumable before re-propagating, so the supervisor isn't
                 // left polling a dead worker.
                 *last_failure_kind = Some(crate::state::FailureKind::InfraRecoverable);
+                // A rejected prompt may itself carry an upstream HTTP error;
+                // share the backoff without inventing a run or a spend receipt.
+                recovery::cooldown(
+                    store,
+                    &worker_config.model,
+                    now_epoch(),
+                    Some(&format!("{e:#}")),
+                )?;
                 notify_infra_stop(
                     store,
                     client,
@@ -6323,6 +6329,27 @@ async fn run_turns_inner(
                     .unwrap_or_else(|| "-".to_string())
             );
         }
+        // Publish before local backoff. A sidecar I/O failure must stop
+        // dispatch, but must not erase the already accepted turn's spend.
+        let breaker_write = if record.terminal_state == "error"
+            && (crate::executor::is_rate_limit_error(record.error.as_deref())
+                || crate::executor::is_gateway_error(record.error.as_deref()))
+        {
+            recovery::cooldown(
+                store,
+                &worker_config.model,
+                now_epoch(),
+                record.error.as_deref(),
+            )
+            .map(|remaining| {
+                println!(
+                    "   model {} cooling down for {remaining}s",
+                    worker_config.model
+                )
+            })
+        } else {
+            Ok(())
+        };
         // Rate-limit backoff: an HTTP-429 turn is a throttle event, not a
         // science result — retrying it immediately re-hits the same overload.
         // Sleep before the writeback/exit so the orchestrator's relaunch
@@ -6348,7 +6375,9 @@ async fn run_turns_inner(
         let mut record = record;
         if let Some(current) = g.todo(&todo_id) {
             crate::completion::check_record(current, &mut record);
-            if current.validator != goal.todo(&todo_id).and_then(|t| t.validator.clone()) {
+            if !crate::executor::requires_review(record.error.as_deref())
+                && current.validator != goal.todo(&todo_id).and_then(|t| t.validator.clone())
+            {
                 record.error = Some(
                     "completion contract changed during execution: rerun the current validator"
                         .into(),
@@ -6463,6 +6492,7 @@ async fn run_turns_inner(
         // G-8: monitor poll results land as durable events (decision-path
         // writeback): changed closes the monitor, no_change advances the
         // counter — replayed exactly via store::apply.
+        breaker_write?;
         if mode == crate::contract::TurnMode::MonitorPoll {
             let (result, no_change_count) = crate::decision::monitor_poll_classification(
                 monitor_changed.unwrap_or(false),
@@ -6604,6 +6634,19 @@ async fn run_turns_inner(
                 break;
             }
         }
+        if crate::executor::requires_review(record.error.as_deref()) {
+            notify_infra_stop(
+                store,
+                client,
+                goal_id,
+                g.supervisor_session_id.as_deref(),
+                &todo_id,
+                "run_requires_review",
+                record.error.as_deref().unwrap_or_default(),
+            )
+            .await;
+            bail!("run {} requires review; no new prompt sent", record.run_id);
+        }
         // Incomplete retry: a truncated model stream is an infra event, not a
         // science failure — the todo stays runnable (no repair budget spent)
         // and the next turn gets an explicit continue note so the agent picks
@@ -6692,6 +6735,9 @@ async fn run_turns_inner(
         let next_text = next_action_text(&g);
         store.set_next_action(goal_id, &next_text)?;
         println!("   ✔ writeback ok — next action synced");
+        if relay::in_relay() {
+            break;
+        }
     }
     Ok(())
 }
@@ -6830,7 +6876,7 @@ pub async fn steer_worker_poll_once(
 async fn steer_worker_watch(
     events_path: std::path::PathBuf,
     agent_id: Option<String>,
-    session_id: String,
+    session: tokio::sync::watch::Receiver<String>,
 ) {
     let mut offset = std::fs::metadata(&events_path)
         .map(|m| m.len())
@@ -6840,6 +6886,7 @@ async fn steer_worker_watch(
     let mut polls = 0usize;
     loop {
         tokio::time::sleep(steer_watch_interval()).await;
+        let session_id = session.borrow().clone();
         offset = steer_worker_poll_once(
             &events_path,
             offset,
@@ -8638,7 +8685,19 @@ async fn cmd_supervisor(store: &mut Store, args: &[String]) -> Result<()> {
 /// is a no-op; distinct moments always append (each is a separate milestone).
 /// The message is free text, truncated to a sane bound for ledger hygiene.
 fn cmd_report(store: &mut Store, args: &[String]) -> Result<()> {
-    reject_unknown_flags(args, &["--agent-id", "--goal", "--message", "--todo-id"])?;
+    reject_unknown_flags(
+        args,
+        &[
+            "--agent-id",
+            "--goal",
+            "--message",
+            "--todo-id",
+            "--to",
+            "--kind",
+        ],
+    )?;
+    let mut recipient = None;
+    let mut kind = None;
     let mut goal_id = None;
     let mut agent_id = None;
     let mut todo_id = None;
@@ -8650,6 +8709,10 @@ fn cmd_report(store: &mut Store, args: &[String]) -> Result<()> {
             agent_id = Some(v);
         } else if k == "--todo-id" {
             todo_id = Some(v);
+        } else if k == "--to" {
+            recipient = Some(v);
+        } else if k == "--kind" {
+            kind = Some(v);
         } else if k == "--message" {
             message = Some(v);
         }
@@ -8661,7 +8724,15 @@ fn cmd_report(store: &mut Store, args: &[String]) -> Result<()> {
     store
         .replay(&goal_id)?
         .ok_or_else(|| anyhow::anyhow!("goal {goal_id} not found"))?;
-    let message = crate::decision::truncate(&message, 500);
+    let message = if recipient.is_some() || kind.is_some() {
+        crate::turn_envelope::collaboration::encode_report(
+            kind.as_deref().unwrap_or("message"),
+            recipient.as_deref(),
+            &message,
+        )?
+    } else {
+        crate::decision::truncate(&message, 500)
+    };
     let agent_id = crate::decision::truncate(&agent_id.unwrap_or_default(), 128);
     let todo_id = crate::decision::truncate(&todo_id.unwrap_or_default(), 128);
     store.append(Event::ProgressReported {
@@ -10948,7 +11019,12 @@ mod coverage_tests {
         STEER_WATCH_MAX_POLLS.store(2, std::sync::atomic::Ordering::Relaxed);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("events.jsonl");
-        steer_worker_watch(path, None, "sess".to_string()).await;
+        steer_worker_watch(
+            path,
+            None,
+            tokio::sync::watch::channel("sess".to_string()).1,
+        )
+        .await;
         STEER_WATCH_MAX_POLLS.store(0, std::sync::atomic::Ordering::Relaxed);
     }
     #[tokio::test]
@@ -13033,11 +13109,12 @@ mod residual_branch_tests {
         let _armed = crate::store::write_fault::fail_next_append("decision_summary_recorded");
         let mut last_failure_kind = None;
         let mut executed = false;
+        let session = recovery::Session::new("session-1", None);
         let err = run_turns(
             &mut client,
             &mut store,
             "g",
-            "session-1",
+            &session,
             5,
             3600,
             Some("agent-a"),
@@ -13347,11 +13424,12 @@ mod rate_limit_backoff_tests {
         let mut executed = false;
         let worker_config = test_worker_config();
         // `max-turns 1`: the failing turn is the whole run.
+        let session = recovery::Session::new("session-1", None);
         let run = run_turns(
             &mut client,
             &mut store,
             "g",
-            "session-1",
+            &session,
             1,
             3600,
             Some("agent-a"),
@@ -13562,11 +13640,12 @@ mod scout_writeback_gate_tests {
         let config = worker_config();
         // `max-turns 1`: one turn is the whole run, so both outcomes are visible
         // in the ledger this single writeback wrote.
+        let session = recovery::Session::new("session-1", None);
         let run = run_turns(
             &mut client,
             &mut store,
             "g",
-            "session-1",
+            &session,
             1,
             3600,
             Some("agent-a"),
@@ -14381,11 +14460,12 @@ mod run_claim_release_tests {
         let mut last_failure_kind = None;
         let mut executed = false;
         let worker_config = worker_config();
+        let session = recovery::Session::new("session-1", None);
         let result = run_turns(
             &mut client,
             &mut store,
             "g",
-            "session-1",
+            &session,
             1,
             3600,
             Some("agent-a"),

@@ -2,6 +2,7 @@ use super::*;
 use crate::remote::test_support::{sign_in, MockPlatform};
 use crate::test_support::agent::{mock_agent, MockAgentGuard, TestHome};
 
+mod continuity;
 mod scheduling;
 mod unified;
 
@@ -370,5 +371,41 @@ async fn two_parallel_messages_can_complete_in_reverse_order_and_shutdown_never_
         "unknown"
     );
     assert_eq!(posts(&server).len(), 2);
+    sign_out().await;
+}
+
+#[tokio::test]
+async fn enabled_cli_models_are_selectable_and_removed_models_fail_closed() {
+    let _home = TestHome::new("chat-cli");
+    let (_server, mock, who) = start().await;
+    let mut cli = model("opencode-go/mini");
+    cli["provider"] = "opencode-cli".into();
+    let name = "opencode-cli/opencode-go/mini";
+    mock.default_data(
+        "list_models",
+        json!({"models":[model("worker"),cli],"defaultModel":name,"isScoped":false}),
+    );
+    let board = call(
+        &who,
+        json!({"op":"setChatModel","revision":1,"requestId":"cli","model":name}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(board["chat"]["models"], json!(["future/worker", name]));
+    let target = bot::resolve(name).await.unwrap();
+    assert_eq!(target.route.base_url, "stdio://opencode");
+    assert_eq!(target.model_id, "opencode-go/mini");
+    let (_, turn) = send(
+        &who,
+        json!({"op":"chat","revision":2,"requestId":"send-cli","text":"hello"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(turn.unwrap().model, name);
+    mock.default_data(
+        "list_models",
+        json!({"models":[model("worker")],"defaultModel":"future/worker","isScoped":false}),
+    );
+    assert!(bot::resolve(name).await.is_err());
     sign_out().await;
 }

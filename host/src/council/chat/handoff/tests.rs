@@ -150,6 +150,7 @@ async fn registered_create_uses_title_only_for_display_and_preserves_clarificati
     let (respond, data) = oneshot::channel();
     mock.push("get_state", Reply::Deferred { entered, data });
     let create = || Route::Create {
+        model: None,
         project: 0,
         workspace: Some(atlas.path.clone()),
         title: "Review outcome".into(),

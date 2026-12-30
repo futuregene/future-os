@@ -126,8 +126,23 @@ impl Sources {
                 pictures.push(image);
             }
         }
+        let document =
+            if pictures.is_empty() && report.is_none() && text.contains("```futureos-document") {
+                // A damaged or unavailable document must not become a plain-text
+                // delivery consisting of the publication receipt itself.
+                Some(super::document::candidate(
+                    work,
+                    &entry,
+                    &text,
+                    run.cwd.as_deref(),
+                    decode,
+                )?)
+            } else {
+                None
+            };
         Some(Output {
             app,
+            document,
             entry,
             text,
             report,
@@ -138,6 +153,7 @@ impl Sources {
 
 pub(super) struct Output<'a> {
     app: &'a Connection,
+    document: Option<Artifact>,
     entry: String,
     text: String,
     report: Option<String>,
@@ -176,6 +192,9 @@ pub(in crate::council) fn html_report(text: &str) -> Option<String> {
 
 impl Output<'_> {
     pub(super) fn candidates(self, work: &Work) -> Vec<Artifact> {
+        if let Some(document) = self.document {
+            return vec![document];
+        }
         if let Some(report) = self.report {
             if let Some(mut page) = Artifact::html(
                 work,

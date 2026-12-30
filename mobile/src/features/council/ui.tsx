@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type ComponentRef, type PropsWithChildren, type ReactNode, type Ref } from "react";
+import { createContext, useCallback, useLayoutEffect, useRef, useState, type ComponentRef, type PropsWithChildren, type ReactNode, type Ref } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View, type TextInputProps } from "react-native";
 import { useTranslation } from "react-i18next";
 import { ChevronDown } from "lucide-react-native";
@@ -69,8 +69,12 @@ export const useStyles = createThemedStyles(theme => {
   });
 });
 
-export function Content({ children, covered, testID, onViewport, end }: PropsWithChildren<{
-  covered?: boolean; testID?: string; onViewport?(top: number, height: number): void;
+// The enclosing content owns the scroll offset. A note editor may need to
+// reveal its original location after a list jump or a keyboard resize.
+export const RevealEditor = createContext<((editor: ComponentRef<typeof View>) => void) | undefined>(undefined);
+
+export function Content({ children, covered, testID, onViewport, end, revealEditors }: PropsWithChildren<{
+  covered?: boolean; testID?: string; onViewport?(top: number, height: number): void; revealEditors?: boolean;
   end?: { key: string; load(): void };
 }>) {
   const { width } = useWindowDimensions();
@@ -78,6 +82,17 @@ export function Content({ children, covered, testID, onViewport, end }: PropsWit
   const offset = useRef(0);
   const paused = useRef(false);
   const viewport = useRef(0);
+  const reveal = useCallback((editor: ComponentRef<typeof View>) => {
+    const parent = scroll.current;
+    if (!parent || !editor.measureInWindow) return;
+    parent.measureInWindow((_x, y, _w, height) => {
+      editor.measureInWindow((_left, top, _width, h) => {
+        if (paused.current || scroll.current !== parent || !h || !height) return;
+        const delta = top < y + 8 ? top - y - 8 : Math.max(0, top + h - (y + height) + 8);
+        if (delta) parent.scrollTo({ y: Math.max(0, offset.current + delta), animated: false });
+      });
+    });
+  }, []);
   const bottom = useRef<{ key: string; y: number } | undefined>(undefined);
   function checkEnd(y = bottom.current?.key === end?.key ? bottom.current?.y : undefined) {
     if (end && !paused.current && viewport.current > 0 && y !== undefined && y <= offset.current + viewport.current + 200) end.load();
@@ -94,7 +109,7 @@ export function Content({ children, covered, testID, onViewport, end }: PropsWit
       onViewport?.(offset.current, viewport.current);
       checkEnd();
     })}
-    onScroll={covered === undefined && !onViewport && !end ? undefined : e => {
+    onScroll={covered === undefined && !onViewport && !end && !revealEditors ? undefined : e => {
       if (paused.current) return;
       const { contentOffset, layoutMeasurement } = e.nativeEvent;
       offset.current = Math.max(0, contentOffset.y);
@@ -105,7 +120,7 @@ export function Content({ children, covered, testID, onViewport, end }: PropsWit
       }
     }}
     keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={{ paddingHorizontal: width < 360 ? 10 : 12, paddingVertical: 8, gap: 9, width: "100%", maxWidth: 840, alignSelf: "center" }}>
-    {children}
+    {revealEditors ? <RevealEditor.Provider value={reveal}>{children}</RevealEditor.Provider> : children}
     {end && !covered && <View key={end.key} onLayout={e => {
       bottom.current = { key: end.key, y: e.nativeEvent.layout.y };
       checkEnd();

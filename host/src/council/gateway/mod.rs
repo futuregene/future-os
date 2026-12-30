@@ -7,6 +7,7 @@ mod choice;
 mod control;
 pub(super) mod history;
 pub(super) mod orbit;
+mod scheduled;
 #[cfg(test)]
 use catalog::discover;
 pub(crate) use catalog::sessions_page;
@@ -87,11 +88,14 @@ fn identity(domain: &str, fields: &[&str]) -> String {
 async fn catalog(agent: &mut AgentClient) -> Result<Vec<Summary>> {
     let reply = execute(agent, cmd::list_sessions_command()).await?;
     let mut rows = decode::decode_list_sessions(&reply).ok_or(UNAVAILABLE)?;
+    let tasks = Box::pin(scheduled::sessions()).await?;
     rows.retain(|s| {
         let first = s.first_message.as_deref().unwrap_or_default();
         key_ok(&s.id)
+            && !tasks.contains(&s.id)
             && !first.contains("future_goal_turn_envelope")
-            && !first.contains("future_tasks_run_envelope")
+            && !scheduled::envelope(first)
+            && !scheduled::maintenance_preview(s.session_name.as_deref(), first)
     });
     Ok(rows)
 }
@@ -160,6 +164,12 @@ fn normal(state: &State) -> bool {
             "goal_id",
             "taskId",
             "task_id",
+            "taskRunId",
+            "task_run_id",
+            "scheduledTaskId",
+            "scheduled_task_id",
+            "scheduledTaskRunId",
+            "scheduled_task_run_id",
             "channelId",
         ]
         .iter()
@@ -604,9 +614,15 @@ where
         .ok_or_else(|| UNKNOWN.into())
 }
 
-async fn catalog_model(agent: &mut AgentClient, model: Option<&str>) -> Result<String> {
+async fn model_catalog(
+    agent: &mut AgentClient,
+) -> Result<future_rpc::payloads_ext::ListModelsPayload> {
     let models = execute(agent, cmd::get_available_models_command()).await?;
-    let catalog = decode::decode_list_models(&models).ok_or(MODEL)?;
+    decode::decode_list_models(&models).ok_or_else(|| MODEL.into())
+}
+
+async fn catalog_model(agent: &mut AgentClient, model: Option<&str>) -> Result<String> {
+    let catalog = model_catalog(agent).await?;
     let selected = model.unwrap_or(&catalog.default_model);
     if !key_ok(selected)
         || !catalog.models.iter().any(|m| {
@@ -618,6 +634,13 @@ async fn catalog_model(agent: &mut AgentClient, model: Option<&str>) -> Result<S
         return Err(MODEL.into());
     }
     Ok(selected.to_owned())
+}
+
+pub(super) async fn chat_cli_target(
+    model: &str,
+) -> Result<future_agent::llm::schema::ResolvedModelTarget> {
+    let catalog = model_catalog(&mut client().await?).await?;
+    future_agent::rpc::council::chat_cli_target(model, &catalog).ok_or_else(|| MODEL.into())
 }
 
 pub(super) async fn review_model(model: &str) -> Result<()> {

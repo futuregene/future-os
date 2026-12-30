@@ -2,12 +2,14 @@ import type { CouncilEntry, CouncilPreview, CouncilSnapshot } from "@future-os/r
 import { useState } from "react";
 import { Image, Text, View, useWindowDimensions } from "react-native";
 import sha256 from "sha256-universal";
-import { WebView } from "react-native-webview";
+import { councilDocument } from "@future-os/remote-protocol";
+import { DocumentReview } from "./DocumentReview";
 import { Action, Card, Disclosure, useStyles, useWords } from "./ui";
 import type { Controller } from "./useCouncil";
 
 export function sameEntry(a: CouncilEntry, b?: CouncilEntry) {
-  return !!b && a.id === b.id && a.kind === b.kind && a.projectId === b.projectId && a.sessionId === b.sessionId
+  return !!b && a.series?.id === b.series?.id && a.series?.number === b.series?.number && a.series?.latest === b.series?.latest
+    && a.id === b.id && a.kind === b.kind && a.projectId === b.projectId && a.sessionId === b.sessionId
     && a.runId === b.runId && a.revision === b.revision && a.status === b.status && a.buildId === b.buildId
     && a.sourceId === b.sourceId && a.evidence === b.evidence && a.artifactId === b.artifactId && a.artifactDigest === b.artifactDigest
     && a.artifacts?.length === b.artifacts?.length && (a.artifacts ?? []).every((item, index) => {
@@ -60,7 +62,11 @@ export function checkedPreview(reply: CouncilSnapshot | undefined, scope: string
     || (id === entry.artifactId && p.digest !== entry.artifactDigest) || typeof p.content !== "string" || !p.content.length) return;
   try {
     let bytes: Uint8Array;
-    if (p.mime === "text/plain" || p.mime === "text/html") {
+    if (artifacts[0]?.mime && artifacts[0].mime !== p.mime) return;
+    if (p.mime === "application/vnd.futureos.pages+json") {
+      if (!councilDocument(p.content)) return;
+      bytes = new TextEncoder().encode(p.content);
+    } else if (p.mime === "text/plain" || p.mime === "text/html") {
       const limit = p.mime === "text/html" ? 262144 : 65536;
       if (p.content.length > limit || !p.content.trim()) return;
       bytes = new TextEncoder().encode(p.content);
@@ -84,7 +90,7 @@ export function useProof(c: Controller, entry: CouncilEntry, changed: boolean) {
   const available = !changed && c.fresh && c.online && !c.loading;
   const proof = available && state?.data === c.data ? state : undefined;
   const views = proof?.views ?? [];
-  const ready = (p: CouncilPreview) => p.mime === "text/plain" || p.mime === "text/html" || !!proof?.loaded?.includes(p.id);
+  const ready = (p: CouncilPreview) => p.mime === "text/plain" || p.mime === "text/html" || p.mime === "application/vnd.futureos.pages+json" || !!proof?.loaded?.includes(p.id);
   const selected = views.find(p => p.id === proof?.selected && ready(p));
   async function open(artifactId: string) {
     if (c.locked || !available || !entry.runId || !entry.sessionId || !entry.artifacts?.some(a => a.id === artifactId)) return;
@@ -106,10 +112,11 @@ export function useProof(c: Controller, entry: CouncilEntry, changed: boolean) {
   return { views, selected, select, ready, imageLoaded, open, available, error: proof?.error };
 }
 
-export function Preview({ c, entry, proof }: { c: Controller; entry: CouncilEntry; proof: ReturnType<typeof useProof> }) {
+export function Preview({ c, entry, proof, resumeChat }: { c: Controller; entry: CouncilEntry; proof: ReturnType<typeof useProof>; resumeChat?: () => void }) {
   const s = useStyles(); const w = useWords();
   const { width, fontScale } = useWindowDimensions();
-  const pair = proof.views.length === 2 && width >= 365 && fontScale <= 1.15;
+  const pair = proof.views.length === 2 && width >= 365 && fontScale <= 1.15
+    && !proof.views.some(p => p.mime === "text/html" || p.mime === "application/vnd.futureos.pages+json");
   const artifacts = entry.artifacts ?? [];
   const details = entry.artifactDigest && <Disclosure label={w("查看交付文件的校验信息", "Delivery file details")}><Text selectable style={s.hint}>SHA-256 · {entry.artifactDigest}</Text></Disclosure>;
   if (!artifacts.length || !entry.runId || !entry.sessionId) return <>
@@ -124,8 +131,8 @@ export function Preview({ c, entry, proof }: { c: Controller; entry: CouncilEntr
     <View style={pair ? s.tiles : s.group}>{proof.views.map(p => <View style={[s.group, pair && s.tile]} key={p.id}>
       <Text style={s.title}>{p.title}</Text>
       <Disclosure label={w(`核对文件 · ${p.title}`, `File details · ${p.title}`)}><Text selectable style={s.hint}>SHA-256 · {p.digest}</Text></Disclosure>
-      {p.mime === "text/plain" ? <Text selectable style={s.text}>{p.content}</Text> : p.mime === "text/html"
-        ? <WebView originWhitelist={["*"]} source={{ html: p.content }} style={{ width: "100%", height: 420, backgroundColor: "transparent" }} scrollEnabled={false} />
+      {p.mime === "text/plain" ? <Text selectable style={s.text}>{p.content}</Text> : p.mime === "text/html" || p.mime === "application/vnd.futureos.pages+json"
+        ? <DocumentReview key={`${p.workId}:${p.digest}`} c={c} entry={entry} preview={p} validate={checkedPreview} resumeChat={resumeChat} />
         : <Image accessibilityLabel={p.title} resizeMode="contain" style={{ width: "100%", height: 240 }}
           source={{ uri: `data:${p.mime};base64,${p.content}` }} onLoad={() => proof.imageLoaded(p, true)} onError={() => proof.imageLoaded(p, false)} />}
       <Action selected={proof.selected?.id === p.id} disabled={!proof.ready(p) || c.locked} label={proof.selected?.id === p.id ? w("已选中", "Selected") : w("选择这份", "Select this version")} onPress={() => proof.select(p.id)} />

@@ -31,6 +31,41 @@ pub fn tool_free_model(model: &str) -> bool {
         && CliAdapter::for_reference(model).is_none()
 }
 
+/// Council chat uses the adapter's restricted inference transport, not a
+/// read-only worker session. Only a fresh Agent catalogue can authorize a CLI
+/// target. Never take a command, endpoint or token from a model response.
+pub fn chat_cli_target(
+    reference: &str,
+    catalog: &future_rpc::payloads_ext::ListModelsPayload,
+) -> Option<crate::llm::schema::ResolvedModelTarget> {
+    let adapter = CliAdapter::for_reference(reference)?;
+    let (provider, id) = reference.split_once('/')?;
+    let row = catalog
+        .models
+        .iter()
+        .find(|r| r.provider == provider && r.id == id)?;
+    adapter
+        .validate("set_models", Some(std::slice::from_ref(&row.id)))
+        .ok()?;
+    let model = crate::models::Model {
+        provider: provider.into(),
+        id: id.into(),
+        base_url: adapter.endpoint().into(),
+        api: match adapter {
+            CliAdapter::Codex => "openai-responses",
+            _ => "openai-completions",
+        }
+        .into(),
+        input: vec!["text".into()],
+        output: vec!["text".into()],
+        context_window: row.context_window.try_into().ok()?,
+        max_tokens: row.max_tokens.unwrap_or(crate::models::MAX_OUTPUT_TOKENS),
+        reasoning: row.reasoning.unwrap_or(false),
+        ..Default::default()
+    };
+    crate::llm::schema::ResolvedModelTarget::from_model(&model, String::new(), None, None).ok()
+}
+
 pub fn bounded(state: &State) -> bool {
     state.permission_level == "none"
         || (state.permission_level == "workspace"

@@ -150,10 +150,6 @@ impl Subjects {
         }
     }
 
-    fn scan(&mut self, text: &str, source: Source) {
-        self.scan_terms(text, source, true);
-    }
-
     fn scan_terms(&mut self, text: &str, source: Source, infer_from_case: bool) {
         for line in prose(text) {
             let mut prev = "";
@@ -317,6 +313,25 @@ pub(super) fn product_key(name: &str) -> String {
     name.replace([' ', '-', '_'], "").to_ascii_lowercase()
 }
 
+// Match the entire bucket name, not a substring of a product like OtherApp.
+// A generic suffix or separator does not turn a deferral into a project.
+pub(in crate::council) fn catch_all(label: &str) -> bool {
+    static BUCKETS: LazyLock<HashSet<&str>> = LazyLock::new(|| {
+        "其他 其它 其余 杂项 杂事 零散 未分类 未归类 未分组 未分配 待分类 待归类 暂缓 未命名项目
+         other others misc miscellaneous uncategorized uncategorised unclassified ungrouped unassigned catchall"
+            .split_ascii_whitespace().collect()
+    });
+    const SUFFIXES: &str = "类 分类 项目 工作 工作区 事项 事务 任务 会话 对话 主题 内容 杂项 问题
+        project projects work items tasks chats sessions conversations topics misc stuff";
+    let mut key = label.to_ascii_lowercase();
+    key.retain(char::is_alphanumeric);
+    BUCKETS.contains(key.as_str())
+        || SUFFIXES.split_ascii_whitespace().any(|suffix| {
+            key.strip_suffix(suffix)
+                .is_some_and(|stem| BUCKETS.contains(stem))
+        })
+}
+
 // A path is evidence only via its short, human-readable product name. Never
 // walk up arbitrary parents (which often contain the account owner's name).
 pub(super) fn workspace(cwd: &str) -> Option<String> {
@@ -339,7 +354,8 @@ pub(super) fn workspace(cwd: &str) -> Option<String> {
     let key = product_key(name);
     let generic = "tmp temp var private desktop documents downloads home users root shared public common scratch sandbox
         projects repos repo workspaces default personal general main dev src local code example demo test unnamed untitled
-        myproject newproject newfolder chats sessions archive folder worktree 工作区 工作目录 桌面 临时 未命名 聊天";
+        myproject newproject newfolder chats sessions archive folder worktree apps tasks notes inbox drafts
+        工作区 工作目录 桌面 临时 未命名 聊天 默认 通用 公共 共享 文档 下载 项目 文件夹 新建文件夹";
     if matches!(parent.to_ascii_lowercase().as_str(), "home" | "users")
         || !(4..=64).contains(&key.len())
         || name.chars().count() > 32
@@ -354,6 +370,7 @@ pub(super) fn workspace(cwd: &str) -> Option<String> {
             .iter()
             .any(|s| name.to_ascii_lowercase().starts_with(s))
         || stop(&key)
+        || catch_all(&key)
         || generic.split_whitespace().any(|s| s == key)
         || key.bytes().filter(u8::is_ascii_digit).count() > 2
         || (key.len() >= 8 && key.bytes().all(|c| c.is_ascii_hexdigit()))
@@ -387,7 +404,7 @@ pub(super) fn topic<'a>(
     title: &str,
     names: impl Iterator<Item = &'a str>,
 ) -> Option<Topic> {
-    infer_topic(user, title, None, names)
+    infer_topic(user, title, None, names, true).filter(|topic| !catch_all(&topic.name))
 }
 
 pub(super) fn local_topic(doc: &Document, names: &[String]) -> Option<Topic> {
@@ -397,9 +414,21 @@ pub(super) fn local_topic(doc: &Document, names: &[String]) -> Option<Topic> {
         .collect::<Vec<_>>();
     let names = keys.iter().map(String::as_str);
     match workspace(&doc.cwd) {
-        Some(label) => infer_topic(&doc.user, &doc.title, Some(label), names),
+        Some(label) => infer_topic(&doc.user, &doc.title, Some(label), names, true),
         None => topic(&doc.user, &doc.title, names),
     }
+}
+
+// A deferred conversation needs positive user evidence for its own workspace.
+// Unlike local_topic, never fall back to a different subject or a title alone.
+pub(super) fn review_workspace(label: &str, user: &str, title: &str) -> Option<String> {
+    let name = workspace(label)?;
+    if name != label || !review_label(&name) {
+        return None;
+    }
+    // As in extract(), explicit product declarations override the workspace,
+    // but mixed-case code identifiers alone do not split a review group.
+    infer_topic(user, title, Some(name), std::iter::empty(), false).map(|topic| topic.name)
 }
 
 fn veto(user: &str, title: &str) -> bool {
@@ -436,6 +465,7 @@ fn infer_topic<'a>(
     title: &str,
     workspace: Option<String>,
     names: impl Iterator<Item = &'a str>,
+    infer_from_case: bool,
 ) -> Option<Topic> {
     if veto(user, title) {
         return None;
@@ -454,7 +484,7 @@ fn infer_topic<'a>(
         return None;
     }
     let mut subjects = Subjects::default();
-    subjects.scan(user, Source::User);
+    subjects.scan_terms(user, Source::User, infer_from_case);
     if subjects.0.is_empty() {
         return None;
     }
@@ -506,7 +536,7 @@ fn infer_topic<'a>(
     };
     if let (Some(name), Some(key)) = (workspace, workspace_key) {
         let mut heading = Subjects::default();
-        heading.scan(title, Source::Title);
+        heading.scan_terms(title, Source::Title, infer_from_case);
         // A free-form task or Chinese module name need not repeat the product.
         // But don't use the directory to break ties between named products.
         if existing.is_some_and(|n| product_key(n) != key)
@@ -668,7 +698,7 @@ impl Cluster<'_> {
 // offer those as project names, even in a repeated template.
 pub(super) fn review_label(label: &str) -> bool {
     let label = label.trim();
-    if label.is_empty() || label == "未命名项目" || unsafe_line(label) {
+    if label.is_empty() || unsafe_line(label) || catch_all(label) {
         return false;
     }
     if !label.chars().all(han) {

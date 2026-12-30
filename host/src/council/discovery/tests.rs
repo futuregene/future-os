@@ -543,3 +543,99 @@ fn reuse_an_existing_product_spelling_only_when_unambiguous() {
     reuse_names(&mut groups, &["FutureOS".into()]);
     assert_eq!(groups[0].name, "FutureOS");
 }
+
+#[test]
+fn registered_projects_recover_one_two_two_without_bypassing_review_or_reopening_dismissals() {
+    let mut db = setup();
+    db.execute_batch("INSERT INTO council_ignored_suggestions VALUES('ignore'); INSERT INTO council_projects VALUES('p',1,'Moon Bay','','','','decisions',1)").unwrap();
+    let generation = begin(&mut db, "start", "").unwrap().unwrap();
+    let mut labels = HashMap::new();
+    let mut versions = HashMap::new();
+    let mut active = HashSet::new();
+    for (id, name) in [
+        ("a", "trade-os"),
+        ("b", "life-journal"),
+        ("c", "life-journal"),
+        ("d", "future-speech-input"),
+        ("e", "future-speech-input"),
+        ("f", "Documents"),
+        ("g", "Other"),
+        ("h", "moon-bay"),
+        ("i", "Unregistered"),
+        ("ignore", "trade-os"),
+    ] {
+        let row = history::Read {
+            cwd: format!("/work/{name}"),
+            title: "Review".into(),
+            turns: vec!["Update layout".into()],
+            messages: 1,
+            partial: false,
+            stamp: None,
+            assign: Some("assign".into()),
+            version: "revision".into(),
+        };
+        if id != "i" {
+            active.insert(row.cwd.clone());
+        }
+        if let Some(label) = workspace::candidate(&row, &active) {
+            labels.insert(id.to_owned(), label);
+        }
+        versions.insert(id.to_owned(), row.version);
+    }
+    let plan = planner::Plan {
+        groups: vec![
+            cluster::Group {
+                name: "其他".into(),
+                ids: vec!["a".into(), "b".into(), "c".into()],
+            },
+            cluster::Group {
+                name: "Tiny".into(),
+                ids: vec!["d".into(), "e".into()],
+            },
+        ],
+    };
+    publish_review(
+        &mut db,
+        &generation,
+        Counts::default(),
+        plan,
+        versions,
+        labels,
+        None,
+    )
+    .unwrap();
+    let (job, groups) = page(&db, 0).unwrap();
+    assert_eq!(job.counts.min_new_sessions, Some(3));
+    assert_eq!(
+        groups
+            .iter()
+            .map(|g| (g.name.as_str(), g.members.len(), g.small_workspace))
+            .collect::<Vec<_>>(),
+        [
+            ("future-speech-input", 2, true),
+            ("life-journal", 2, true),
+            ("trade-os", 1, true)
+        ]
+    );
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM council_memberships", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    assert!(check_suggestion(&db, &generation, "ignore", None).is_err());
+    db.execute(
+        "UPDATE council_suggestions SET name='Other' WHERE name='trade-os'",
+        [],
+    )
+    .unwrap();
+    assert_eq!(page(&db, 0).unwrap().1.len(), 2);
+    assert!(check_suggestion(&db, &generation, "a", None).is_err());
+    begin(&mut db, "restart", &generation).unwrap();
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM council_small_workspace", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}

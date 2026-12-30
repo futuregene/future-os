@@ -1,48 +1,14 @@
 import type { CouncilArtifact, CouncilEntry, CouncilMutation, CouncilPreview } from "@future-os/remote-protocol";
 import type { Desk } from "./navigation";
 import type { Board } from "./useCouncil";
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { ArtifactReader } from "./ArtifactReview";
 import { workQuestion } from "./navigation";
-import { canPreview, checkedPreview } from "./proof";
+import { canPreview, checkedPreview, PAGES_MIME } from "./proof";
 import { Confirm, RecordDetails } from "./Shared";
 
 type Resolution = Extract<CouncilMutation, { op: "resolveWork" }>;
-
-// The page reports its own height so the reader scrolls one column, not two.
-// It runs in an opaque origin: it can post a number to this window and nothing else.
-const fit = `<script>(()=>{const send=()=>{try{parent.postMessage({type:"futureos-report-height",height:Math.max(document.documentElement.scrollHeight,document.body?document.body.scrollHeight:0)},"*")}catch(e){}};addEventListener("load",send);addEventListener("resize",send);try{new ResizeObserver(send).observe(document.documentElement)}catch(e){}setTimeout(send,60);setTimeout(send,500)})()</script>`;
-
-function framed(html: string) {
-  const at = html.toLowerCase().lastIndexOf("</body>");
-  return at < 0 ? html + fit : `${html.slice(0, at)}${fit}${html.slice(at)}`;
-}
-
-export function ReportFrame({ title, html }: { title: string; html: string }) {
-  const ref = useRef<HTMLIFrameElement>(null);
-  const [height, setHeight] = useState(0);
-  useEffect(() => {
-    function resize(event: MessageEvent) {
-      if (event.source !== ref.current?.contentWindow || event.data?.type !== "futureos-report-height")
-        return;
-      const value = Number(event.data.height);
-      if (Number.isFinite(value) && value > 0)
-        setHeight(Math.min(60000, Math.max(320, Math.ceil(value))));
-    }
-    window.addEventListener("message", resize);
-    return () => window.removeEventListener("message", resize);
-  }, []);
-  return (
-    <iframe
-      ref={ref}
-      className="cc-report"
-      title={title}
-      sandbox="allow-scripts"
-      srcDoc={framed(html)}
-      style={height ? { height: `${height}px` } : undefined}
-    />
-  );
-}
 
 export function Outcome({ entry, board, previews, preselect }: { entry: CouncilEntry; board: Board; previews: CouncilPreview[]; preselect?: string }) {
   const { t } = useTranslation("council");
@@ -103,7 +69,7 @@ export function Outcome({ entry, board, previews, preselect }: { entry: CouncilE
 }
 
 /** At most two run-bound previews are held, only for this detail and connection. */
-export function WorkEvidence({ desk, entry, preview }: { desk: Desk; entry: CouncilEntry; preview?: CouncilPreview }) {
+export function WorkEvidence({ desk, entry, preview, compact }: { desk: Desk; entry: CouncilEntry; preview?: CouncilPreview; compact?: boolean }) {
   const { board } = desk;
   const question = workQuestion(board, entry);
   const { t } = useTranslation("council");
@@ -133,59 +99,69 @@ export function WorkEvidence({ desk, entry, preview }: { desk: Desk; entry: Coun
       setBusy("");
     }
   }
+  const files = (
+    <section className={compact ? "cc-stack" : "cc-stack cc-divider"}>
+      {!compact && <h3>{t("files")}</h3>}
+      {!entry.buildId?.trim() && <small>{t("noBuild")}</small>}
+      {artifactDigest && <RecordDetails text={t("boundDigest", { digest: artifactDigest })} />}
+      {(!available.length || (artifactId && !bound)) && <small>{t("noPreview")}</small>}
+      {!!available.length && (
+        <>
+          <div className="cc-row">
+            {available.map((item) => {
+              const opened = previews.some(p => p.id === item.id);
+              // A third preview must not replace a version the reader is comparing.
+              const action = !board.writable || busy || (!opened && previews.length >= 2)
+                ? undefined
+                : () => opened ? close(item.id) : void open(item);
+              return (
+                <button type="button" key={item.id} className="cc-sub" aria-pressed={opened} disabled={!action} onClick={action}>
+                  {busy === item.id ? t("checking") : t(bound === item ? "openBound" : "openPreview", { title: item.title })}
+                </button>
+              );
+            })}
+          </div>
+          <small>{t(available.length > 1 ? "compareHint" : "fileHint")}</small>
+        </>
+      )}
+      {error && <small role="alert" className="cc-warn">{t("invalidPreview")}</small>}
+      {!!previews.length && (
+        <div className="cc-previews">
+          {previews.map(item => (
+            <figure key={item.id} className="cc-stack">
+              <figcaption><b>{item.title}</b></figcaption>
+              {item.mime === "text/plain"
+                ? <pre dir="auto">{item.content}</pre>
+                : item.mime === "text/html" || item.mime === PAGES_MIME
+                  ? <ArtifactReader desk={desk} entry={entry} preview={item} compact />
+                  : (
+                      <img
+                        src={`data:${item.mime};base64,${item.content}`}
+                        alt={item.title}
+                        onLoad={() => setLoaded(ids => [...ids, item.id])}
+                        onError={() => {
+                          close(item.id);
+                          setError(true);
+                        }}
+                      />
+                    )}
+              <RecordDetails text={t("digest", { digest: item.digest })} />
+            </figure>
+          ))}
+        </div>
+      )}
+    </section>
+  );
   return (
     <>
-      <section className="cc-stack cc-divider">
-        <h3>{t("files")}</h3>
-        {!entry.buildId?.trim() && <small>{t("noBuild")}</small>}
-        {artifactDigest && <RecordDetails text={t("boundDigest", { digest: artifactDigest })} />}
-        {(!available.length || (artifactId && !bound)) && <small>{t("noPreview")}</small>}
-        {!!available.length && (
-          <>
-            <div className="cc-row">
-              {available.map((item) => {
-                const opened = previews.some(p => p.id === item.id);
-                // A third preview must not replace a version the reader is comparing.
-                const action = !board.writable || busy || (!opened && previews.length >= 2)
-                  ? undefined
-                  : () => opened ? close(item.id) : void open(item);
-                return (
-                  <button type="button" key={item.id} className="cc-sub" aria-pressed={opened} disabled={!action} onClick={action}>
-                    {busy === item.id ? t("checking") : t(bound === item ? "openBound" : "openPreview", { title: item.title })}
-                  </button>
-                );
-              })}
-            </div>
-            <small>{t(available.length > 1 ? "compareHint" : "fileHint")}</small>
-          </>
-        )}
-        {error && <small role="alert" className="cc-warn">{t("invalidPreview")}</small>}
-        {!!previews.length && (
-          <div className="cc-previews">
-            {previews.map(item => (
-              <figure key={item.id} className="cc-stack">
-                <figcaption><b>{item.title}</b></figcaption>
-                {item.mime === "text/plain"
-                  ? <pre dir="auto">{item.content}</pre>
-                  : item.mime === "text/html"
-                    ? <ReportFrame title={item.title} html={item.content} />
-                    : (
-                        <img
-                          src={`data:${item.mime};base64,${item.content}`}
-                          alt={item.title}
-                          onLoad={() => setLoaded(ids => [...ids, item.id])}
-                          onError={() => {
-                            close(item.id);
-                            setError(true);
-                          }}
-                        />
-                      )}
-                <RecordDetails text={t("digest", { digest: item.digest })} />
-              </figure>
-            ))}
-          </div>
-        )}
-      </section>
+      {compact
+        ? !!available.length && (
+            <details className="cc-result-files">
+              <summary>{t("files")}</summary>
+              {files}
+            </details>
+          )
+        : files}
       {question
         ? (
             <div className="cc-stack">
@@ -194,7 +170,7 @@ export function WorkEvidence({ desk, entry, preview }: { desk: Desk; entry: Coun
             </div>
           )
         : entry.runId && entry.sessionId && ["accepted", "delivered", "verified", "rework", "failed"].includes(entry.status) && (
-          <Outcome entry={entry} board={board} previews={previews.filter(p => p.mime === "text/plain" || p.mime === "text/html" || loaded.includes(p.id))} />
+          <Outcome entry={entry} board={board} previews={previews.filter(p => p.mime === "text/plain" || p.mime === "text/html" || p.mime === PAGES_MIME || loaded.includes(p.id))} />
         )}
     </>
   );

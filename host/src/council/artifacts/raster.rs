@@ -167,7 +167,7 @@ fn png(bytes: &[u8]) -> Option<(u32, u32)> {
 
 // Walk all markers, including the gaps between progressive scans. A decoder
 // accepting a truncated stream or stopping at the first EOI is not a seal.
-fn jpeg(bytes: &[u8]) -> Option<(u32, u32)> {
+pub(super) fn jpeg(bytes: &[u8]) -> Option<(u32, u32)> {
     let mut rest = bytes.strip_prefix(&[0xff, 0xd8])?;
     let mut size = None;
     let mut scans = 0;

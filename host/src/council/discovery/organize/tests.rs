@@ -177,6 +177,18 @@ fn evidence(id: &str, name: &str, strong: bool) -> Evidence {
 }
 
 #[test]
+fn a_strong_model_vote_must_not_file_a_catch_all() {
+    let mut db = setup();
+    let catalog = projects(&db).unwrap();
+    mutate(&mut db, |tx| {
+        file(tx, &catalog, vec![evidence("one", "其他", true)])
+    })
+    .unwrap();
+    assert!(untouched(&db, "one").unwrap());
+    assert!(projects(&db).unwrap() == catalog);
+}
+
+#[test]
 fn startup_deferral_only_blocks_recreating_the_same_old_work() {
     let mut db = setup();
     db.execute_batch("UPDATE council_discovery SET generation='first',state='ready'")

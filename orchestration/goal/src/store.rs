@@ -799,7 +799,37 @@ pub struct AtomicClaimOutcome {
     pub stolen: bool,
 }
 
+// One hot ledger per Store: bounded across goals, never authoritative. Compare
+// the exact prefix, not mtime/length (restore and same-size edits are legal).
+#[derive(Default)]
+struct LedgerCache {
+    dir: PathBuf,
+    schema: String,
+    raw: String,
+    lines: usize,
+    seen: std::collections::HashMap<String, String>,
+    skipped: Vec<(usize, String)>,
+    events: Vec<StoredEvent>,
+    snapshot: Option<Box<Snapshot>>,
+}
+
+struct Snapshot {
+    seed: RegistryEntry,
+    goal: Goal,
+    folded: usize,
+    max_ts: Option<u64>,
+}
+
+// Advisory only: detached writers are observed through the file stamp too.
+static CHANGES: std::sync::LazyLock<tokio::sync::broadcast::Sender<PathBuf>> =
+    std::sync::LazyLock::new(|| tokio::sync::broadcast::channel(64).0);
+
+pub(crate) fn subscribe_changes() -> tokio::sync::broadcast::Receiver<PathBuf> {
+    CHANGES.subscribe()
+}
+
 pub struct Store {
+    cache: std::sync::Mutex<LedgerCache>,
     root: PathBuf,
     /// In-memory registry: goal_id → (objective, cwd).
     registry: Vec<RegistryEntry>,
@@ -877,7 +907,11 @@ impl Store {
         let root = PathBuf::from(root);
         fs::create_dir_all(&root)?;
         let registry = load_registry(&root)?;
-        Ok(Self { root, registry })
+        Ok(Self {
+            root,
+            registry,
+            cache: Default::default(),
+        })
     }
 
     pub fn goal_dir(&self, goal_id: &str) -> PathBuf {
@@ -975,6 +1009,7 @@ impl Store {
         append_event_locked(dir.join(EVENTS_FILE), &line, &event_id, |_| Ok(()))
             .context("append event")?;
         self.ensure_schema_stamp(&goal_id)?;
+        let _ = CHANGES.send(dir);
         Ok(event_id)
     }
 
@@ -1026,6 +1061,7 @@ impl Store {
             Ok(())
         })?;
         self.ensure_schema_stamp(&entry.goal_id)?;
+        let _ = CHANGES.send(dir);
         Ok(event_id)
     }
 
@@ -1229,17 +1265,45 @@ impl Store {
             })
         })();
         let _ = file.unlock();
+        if matches!(&result, Ok(outcome) if outcome.claimed) {
+            let _ = CHANGES.send(dir);
+        }
         result
     }
 
     /// The parsed ledger (G-3/G-6 read path): legacy lines are migrated
     /// in-memory to the current schema and get a content-derived id.
     pub fn events(&self, goal_id: &str) -> Result<Vec<StoredEvent>> {
+        Ok(self.ledger(goal_id)?.events.clone())
+    }
+
+    fn ledger(&self, goal_id: &str) -> Result<std::sync::MutexGuard<'_, LedgerCache>> {
         let dir = self.goal_dir(goal_id);
-        let from = self
+        let schema = self
             .goal_schema_version(goal_id)
             .unwrap_or_else(|| LEGACY_EVENT_STORE_SCHEMA_VERSION.to_string());
-        read_ledger(&dir, &from)
+        let text = read_ledger_text(&dir.join(EVENTS_FILE))?;
+        let mut cache = self.cache.lock().unwrap_or_else(|err| err.into_inner());
+        if cache.dir != dir
+            || cache.schema != schema
+            || !text.starts_with(&cache.raw)
+            || (text.len() != cache.raw.len() && !cache.raw.ends_with('\n'))
+        {
+            *cache = LedgerCache {
+                dir,
+                schema,
+                ..Default::default()
+            };
+        }
+        let suffix = &text[cache.raw.len()..];
+        if let Err(err) = cache.extend(suffix) {
+            // Never publish partial dedup/diagnostic state after a torn tail.
+            *cache = LedgerCache::default();
+            return Err(err);
+        }
+        cache.raw = text;
+        write_read_diagnostics(&cache.dir, &cache.skipped);
+        Ok(cache)
     }
 
     /// The goal's direction proposal ledger (exploration node): every
@@ -1321,41 +1385,7 @@ impl Store {
         if !path.exists() {
             return Ok(None);
         }
-        let mut goal = Goal::new(goal_id, &entry.objective, &entry.cwd);
-        // `created_at` comes from persisted data, never from this replay's clock
-        // (`Goal::new` stamps `now_epoch()`, which drifts on every read). Source
-        // precedence, most canonical first:
-        //   1. the ledger's `GoalStarted.ts` — `apply` stamps it over this seed
-        //      below, and the event is the canonical record of when the goal
-        //      was created;
-        //   2. the registry entry's `created_at` — seeded here, for ledgers
-        //      written before the `GoalStarted` fold restored it (a legacy goal
-        //      can have no `GoalStarted` event at all);
-        //   3. `Goal::new`'s `now_epoch()` — LAST RESORT ONLY, for a legacy goal
-        //      whose registry entry predates `created_at` too (0). It can only
-        //      be later than the real creation time, never earlier.
-        if entry.created_at > 0 {
-            goal.created_at = entry.created_at;
-        }
-        let from = self
-            .goal_schema_version(goal_id)
-            .unwrap_or_else(|| LEGACY_EVENT_STORE_SCHEMA_VERSION.to_string());
-        let ledger = read_ledger(&self.goal_dir(goal_id), &from).context("read ledger")?;
-        // P1-2②: stamp the decision-freshness read model — arbitration
-        // decisions compiled from this state carry the max ledger seq /
-        // newest event ts they were rebuilt against.
-        goal.decision_freshness = Some(crate::state::DecisionFreshness {
-            events_max_seq: ledger.len() as u64,
-            events_max_ts: ledger
-                .iter()
-                .map(|stored| event_ts(&stored.event))
-                .filter(|ts| *ts > 0)
-                .max(),
-            read_at: crate::state::now_epoch(),
-        });
-        for stored in ledger {
-            apply(&mut goal, stored.event);
-        }
+        let mut goal = self.ledger(goal_id).context("read ledger")?.project(entry);
         // Restore Next Action (active-state field kept alongside the ledger).
         let na_path = self.goal_dir(goal_id).join(NEXT_ACTION_FILE);
         if na_path.exists() {
@@ -1630,26 +1660,6 @@ pub fn read_diagnostics(dir: &Path) -> Option<serde_json::Value> {
     serde_json::from_str(&text).ok()
 }
 
-/// Read + parse the ledger, migrating legacy lines in-memory to the current
-/// schema (G-6 read path) and backfilling content-derived ids for lines that
-/// predate G-3. Identical duplicate ids are collapsed to the first occurrence
-/// (idempotent dedupe); conflicting duplicates fail closed.
-///
-/// O1: lines carrying an event `kind` this binary does not know (written by
-/// a newer binary) are SKIPPED with a warning recorded to
-/// [`READ_DIAGNOSTICS_FILE`] instead of hard-failing the whole ledger read;
-/// structural errors (missing fields / wrong types on a known kind) still
-/// fail closed.
-fn read_ledger(dir: &Path, from_schema: &str) -> Result<Vec<StoredEvent>> {
-    let path = dir.join(EVENTS_FILE);
-    if !path.exists() {
-        write_read_diagnostics(dir, &[]);
-        return Ok(vec![]);
-    }
-    let text = read_ledger_text(&path)?;
-    parse_ledger(dir, from_schema, &text)
-}
-
 /// Read the ledger file, tolerating the transient lock a concurrent appender
 /// holds over it.
 ///
@@ -1692,45 +1702,106 @@ fn retryable_read_lock(error: &std::io::Error) -> bool {
 }
 
 fn parse_ledger(dir: &Path, from_schema: &str, text: &str) -> Result<Vec<StoredEvent>> {
-    let mut seen: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-    let mut out: Vec<StoredEvent> = vec![];
-    let mut skipped: Vec<(usize, String)> = vec![];
-    for (line_number, line) in text.lines().filter(|l| !l.trim().is_empty()).enumerate() {
-        let mut value: serde_json::Value =
-            serde_json::from_str(line).context(format!("parse event line {}", line_number + 1))?;
-        crate::migration::migrate_event_line(&mut value, from_schema, EVENT_STORE_SCHEMA_VERSION)
-            .context(format!("migrate event line {}", line_number + 1))?;
-        let stored: StoredEvent = match serde_json::from_value(value.clone()) {
-            Ok(stored) => stored,
-            Err(err) => {
-                if let Some(kind) = is_unknown_kind_error(&value, &err) {
-                    skipped.push((line_number + 1, kind));
-                    continue;
-                }
-                return Err(anyhow::anyhow!(
-                    "parse event line {}: {err}",
-                    line_number + 1
-                ));
-            }
-        };
-        let id = stored.effective_id();
-        let fingerprint = event_fingerprint(
-            &serde_json::to_value(&stored.event).unwrap_or(serde_json::Value::Null),
-        );
-        if let Some(prior) = seen.get(&id) {
-            if prior != &fingerprint {
-                bail!(
-                    "conflicting event_id `{id}` at line {} (StateEventConflictError)",
-                    line_number + 1
-                );
-            }
-            continue; // identical duplicate — collapse
+    let mut cache = LedgerCache {
+        schema: from_schema.to_owned(),
+        ..Default::default()
+    };
+    cache.extend(text)?;
+    write_read_diagnostics(dir, &cache.skipped);
+    Ok(cache.events)
+}
+
+impl LedgerCache {
+    // Only fold ledger state. Next action, history and read time are volatile
+    // overlays added to a clone. Legacy zero creation time needs a fresh seed.
+    fn project(&mut self, entry: &RegistryEntry) -> Goal {
+        if self.snapshot.as_ref().is_some_and(|s| {
+            entry.created_at == 0
+                || s.seed.created_at != entry.created_at
+                || s.seed.objective != entry.objective
+                || s.seed.cwd != entry.cwd
+                || s.seed.goal_id != entry.goal_id
+        }) {
+            self.snapshot = None;
         }
-        seen.insert(id, fingerprint);
-        out.push(stored);
+        let snap = self.snapshot.get_or_insert_with(|| {
+            let mut goal = Goal::new(&entry.goal_id, &entry.objective, &entry.cwd);
+            if entry.created_at > 0 {
+                goal.created_at = entry.created_at;
+            }
+            Box::new(Snapshot {
+                seed: entry.clone(),
+                goal,
+                folded: 0,
+                max_ts: None,
+            })
+        });
+        for stored in &self.events[snap.folded..] {
+            let ts = event_ts(&stored.event);
+            if ts > 0 {
+                snap.max_ts = snap.max_ts.max(Some(ts));
+            }
+            apply(&mut snap.goal, stored.event.clone());
+        }
+        snap.folded = self.events.len();
+        let mut goal = snap.goal.clone();
+        goal.decision_freshness = Some(crate::state::DecisionFreshness {
+            events_max_seq: snap.folded as u64,
+            events_max_ts: snap.max_ts,
+            read_at: crate::state::now_epoch(),
+        });
+        goal
     }
-    write_read_diagnostics(dir, &skipped);
-    Ok(out)
+
+    // Both cold locked reads and warm reads use this parser. Keep duplicate
+    // fingerprints and unknown-kind line numbers across suffix boundaries;
+    // known malformed records and conflicting duplicates still fail closed.
+    fn extend(&mut self, text: &str) -> Result<()> {
+        let from_schema = &self.schema;
+        let skipped = &mut self.skipped;
+        let seen = &mut self.seen;
+        for line in text.lines().filter(|l| !l.trim().is_empty()) {
+            let line_number = self.lines;
+            self.lines += 1;
+            let mut value: serde_json::Value = serde_json::from_str(line)
+                .context(format!("parse event line {}", line_number + 1))?;
+            crate::migration::migrate_event_line(
+                &mut value,
+                from_schema,
+                EVENT_STORE_SCHEMA_VERSION,
+            )
+            .context(format!("migrate event line {}", line_number + 1))?;
+            let stored: StoredEvent = match serde_json::from_value(value.clone()) {
+                Ok(stored) => stored,
+                Err(err) => {
+                    if let Some(kind) = is_unknown_kind_error(&value, &err) {
+                        skipped.push((line_number + 1, kind));
+                        continue;
+                    }
+                    return Err(anyhow::anyhow!(
+                        "parse event line {}: {err}",
+                        line_number + 1
+                    ));
+                }
+            };
+            let id = stored.effective_id();
+            let fingerprint = event_fingerprint(
+                &serde_json::to_value(&stored.event).unwrap_or(serde_json::Value::Null),
+            );
+            if let Some(prior) = seen.get(&id) {
+                if prior != &fingerprint {
+                    bail!(
+                        "conflicting event_id `{id}` at line {} (StateEventConflictError)",
+                        line_number + 1
+                    );
+                }
+                continue; // identical duplicate — collapse
+            }
+            seen.insert(id, fingerprint);
+            self.events.push(stored);
+        }
+        Ok(())
+    }
 }
 
 /// Ledger integrity report (G-3 `store verify`).
@@ -2564,5 +2635,107 @@ pub(crate) mod write_fault {
                     .map(str::to_string)
             })
             .unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod incremental_tests {
+    use super::*;
+
+    fn projection(store: &Store) -> serde_json::Value {
+        let mut goal = store.replay("g").unwrap().unwrap();
+        goal.decision_freshness.as_mut().unwrap().read_at = 0;
+        serde_json::to_value(goal).unwrap()
+    }
+
+    #[test]
+    fn incremental_replay_matches_cold_with_external_appends_and_live_overlays() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_str().unwrap();
+        let mut store = Store::open(root).unwrap();
+        store.register(&Goal::new("g", "objective", ".")).unwrap();
+        store
+            .append(Event::GoalStarted {
+                goal_id: "g".into(),
+                ts: 42,
+            })
+            .unwrap();
+        assert_eq!(store.replay("g").unwrap().unwrap().created_at, 42);
+        let mut writer = Store::open(root).unwrap();
+        for n in 1..=3 {
+            let id = format!("t{n}");
+            writer
+                .append(Event::TodoAdded {
+                    goal_id: "g".into(),
+                    todo: Todo::advancement(&id, "work"),
+                    ts: n,
+                })
+                .unwrap();
+            writer.set_next_action("g", &id).unwrap();
+            assert_eq!(store.events("g").unwrap().len(), n as usize + 1);
+            // Reading events extends the parser but does not rebuild the snapshot.
+            assert_eq!(
+                store
+                    .cache
+                    .lock()
+                    .unwrap()
+                    .snapshot
+                    .as_ref()
+                    .unwrap()
+                    .folded,
+                n as usize
+            );
+            assert_eq!(projection(&store), projection(&Store::open(root).unwrap()));
+            let goal = store.replay("g").unwrap().unwrap();
+            assert_eq!(goal.next_action.as_deref(), Some(id.as_str()));
+            assert_eq!(goal.next_index as u64, n);
+            assert_eq!(goal.decision_freshness.unwrap().events_max_ts, Some(42));
+        }
+        fs::remove_file(store.goal_dir("g").join(NEXT_ACTION_FILE)).unwrap();
+        assert!(store.replay("g").unwrap().unwrap().next_action.is_none());
+    }
+
+    #[test]
+    fn incremental_legacy_invalidation_diagnostics_and_conflicts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut store = Store::open(tmp.path().to_str().unwrap()).unwrap();
+        store.register(&Goal::new("g", "test", ".")).unwrap();
+        let dir = store.ensure_goal_dir("g").unwrap();
+        let path = dir.join(EVENTS_FILE);
+        let legacy = r#"{"kind":"goal_started","goal_id":"g","ts":11}"#;
+        fs::write(&path, format!("{legacy}\n")).unwrap();
+        assert!(!store.events("g").unwrap()[0].event_id.is_empty());
+        assert_eq!(store.replay("g").unwrap().unwrap().created_at, 11);
+        let prefix = format!("{legacy}\n\n{{\"kind\":\"future_kind\"}}\n{legacy}\n");
+        fs::write(&path, &prefix).unwrap();
+        assert_eq!(store.events("g").unwrap().len(), 1);
+        assert_eq!(
+            read_diagnostics(&dir).unwrap()["skipped_lines"],
+            serde_json::json!([2])
+        );
+        let line = r#"{"kind":"goal_started","goal_id":"g","ts":23,"event_id":"same"}"#;
+        fs::write(&path, format!("{prefix}{line}\n")).unwrap();
+        assert_eq!(store.replay("g").unwrap().unwrap().created_at, 23);
+        fs::write(
+            &path,
+            format!("{prefix}{line}\n{}\n", line.replace("23", "24")),
+        )
+        .unwrap();
+        assert!(store
+            .events("g")
+            .unwrap_err()
+            .to_string()
+            .contains("StateEventConflictError"));
+        fs::write(&path, legacy).unwrap();
+        assert_eq!(store.replay("g").unwrap().unwrap().created_at, 11);
+        assert!(read_diagnostics(&dir).is_none());
+        fs::write(&path, legacy.replace("11", "55")).unwrap();
+        assert_eq!(store.replay("g").unwrap().unwrap().created_at, 55);
+        fs::write(&path, format!("{legacy}{line}")).unwrap();
+        assert!(store.events("g").is_err());
+        fs::write(&path, legacy).unwrap();
+        assert!(!store.events("g").unwrap()[0].event_id.is_empty());
+        store.ensure_schema_stamp("g").unwrap();
+        assert!(store.events("g").unwrap()[0].event_id.is_empty());
     }
 }

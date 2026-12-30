@@ -1720,3 +1720,93 @@ fn cli_result_helper_passthrough() {
     assert!(cli(&["version"]).is_ok());
     let _ = cr;
 }
+
+#[test]
+fn relay_drives_only_authorized_tasks_and_delivers_peer_notes() {
+    let cr = cli_root();
+    let (_rt, shared) = mock_env(MockState {
+        events: [
+            completed_events("mock-run-1"),
+            completed_events("mock-run-2"),
+        ]
+        .concat(),
+        ..Default::default()
+    });
+    let goal = init_goal(&cr, "relay fixture");
+    let first = first_todo_id(&cr.root, &goal);
+    cli_ok(&[
+        "todo",
+        "complete",
+        "--goal",
+        &goal,
+        "--todo-id",
+        &first,
+        "--evidence",
+        "checked",
+        "--no-follow-up",
+    ]);
+    cli_ok(&["authority", "set", "--goal", &goal, "--write-scope", "src"]);
+    cli_ok(&["agent", "register", "--goal", &goal, "--agent-id", "a"]);
+    cli_ok(&[
+        "todo",
+        "add",
+        "--goal",
+        &goal,
+        "--text",
+        "authorized slice",
+        "--required-write-scope",
+        "src/a",
+        "--owner",
+        "a",
+    ]);
+    let id = common::todo_id_by_text(&cr.root, &goal, "authorized slice");
+    cli_ok(&[
+        "todo",
+        "add",
+        "--goal",
+        &goal,
+        "--text",
+        "dependent slice",
+        "--required-write-scope",
+        "src/b",
+        "--owner",
+        "a",
+        "--blocks",
+        &id,
+    ]);
+    let dependent = common::todo_id_by_text(&cr.root, &goal, "dependent slice");
+    let other = add_todo(&cr, &goal, "unrelated task");
+    cli_ok(&[
+        "report",
+        "--goal",
+        &goal,
+        "--agent-id",
+        "b",
+        "--to",
+        "a",
+        "--message",
+        "peer-note-fixture",
+    ]);
+    cli_ok(&[
+        "scheduler",
+        "relay",
+        "--goal",
+        &goal,
+        "--agents",
+        "a",
+        "--todos",
+        &format!("{id},{dependent}"),
+        "--max-parallel",
+        "1",
+        "--max-turns",
+        "2",
+        "--execute",
+    ]);
+    let state = open_store(&cr).replay(&goal).unwrap().unwrap();
+    assert_eq!(state.todo(&id).unwrap().status, TodoStatus::Done);
+    assert_eq!(state.todo(&other).unwrap().status, TodoStatus::Open);
+    assert_eq!(state.todo(&dependent).unwrap().status, TodoStatus::Done);
+    let calls = shared.lock().unwrap().prompt_messages.clone();
+    assert_eq!(calls.len(), 2);
+    assert!(calls[0].contains("peer-note-fixture"));
+}
