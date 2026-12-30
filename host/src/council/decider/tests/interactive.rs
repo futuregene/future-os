@@ -72,7 +72,8 @@ async fn slow_intake_asks_the_selected_lead_once_with_the_same_bounded_candidate
             assert!(
                 !input.to_string().contains("private") && !input.to_string().contains("secret")
             );
-            let answer = json!({"answers":{"q0":{"probabilities":{"o0":0,"o1":1,"o2":0,"abstain":0}},"q1":{"probabilities":{"o0":1,"o1":0,"abstain":0}}}});
+            let answer =
+                json!({"q0":{"o0":0,"o1":1,"o2":0,"abstain":0},"q1":{"o0":1,"o1":0,"abstain":0}});
             respond(&mut socket, completion(&answer.to_string())).await;
         }
     );
@@ -178,10 +179,10 @@ async fn late_decider_and_malformed_or_stale_backups_cannot_retarget_work() {
     db.execute("UPDATE council_chat_settings SET model=''", [])
         .unwrap();
     for (i, content) in [
-        r#"{"answers":{"q0":{"probabilities":{"o0":0,"o1":1,"abstain":0}}}}"#,
-        r#"{"answers":{"q0":{"probabilities":{"o0":0.45,"o1":0.55,"abstain":0}}}}"#,
-        r#"{"answers":{"q0":{"probabilities":{"o0":0,"other":1,"abstain":0}}}}"#,
-        r#"{"answers":{"q0":{"probabilities":{"o0":0,"o1":1,"abstain":0}}}}"#,
+        r#"{"q0":{"o0":0,"o1":1,"abstain":0}}"#,
+        r#"{"q0":{"o0":0.45,"o1":0.55,"abstain":0}}"#,
+        r#"{"q0":{"o0":0,"other":1,"abstain":0}}"#,
+        r#"{"q0":{"o0":0,"o1":1,"abstain":0}}"#,
     ]
     .into_iter()
     .enumerate()
