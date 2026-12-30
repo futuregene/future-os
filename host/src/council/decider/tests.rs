@@ -276,6 +276,10 @@ async fn errors_and_oversized_responses_are_never_retried_or_echoed() {
 
 // The general mock does not expose headers or hold a response for revocation.
 async fn incoming(listener: &TcpListener, request: &str) -> TcpStream {
+    incoming_body(listener, request).await.0
+}
+
+async fn incoming_body(listener: &TcpListener, request: &str) -> (TcpStream, Value) {
     tokio::time::timeout(Duration::from_secs(10), async {
         let (stream, _) = listener.accept().await.unwrap();
         let mut socket = BufReader::new(stream);
@@ -293,13 +297,17 @@ async fn incoming(listener: &TcpListener, request: &str) -> TcpStream {
             headers.insert(k.to_ascii_lowercase(), v.trim().to_string());
         }
         assert_eq!(headers["authorization"], "Bearer mock-bearer");
+        let mut body = Value::Null;
         if request.starts_with("POST") {
             assert_eq!(headers["content-type"], "application/json");
-            assert!(uuid::Uuid::parse_str(&headers["idempotency-key"]).is_ok());
+            if request.contains(PATH) {
+                assert!(uuid::Uuid::parse_str(&headers["idempotency-key"]).is_ok());
+            }
             let mut bytes = vec![0; headers["content-length"].parse().unwrap()];
             socket.read_exact(&mut bytes).await.unwrap();
+            body = serde_json::from_slice(&bytes).unwrap();
         }
-        socket.into_inner()
+        (socket.into_inner(), body)
     })
     .await
     .unwrap()
@@ -313,6 +321,8 @@ async fn respond(socket: &mut TcpStream, value: Value) {
     );
     socket.write_all(wire.as_bytes()).await.unwrap();
 }
+
+mod interactive;
 
 #[tokio::test]
 async fn credentials_stay_at_the_origin_and_a_revoked_in_flight_answer_is_discarded() {

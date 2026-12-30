@@ -64,7 +64,7 @@ pub(super) struct Verdict {
     pub topic: Option<String>,
 }
 
-pub(super) fn allowed_model(model: &str) -> bool {
+pub(in crate::council) fn allowed_model(model: &str) -> bool {
     let Some(id) = model.strip_prefix("future/") else {
         return false;
     };

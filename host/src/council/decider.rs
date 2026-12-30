@@ -5,6 +5,8 @@ use serde::{de, Deserialize, Deserializer};
 use serde_json::{json, Map, Value};
 use std::{collections::BTreeMap, net::IpAddr, time::Duration};
 
+mod interactive;
+pub(super) use interactive::{advise, deadline};
 #[cfg(test)]
 mod tests;
 
@@ -118,13 +120,20 @@ pub(super) async fn ask(
     }
     let bytes = body(state, questions)?;
     let (platform, key) = who.platform_auth()?;
-    let client = future_http::client_builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .retry(reqwest::retry::never())
-        .timeout(Duration::from_secs(20))
-        .build()
-        .map_err(|_| ERROR)?;
+    // Reuse connections, not credentials. The endpoint, bearer and request
+    // ID below always belong to this request's verified account.
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    if CLIENT.get().is_none() {
+        let client = future_http::client_builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .timeout(Duration::from_secs(20))
+            .build()
+            .map_err(|_| ERROR)?;
+        let _ = CLIENT.set(client);
+    }
+    let client = CLIENT.get().ok_or(ERROR)?;
     let request = client
         .post(endpoint(&platform)?)
         .bearer_auth(key)

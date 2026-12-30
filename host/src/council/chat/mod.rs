@@ -6,6 +6,7 @@ use rusqlite::{params, OptionalExtension};
 use uuid::Uuid;
 
 mod bot;
+pub(super) use bot::future_body;
 mod context;
 mod handoff;
 mod quick;
@@ -59,7 +60,7 @@ pub(super) async fn history(who: &Account, req: Value, local: bool) -> Result<Va
     Ok(result)
 }
 
-fn settings(db: &Connection) -> Result<(String, i64)> {
+pub(super) fn settings(db: &Connection) -> Result<(String, i64)> {
     db.query_row(
         "SELECT model,revision FROM council_chat_settings WHERE singleton=1",
         [],

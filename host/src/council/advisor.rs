@@ -31,6 +31,7 @@ fn candidate<'a>(row: &'a Value, key: &str) -> Option<Candidate<'a>> {
 }
 
 async fn pick<'a>(
+    until: tokio::time::Instant,
     who: &Account,
     revision: i64,
     req: &Value,
@@ -40,7 +41,8 @@ async fn pick<'a>(
     // Don't turn a partial list or an indistinguishable pair into a tie-break
     // by catalogue order. Even a single destination needs a positive vote.
     let mut seen = HashSet::new();
-    if !(1..=MAX_OPTIONS).contains(&candidates.len())
+    if tokio::time::Instant::now() >= until
+        || !(1..=MAX_OPTIONS).contains(&candidates.len())
         || candidates
             .iter()
             .any(|(_, label)| !seen.insert(label.to_lowercase()))
@@ -61,14 +63,7 @@ async fn pick<'a>(
         instruction: instruction.to_owned(),
         options,
     };
-    // Interactive suggestions must finish within a client's request window,
-    // including when project, conversation and model all need a decision.
-    let answer = tokio::time::timeout(
-        std::time::Duration::from_secs(3),
-        decider::ask(who, revision, state, &[question]),
-    )
-    .await
-    .map_err(|_| "COUNCIL_DECIDER_UNAVAILABLE")??;
+    let answer = decider::advise(until, who, revision, state, &[question]).await?;
     Ok(answer
         .into_iter()
         .next()
@@ -163,6 +158,16 @@ pub(super) async fn choose_model(
     req: &Value,
     options: &[String],
 ) -> Result<Option<String>> {
+    choose_before(decider::deadline(), who, revision, req, options).await
+}
+
+async fn choose_before(
+    until: tokio::time::Instant,
+    who: &Account,
+    revision: i64,
+    req: &Value,
+    options: &[String],
+) -> Result<Option<String>> {
     if req.get("sessionId").is_some()
         || req.get("model").is_some()
         || !(2..=MAX_OPTIONS).contains(&options.len())
@@ -181,12 +186,12 @@ pub(super) async fn choose_model(
     if candidates.len() < 2 {
         return Ok(None);
     }
-    Ok(pick(who, revision, req, MODEL, candidates)
+    Ok(pick(until, who, revision, req, MODEL, candidates)
         .await?
         .map(str::to_owned))
 }
 
-// One request per explicit submission. Never let a classifier supply a
+// One decision per explicit submission. Never let a classifier supply a
 // session, a workspace, new instructions, or a grant to use tools.
 pub(super) async fn automatic(
     who: &Account,
@@ -268,11 +273,7 @@ pub(super) async fn automatic(
             .collect::<Vec<_>>()
             .into();
     }
-    let Ok(Ok(answer)) = tokio::time::timeout(
-        std::time::Duration::from_secs(4),
-        decider::ask(who, revision, state, &questions),
-    )
-    .await
+    let Ok(answer) = decider::advise(decider::deadline(), who, revision, state, &questions).await
     else {
         return Ok(());
     };
@@ -312,13 +313,25 @@ pub(super) async fn refine(
     let no_refs = req
         .get("references")
         .is_none_or(|v| v.as_array().is_some_and(Vec::is_empty));
+    // A single suggestion can refine project, conversation and model. They
+    // share one deadline: never stack three waits or multiple backups.
+    let until = decider::deadline();
     let mut next = suggestion.clone();
     if no_refs
         && req.get("projectId").is_none()
         && next.get("projectId").is_none()
         && matches!(next["reason"].as_str(), Some("none" | "ambiguous"))
     {
-        if let Some(id) = pick(who, revision, req, PROJECT, projects(view, suggestion)).await? {
+        if let Some(id) = pick(
+            until,
+            who,
+            revision,
+            req,
+            PROJECT,
+            projects(view, suggestion),
+        )
+        .await?
+        {
             next["projectId"] = id.into();
             next["alternatives"] = json!([]);
         }
@@ -335,13 +348,24 @@ pub(super) async fn refine(
     if let Some(p) =
         project.filter(|_| no_refs && req.get("model").is_none() && req.get("cwd").is_none())
     {
-        if let Some(id) = pick(who, revision, req, SESSION, sessions(view, p, limited)).await? {
+        if let Some(id) = pick(
+            until,
+            who,
+            revision,
+            req,
+            SESSION,
+            sessions(view, p, limited),
+        )
+        .await?
+        {
             next["sessionId"] = id.into();
             next.as_object_mut().ok_or(STORAGE)?.remove("model");
         }
     }
     if next.get("sessionId").is_none() {
-        if let Some(model) = choose_model(who, revision, req, &models(req, view, limited)).await? {
+        if let Some(model) =
+            choose_before(until, who, revision, req, &models(req, view, limited)).await?
+        {
             next["model"] = model.into();
         }
     }

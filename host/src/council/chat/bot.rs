@@ -141,7 +141,7 @@ fn decode(raw: &str, id: &str, cards: &[Value]) -> Result<(String, Vec<Value>)> 
     Ok((text.to_owned(), selected))
 }
 
-pub(super) fn future_body(name: &str, content: &str) -> Value {
+pub(in crate::council) fn future_body(name: &str, content: &str) -> Value {
     let mut body = json!({"model":name,"stream":false,"messages":[
         {"role":"system","content":SYSTEM}, {"role":"user","content":content}
     ]});
