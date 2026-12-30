@@ -230,13 +230,19 @@ pub(super) async fn send(who: &Account, req: Value) -> Result<(Value, Option<Tur
         let clarification = if req["routing"] == true && review.is_none() {
             scheduler::clarification(tx, &id)?
         } else { None };
-        let automatic = req["automatic"] == true && !handoff::discussion_only(&text)
-            && !handoff::needs_confirmation(&text)
+        let actionable = req["automatic"] == true && !handoff::discussion_only(&text);
+        let notice = if actionable && review.is_none() {
+            handoff::approval_notice(&text)
+        } else { None };
+        let automatic = actionable && notice.is_none() && !handoff::needs_confirmation(&text)
             && !clarification.as_deref().is_some_and(handoff::needs_confirmation)
             && !review.as_ref().is_some_and(|r| r["mode"] == "ask" || r["notes"].as_array().is_some_and(|notes| {
                 notes.iter().any(|note| note["comment"].as_str().is_some_and(handoff::needs_confirmation))
             }));
         let mut input=json!({"id":id,"text":text,"quotes":quotes,"recent":recent,"automatic":automatic,"fixedProject":project.is_some()});
+        if let Some(notice) = notice {
+            input["approvalNotice"] = notice.into();
+        }
         if req["routing"] == true {
             input["routing"] = true.into();
             if let Some(review) = review {
@@ -321,7 +327,9 @@ pub(super) fn launch(who: Account, mut turn: Turn, view: Option<&Value>) {
         let started = std::time::Instant::now();
         let mut stage = "model";
         let mut clarifying = false;
-        let mut result = if routing {
+        let mut result = if let Some(notice) = turn.input["approvalNotice"].as_str() {
+            Ok(Ok(bot::Outcome::Reply(notice.to_owned(), vec![])))
+        } else if routing {
             use scheduler::Decision;
             let decision = tokio::time::timeout(
                 Duration::from_secs(120),

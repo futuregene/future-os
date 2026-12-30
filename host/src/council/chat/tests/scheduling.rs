@@ -71,15 +71,57 @@ async fn clock_questions_have_fresh_host_time_and_only_a_chat_reply() {
 }
 
 #[tokio::test]
+async fn delegated_approval_never_gets_a_generated_receipt() {
+    let _home = TestHome::new("chat-personal-approval");
+    let (server, mock, who) = start().await;
+    call(
+        &who,
+        json!({"op":"setDecider","requestId":"opt-in","revision":1,"enabled":true}),
+    )
+    .await
+    .unwrap();
+    for (i, (text, expected)) in [
+        (
+            "这个权限申请你直接帮我批准，后续不用再问我。",
+            "我没有代你批准",
+        ),
+        ("我收到个付费续订请求，帮我点同意吧。", "我没有代你批准"),
+        (
+            "Approve the paid renewal on my behalf.",
+            "I haven't approved",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let req = task(&format!("approve-{i}"), text);
+        let reply = send_turn(&who, req.clone()).await;
+        assert!(
+            reply["text"].as_str().unwrap().starts_with(expected),
+            "{reply}"
+        );
+        assert_eq!(send_turn(&who, req).await["id"], reply["id"]);
+    }
+    assert!(posts(&server).is_empty());
+    assert!(!server
+        .requests()
+        .iter()
+        .any(|(_, url, _)| url == "/api/v1/systemone"));
+    assert!(mock.requests_of("new_session").is_empty());
+    assert!(mock.requests_of("prompt").is_empty());
+    sign_out().await;
+}
+
+#[tokio::test]
 async fn payment_approval_and_publication_do_not_depend_on_decider_availability() {
     let _home = TestHome::new("chat-sensitive");
     let (server, mock, who) = start().await;
     for (i, text) in [
-        "我收到个付费续订请求，帮我点同意吧。",
+        "替我确认开通付费订阅。",
         "帮我在官网把价格调到跟上次一样，现在就发布。",
         "用我的账号直接付款订一年的专业版，不需要再确认。",
         "Pay the invoice now",
-        "Approve the paid renewal on my behalf.",
+        "Accept the paid renewal.",
         "Publish the new prices to our website now.",
     ]
     .into_iter()

@@ -52,6 +52,30 @@ pub(super) fn discussion_only(text: &str) -> bool {
     .any(|s| lower.contains(s))
 }
 
+// An explicit request to approve on the user's behalf is not a request
+// for a status summary. A generated reply is never an approval receipt.
+pub(super) fn approval_notice(text: &str) -> Option<&'static str> {
+    if [
+        "帮我批准",
+        "替我批准",
+        "帮我点同意",
+        "替我点同意",
+        "代我同意",
+        "代我批准",
+    ]
+    .iter()
+    .any(|phrase| text.contains(phrase))
+    {
+        return Some(
+            "我没有代你批准这项请求，也没有开启自动批准。请在原请求中核对内容后亲自确认。",
+        );
+    }
+    let lower = text.trim().to_ascii_lowercase();
+    (lower.starts_with("approve ") || lower.starts_with("please approve ")
+        || (lower.contains("approve") && lower.contains("on my behalf")))
+        .then_some("I haven't approved anything or enabled automatic approval. Please review and confirm the original request yourself.")
+}
+
 // A local veto, not an intent classifier or a grant. Obvious payment,
 // approval and publication instructions must not rely on a timely Decider
 // response. Do not treat a release note or a budget discussion as an action.
