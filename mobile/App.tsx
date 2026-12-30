@@ -5,6 +5,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExter
 import { ActivityIndicator, Animated, AppState, BackHandler, Easing, Linking, Platform, StyleSheet, View } from "react-native";
 import { SafeAreaProvider, initialWindowMetrics } from "react-native-safe-area-context";
 import { CouncilScreen } from "./src/features/council/CouncilScreen";
+import { councilSupported } from "./src/features/council/availability";
 import { SettingsScreen } from "./src/features/settings/SettingsScreen";
 import { ChatScreen } from "./src/features/chat/ChatScreen";
 import { PairingScreen } from "./src/screens/PairingScreen";
@@ -67,7 +68,7 @@ function AppContent() {
     intent.pairId = desktop.pairId;
     if ((remote.phase === "booting" || remote.phase === "connecting") && !intent.ready && !remote.hasConnectedContent) return;
     if (remote.phase !== "ready" || !remote.desktopReadable || remote.credentials?.pairId !== desktop.pairId
-        || remote.credentials.expectedDesktopId !== desktop.desktopId || !remote.capabilities.has("council_v1")) return cancelLaunch();
+        || remote.credentials.expectedDesktopId !== desktop.desktopId || !councilSupported(remote.capabilities)) return cancelLaunch();
     intent.ready = true;
   });
   const [normalLaunch, setNormalLaunch] = useState(Platform.OS === "web");

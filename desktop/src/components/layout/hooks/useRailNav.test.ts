@@ -2,7 +2,7 @@
 import { act } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { renderHook } from "../../../test/renderHook";
-import { DEFAULT_RAIL_NAV, moveRailNavEntry, normalizeRailNav, RAIL_NAV_STORAGE_KEY, useRailNav } from "./useRailNav";
+import { DEFAULT_RAIL_NAV, moveRailNavEntry, moveVisibleRailNavEntry, normalizeRailNav, RAIL_NAV_STORAGE_KEY, useRailNav } from "./useRailNav";
 
 beforeEach(() => {
   localStorage.clear();
@@ -131,6 +131,17 @@ describe("rail nav normalization", () => {
   it("returns the default order for a non-array value", () => {
     expect(normalizeRailNav("models,skills")).toEqual(DEFAULT_RAIL_NAV);
     expect(normalizeRailNav(null)).toEqual(DEFAULT_RAIL_NAV);
+  });
+
+  it("moves only among the entries a page shows, keeping hidden rows in their slots", () => {
+    const entries = normalizeRailNav(null);
+    const visible = ["models", "skills", "tasks", "apps", "remote"] as const;
+    expect(moveVisibleRailNavEntry(entries, visible, "skills", -1).map(entry => entry.id))
+      .toEqual(["council", "skills", "models", "tasks", "apps", "remote"]);
+    expect(moveVisibleRailNavEntry(entries, visible, "models", -1).map(entry => entry.id))
+      .toEqual(entries.map(entry => entry.id));
+    expect(moveVisibleRailNavEntry(entries, visible, "remote", 1).map(entry => entry.id))
+      .toEqual(entries.map(entry => entry.id));
   });
 
   it("returns a copy from a no-op move", () => {

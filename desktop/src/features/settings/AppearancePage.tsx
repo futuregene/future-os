@@ -7,6 +7,7 @@ import { useTranslation } from "react-i18next";
 import { useRailNav } from "../../components/layout/hooks/useRailNav";
 import { Select } from "../../components/ui/Select";
 import { getLanguagePreference, LANGUAGE_LABELS, LANGUAGE_PREFERENCES, setLanguage } from "../../i18n";
+import { useBuildInfo } from "../../integrations/tauri/useBuildInfo";
 import { cn } from "../../lib/cn";
 import { FONT_SIZES, setFontSize, useFontSize } from "../../lib/fontSize";
 import { setThemeMode, THEME_MODES, useThemeMode } from "../../lib/theme";
@@ -30,6 +31,12 @@ export function AppearancePage({ bellOnComplete, onToggleBellOnComplete }: {
   const themeMode = useThemeMode();
   const fontSize = useFontSize();
   const railNav = useRailNav();
+  const build = useBuildInfo();
+  const isTestBuild = build.data?.isRelease === false;
+  // Council still ships only on test builds, so release builds hide its row
+  // here (and its settings page) until it is announced.
+  const visibleEntries = isTestBuild ? railNav.entries : railNav.entries.filter(entry => entry.id !== "council");
+  const visibleIds = visibleEntries.map(entry => entry.id);
 
   const railEntryLabel = (id: RailNavEntryId) => id === "council" ? t("council:brand") : tLayout(`activityRail.${id}`);
 
@@ -121,7 +128,7 @@ export function AppearancePage({ bellOnComplete, onToggleBellOnComplete }: {
               {t("railNav.fixed")}
             </span>
           </SettingsRow>
-          {railNav.entries.map((entry, index) => {
+          {visibleEntries.map((entry, index) => {
             const label = railEntryLabel(entry.id);
             return (
               <SettingsRow
@@ -139,13 +146,13 @@ export function AppearancePage({ bellOnComplete, onToggleBellOnComplete }: {
                     disabled={index === 0}
                     icon={ChevronUp}
                     label={t("railNav.moveUp", { name: label })}
-                    onClick={() => railNav.move(entry.id, -1)}
+                    onClick={() => railNav.move(entry.id, -1, visibleIds)}
                   />
                   <RailNavMoveButton
-                    disabled={index === railNav.entries.length - 1}
+                    disabled={index === visibleEntries.length - 1}
                     icon={ChevronDown}
                     label={t("railNav.moveDown", { name: label })}
-                    onClick={() => railNav.move(entry.id, 1)}
+                    onClick={() => railNav.move(entry.id, 1, visibleIds)}
                   />
                 </div>
               </SettingsRow>

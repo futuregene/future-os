@@ -9,6 +9,14 @@ import { SessionModesControl } from "./SessionModesControl";
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ i18n: { language: "zh" } }) }));
 vi.mock("../../../integrations/tauri/invoke", () => ({ invokeCommand: vi.fn() }));
 
+const mocks = vi.hoisted(() => ({
+  buildInfo: { version: "0.0.2-130+nightly", isRelease: false } as { version: string; isRelease: boolean } | null,
+}));
+
+vi.mock("../../../integrations/tauri/useBuildInfo", () => ({
+  useBuildInfo: () => ({ data: mocks.buildInfo }),
+}));
+
 const invoke = vi.mocked(invokeCommand);
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -23,6 +31,7 @@ beforeEach(() => {
   document.body.append(container);
   root = createRoot(container);
   invoke.mockReset();
+  mocks.buildInfo = { version: "0.0.2-130+nightly", isRelease: false };
 });
 
 afterEach(() => {
@@ -77,6 +86,31 @@ it("offers collaboration before Computer Use and no Persistent Mode entry", asyn
   expect(container.textContent).not.toContain("持续执行");
   expect(invoke.mock.calls.filter(([command]) => command === "persistent_get")).toHaveLength(0);
   expect(invoke.mock.calls.filter(([command]) => command === "persistent_control")).toHaveLength(0);
+});
+
+it("hides collaboration on a release build and never probes the session for it", async () => {
+  mocks.buildInfo = { version: "2.3.0", isRelease: true };
+  await render();
+  await openMenu();
+  expect(container.textContent).not.toContain("多智能体协作");
+  expect(container.textContent).toContain("Computer Use");
+  expect(container.querySelectorAll("button[role='switch']")).toHaveLength(1);
+  expect(trigger().getAttribute("aria-label")).not.toContain("多智能体协作");
+  expect(invoke.mock.calls.filter(([command]) => command === "session_multi_agent")).toHaveLength(0);
+});
+
+it("hides collaboration until the build info resolves", async () => {
+  mocks.buildInfo = null;
+  await render();
+  await openMenu();
+  expect(container.textContent).not.toContain("多智能体协作");
+  expect(invoke.mock.calls.filter(([command]) => command === "session_multi_agent")).toHaveLength(0);
+});
+
+it("renders nothing on a release build when Computer Use is also unavailable", async () => {
+  mocks.buildInfo = { version: "2.3.0", isRelease: true };
+  await render({ cua: { enabled: true, globalEnabled: false, effective: false } });
+  expect(container.querySelector("[data-testid='session-modes']")).toBeNull();
 });
 
 it("turns Computer Use on explicitly from the menu and keeps it open", async () => {
@@ -161,13 +195,15 @@ describe("new conversation draft mode", () => {
         return { enabled: globalEnabled };
       throw new Error(`unexpected command ${command}`);
     });
-    const draft = { enabled, modelSupportsImages, onChange, onMultiAgentChange: vi.fn() };
+    const onMultiAgentChange = vi.fn();
+    const draft = { enabled, modelSupportsImages, onChange, onMultiAgentChange };
     await act(async () => {
       root.render(<SessionModesControl draft={draft} />);
       await Promise.resolve();
     });
     return {
       onChange,
+      onMultiAgentChange,
       rerender: async (next: { enabled?: boolean; globalEnabled?: boolean; modelSupportsImages?: boolean }) => {
         if (next.globalEnabled !== undefined) {
           invoke.mockImplementationOnce(async () => ({ enabled: next.globalEnabled }));
@@ -251,6 +287,31 @@ describe("new conversation draft mode", () => {
     await openMenu();
     expect(container.textContent).not.toContain("Computer Use");
     expect(container.textContent).toContain("多智能体协作");
+  });
+
+  it("hides collaboration on a release build and withdraws a hidden draft opt-in", async () => {
+    mocks.buildInfo = { version: "2.3.0", isRelease: true };
+    const { onMultiAgentChange } = await renderDraft();
+    await openMenu();
+    expect(container.textContent).not.toContain("多智能体协作");
+    expect(container.querySelectorAll("button[role='switch']")).toHaveLength(1);
+
+    const onClear = vi.fn();
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "get_computer_use_setting")
+        return { enabled: true };
+      throw new Error(`unexpected command ${command}`);
+    });
+    await act(async () => {
+      root.render(
+        <SessionModesControl
+          draft={{ enabled: false, modelSupportsImages: true, multiAgentEnabled: true, onChange: vi.fn(), onMultiAgentChange: onClear }}
+        />,
+      );
+      await Promise.resolve();
+    });
+    expect(onClear).toHaveBeenCalledWith(false);
+    expect(onMultiAgentChange).not.toHaveBeenCalled();
   });
 });
 
