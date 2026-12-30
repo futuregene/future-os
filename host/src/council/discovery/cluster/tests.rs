@@ -310,6 +310,39 @@ fn assistant_cannot_supply_missing_subject_or_drown_out_human_goal() {
 }
 
 #[test]
+fn repeated_chat_prompts_are_not_projects_or_shared_prefixes() {
+    let mut docs = Vec::new();
+    for (n, text) in [
+        "你有什么技能？",
+        "进展？",
+        "项目进展？",
+        "只回复 OK",
+        "会话总管转达 · 需要你执行 · 非用户本人",
+        "你有哪些技能？",
+        "进展如何？",
+        "只回复一个数字",
+        "星河项目的进展如何？",
+        "只回复 OK。海上风电的预算",
+        "航天进展年鉴",
+        "会话总管转达 · 需要你执行 · 非用户本人\n星河项目的预算",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for i in 0..3 {
+            docs.push(extract(document(&format!("{n}-{i}"), "", text, text)));
+        }
+    }
+    let groups = overview(docs, &HashSet::new());
+    let mut names: Vec<_> = groups
+        .iter()
+        .map(|g| (g.name.as_str(), g.ids.len()))
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, [("星河", 6), ("海上风电", 3), ("航天进展年鉴", 3)]);
+}
+
+#[test]
 fn review_keeps_dominant_subjects_and_title_corroborated_prefixes() {
     let docs = [
         "印刷报价",

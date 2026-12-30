@@ -178,8 +178,8 @@ fn decode(
             return None;
         }
         // Preserve the original one-based slots until every vote is checked.
-        // A catch-all defers its members; it cannot renumber a valid project.
-        if cluster::catch_all(&name) {
+        // A generic slot defers its members; it cannot renumber a valid project.
+        if cluster::catch_all(&name) || cluster::chat_prompt(&name) {
             groups.push(None);
         } else if cluster::review_label(&name) {
             groups.push(Some(cluster::Group {

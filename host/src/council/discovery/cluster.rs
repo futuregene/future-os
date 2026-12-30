@@ -105,6 +105,11 @@ impl Subjects {
              调整 完善 补充 重新 改进 部分 方面 规划 制作 开始 命名 叫做 取名 还是 上次 这期 上期 还要 几次 比较 评估 跟进 准备"
                 .split_whitespace().collect()
         });
+        // Don't split a format instruction such as 只回复一个数字 into a
+        // spurious subject (数字). Other runs in the same message still count.
+        if chat_prompt(text) {
+            return;
+        }
         // `text` consists entirely of three-byte BMP Han characters.
         let mut run = text;
         let mut rest = text;
@@ -135,6 +140,11 @@ impl Subjects {
     }
 
     fn han_run(&mut self, text: &str, source: Source, named: bool) {
+        // Drop the cue before generating windows: otherwise a shorter prefix
+        // can still join unrelated sessions, even when the full label is vetoed.
+        if chat_prompt(text) {
+            return;
+        }
         if (6..=24).contains(&text.len()) && text != "工作区" {
             self.add(text, source, named, false);
         }
@@ -285,6 +295,7 @@ fn boilerplate(lower: &str) -> bool {
         "you are an ai",
         "instructions for",
         "你是一个",
+        "会话总管转达 ·",
         "请严格遵守",
         "不要修改任何",
         "以下规则",
@@ -729,12 +740,34 @@ impl Cluster<'_> {
     }
 }
 
+// Conversation controls describe the interaction, not a shared goal. Match
+// status checks as whole subjects so 航天进展年鉴 remains a valid name.
+pub(super) fn chat_prompt(label: &str) -> bool {
+    let label = label.trim_matches(|c: char| !c.is_alphanumeric());
+    let label = label.strip_prefix('请').unwrap_or(label);
+    let subject = label.strip_prefix("项目").unwrap_or(label);
+    matches!(subject, "进展" | "进度" | "进展如何" | "进度如何")
+        || matches!(label, "总管转达" | "会话总管转达")
+        || [
+            "你有什么",
+            "你有哪些",
+            "你会什么",
+            "你能做什么",
+            "只回复",
+            "只回答",
+            "仅回复",
+            "仅回答",
+        ]
+        .iter()
+        .any(|prefix| label.starts_with(prefix))
+}
+
 // A frequent string need not be a subject. In particular, requests often
 // share a determiner, classifier, modal verb or unfinished comparison. Don't
 // offer those as project names, even in a repeated template.
 pub(super) fn review_label(label: &str) -> bool {
     let label = label.trim();
-    if label.is_empty() || unsafe_line(label) || catch_all(label) {
+    if label.is_empty() || unsafe_line(label) || catch_all(label) || chat_prompt(label) {
         return false;
     }
     if !label.chars().all(han) {

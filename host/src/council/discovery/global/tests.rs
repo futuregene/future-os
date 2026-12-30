@@ -219,6 +219,11 @@ fn generic_slots_defer_without_renumbering_or_relaxing_validation() {
     assert_eq!(plan.groups[0].ids, [docs[2].id.clone()]);
     assert_eq!(plan.groups[1].name, "OtherApp");
     assert_eq!(plan.groups[1].ids, [docs[0].id.clone()]);
+    answer["projects"][0][0] = json!("你有什么技能？");
+    let plan = decode(&answer.to_string(), &inputs, &[]).unwrap();
+    assert_eq!(plan.groups.len(), 2);
+    assert_eq!(plan.groups[0].ids, [docs[2].id.clone()]);
+    assert_eq!(plan.groups[1].ids, [docs[0].id.clone()]);
     answer["by_id"]["2"] = json!(5);
     assert!(decode(&answer.to_string(), &inputs, &[]).is_none());
     answer["by_id"]["2"] = json!(1);

@@ -620,7 +620,9 @@ fn file(tx: &Transaction<'_>, catalog: &[Project], rows: Vec<Evidence>) -> Resul
                 continue;
             }
             Some(p) => p.id.clone(),
-            None if members.len() < 2 && !first.strong => continue,
+            None if cluster::chat_prompt(&first.name) || (members.len() < 2 && !first.strong) => {
+                continue
+            }
             None => {
                 let saved = ledger::apply(
                     tx,
