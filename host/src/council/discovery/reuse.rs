@@ -133,6 +133,7 @@ mod tests {
             counts,
             plan,
             inv.versions.clone(),
+            HashMap::new(),
             Some(digest.clone()),
         )
         .unwrap();

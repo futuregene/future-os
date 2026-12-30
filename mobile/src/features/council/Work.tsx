@@ -178,7 +178,7 @@ export function Compose({ c, back, target: initial, onDelivered }: ScreenProps &
   </>;
 }
 
-export function EntryDetail({ c, push, entry, back, artifactId }: ScreenProps & { entry: CouncilEntry; artifactId?: string }) {
+export function EntryDetail({ c, push, entry, back, artifactId, resumeChat }: ScreenProps & { entry: CouncilEntry; artifactId?: string; resumeChat?: () => void }) {
   const w = useWords(); const s = useStyles(); const l = labels(w);
   const [outcome, setOutcome] = useState<"delivered" | "verified" | "rework" | "failed">(entry.status === "delivered" ? "verified" : "delivered");
   const [manual, setManual] = useState(false);
@@ -190,11 +190,12 @@ export function EntryDetail({ c, push, entry, back, artifactId }: ScreenProps & 
   const proof = useProof(c, entry, changed);
   const opened = useRef(false);
   useEffect(() => {
-    if (artifactId && !opened.current && proof.available && !c.locked && c.live()) {
+    const id = artifactId ?? entry.series?.versions.find(v => v.workId === entry.id)?.artifactId;
+    if (id && !opened.current && proof.available && !c.locked && c.live()) {
       opened.current = true;
-      void proof.open(artifactId);
+      void proof.open(id);
     }
-  }, [artifactId, c, proof]);
+  }, [artifactId, c, proof, entry]);
   const revision = entry.revision;
   const feedback = slot("feedback", projectId, id, entry.buildId);
   const outcomeKey = slot("outcome", projectId, id, entry.buildId, entry.status, revision, entry.runId);
@@ -212,7 +213,7 @@ export function EntryDetail({ c, push, entry, back, artifactId }: ScreenProps & 
   const blocked = c.blocked(outcomeKey) || !build || !evidence || mismatch || (canBind && !manual && !selected);
   const text = c.journal.drafts[feedback]?.text ?? "";
   const mark = (flag: "seen" | "pinned" | "folded") => void c.send({ op: "mark", id, revision, [flag]: !current?.[flag] });
-  return <Content>
+  return <Content revealEditors>
     {changed && <Text style={s.warn}>{w("版本或状态已变更，保留原稿。请返回查看最新记录。", "Version or status changed. Draft retained. Go back for the current record.")}</Text>}
     <Card>
       <Text style={s.accent}>{project} · {entry.kind === "result" && entry.status === "saved" ? w("助手回复摘录 · 还不是成品", "Run excerpt · not delivered") : `${l[entry.kind]} · ${l[entry.status]}`} · {time(entry.updatedAtMs)}</Text>
@@ -228,7 +229,7 @@ export function EntryDetail({ c, push, entry, back, artifactId }: ScreenProps & 
         {projectId && <Action label={w("查看项目", "View project")} onPress={() => push({ page: "project", projectId })} />}
       </View>
     </Card>
-    {!changed && ["work", "result"].includes(entry.kind) && <Preview c={c} entry={entry} proof={proof} />}
+    {!changed && ["work", "result"].includes(entry.kind) && <Preview c={c} entry={entry} proof={proof} resumeChat={resumeChat} />}
     {!!entry.buildId && !!entry.sessionId && (entry.kind === "work" || entry.kind === "result") && <Action disabled={changed || !c.canOpen(entry.sessionId) || projectFor(c.data, entry.sessionId)?.id !== projectId} label={w("起草试用版请求", "Draft a preview request")} onPress={() => {
       const target = { projectId, sessionId: entry.sessionId, workId: entry.id, buildId: entry.buildId };
       const key = composeKey(target);

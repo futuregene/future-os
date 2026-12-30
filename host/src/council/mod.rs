@@ -18,6 +18,7 @@ mod coverage_tests;
 mod create;
 mod discovery;
 mod dispatch;
+mod editions;
 mod gateway;
 mod learning;
 mod ledger;
@@ -218,6 +219,7 @@ fn open(path: &Path) -> Result<Connection> {
     reviewer::init(&db)?;
     control::init(&db)?;
     chat::init(&db)?;
+    editions::init(&db)?;
     removal::init(&db)?;
     db.set_transaction_behavior(TransactionBehavior::Deferred);
     Ok(db)
@@ -325,6 +327,7 @@ fn history_view(
     }
     control::project(&tx, &mut view)?;
     artifacts::project(&tx, &mut view)?;
+    editions::project(&tx, &mut view)?;
     merge(&mut view, care::snapshot(&tx)?)?;
     removal::project(&tx, &mut view)?;
     merge(&mut view, policy::snapshot(&tx)?)?;
@@ -630,8 +633,12 @@ async fn snapshot(
     let observed = std::time::Instant::now();
     let (tracked, epoch) =
         database(who, move |db| Ok((tracked(db, &focus)?, page_epoch(db)?))).await?;
-    let ((sessions, models), captured) =
-        tokio::join!(catalogue(who, &tracked, page), results::refresh(who));
+    // Catalogue and inspection futures embed the whole Agent RPC chain;
+    // box them so polling does not copy it onto the caller stack.
+    let ((sessions, models), captured) = tokio::join!(
+        Box::pin(catalogue(who, &tracked, page)),
+        results::refresh(who)
+    );
     captured?;
     let scope = who.scope.clone();
     let available = sessions.is_ok();
@@ -668,10 +675,7 @@ async fn snapshot(
     view["agentAvailable"] = available.into();
     view["readIncomplete"] = read_incomplete.into();
     view["partial"] = (read_incomplete || page > 0 || view["moreHistory"] == true).into();
-    view["chat"]["models"] = json!(models
-        .iter()
-        .filter(|m| future_agent::rpc::council::tool_free_model(m))
-        .collect::<Vec<_>>());
+    view["chat"]["models"] = json!(models);
     view["models"] = json!(models);
     if let Some(receipt) = receipt {
         view["receipt"] = receipt;
@@ -730,7 +734,9 @@ async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
     // Discovery is advertised only by an initialized snapshot. Its own
     // read/write transactions check enabled state without rerunning migrations.
     if op == "discoverProjects" && who.path.is_file() {
-        return discovery::request(who, req, local).await;
+        // Keep the discovery state machine off the caller poll stack for the
+        // same reason as `request`: debug test threads have a 2 MB stack.
+        return Box::pin(discovery::request(who, req, local)).await;
     }
     let probe = op == "status";
     let (on, keys, offer, chat_home) = if who.path.is_file() {
@@ -783,6 +789,7 @@ async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
             result["entries"] = Value::Array(ledger::read_entries(&tx, Some(field(&req, "id")?))?);
             control::project(&tx, &mut result)?;
             artifacts::project(&tx, &mut result)?;
+            editions::project(&tx, &mut result)?;
             result["preview"] = artifacts::preview(&tx, &req)?;
             if !local {
                 result["_councilPageEpoch"] = page_epoch(&tx)?.into();
@@ -796,7 +803,7 @@ async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
     if op == "suggest" {
         // Recommendations are read only. Do not let an input carry a permit,
         // an acceptance contract, or a request id into shadow accounting.
-        let mut view = snapshot(&who, local, String::new(), None, Vec::new(), 0).await?;
+        let mut view = Box::pin(snapshot(&who, local, String::new(), None, Vec::new(), 0)).await?;
         let models = items(&view, "models")?
             .iter()
             .filter_map(|s| s.as_str().map(str::to_owned))
@@ -907,7 +914,7 @@ async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
             None => Vec::new(),
         };
         let page = reader::page(&req)?;
-        let view = snapshot(&who, local, pid, None, pending, page).await?;
+        let view = Box::pin(snapshot(&who, local, pid, None, pending, page)).await?;
         return reader::conditional(view, &who.scope, req["ifSnapshot"].as_str());
     }
     let request_id = field(&req, "requestId")?.to_owned();
@@ -1025,14 +1032,14 @@ async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
     // committed-but-unknown response and reconcile under their original ID.
     let mut result = Ok(Value::Null);
     for attempt in 0..4 {
-        result = snapshot(
+        result = Box::pin(snapshot(
             &who,
             local,
             String::new(),
             Some(receipt.clone()),
             Vec::new(),
             0,
-        )
+        ))
         .await;
         let retry = local
             && matches!(

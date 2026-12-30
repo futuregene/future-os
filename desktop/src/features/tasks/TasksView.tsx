@@ -281,6 +281,7 @@ function summarizeTrigger(
 
 /** Left-nav "Scheduled tasks" panel: list, edit, runs. */
 export function TasksView({
+  initialTaskId,
   backend,
   leftPanelExpanded,
   modelOptions,
@@ -292,6 +293,7 @@ export function TasksView({
    * local panel and this one are the same screen.
    */
   backend?: TaskBackend;
+  initialTaskId?: string;
   leftPanelExpanded: boolean;
   /** Models the user has enabled (Settings → Models), the same list the composer offers. */
   modelOptions: AgentModelOption[];
@@ -307,7 +309,7 @@ export function TasksView({
   // model runs on (two providers often expose the same model name).
   const providerNames = useProviderNames();
   const store = useTasks(backend);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(initialTaskId ?? null);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState<Draft>({ ...emptyDraft });
   const editorRef = useRef<HTMLDivElement>(null);
@@ -596,7 +598,7 @@ export function TasksView({
                     onOpenThread={onOpenThread}
                   />
                 )
-              : <p className="px-6 py-10 text-sm text-ink-muted">{t("selectHint")}</p>}
+              : <p className="px-6 py-10 text-sm text-ink-muted">{selectedId ? !store.loading && !store.error && t("unavailable") : t("selectHint")}</p>}
         </div>
       </div>
 
@@ -1331,17 +1333,16 @@ function TaskDetail({
                         : null}
                     </div>
                     <div className="space-y-3 px-3.5 py-3">
-                      {/* The summary is the model's markdown answer, not a plain
-                          paragraph: headings, lists and tables a task produced
-                          render formatted, the way the conversation shows them.
-                          An error stays plain text — it is a message from the
-                          host, not the model's prose. */}
+                      {/* Only model replies are Markdown. In a command log, the
+                          shell prompt and a price can look like math delimiters. */}
                       {run.errorMessage
                         ? <p className="text-xs leading-relaxed text-danger">{run.errorMessage}</p>
                         : run.resultSummary
                           ? (
                               <div className="text-xs leading-relaxed">
-                                <MarkdownContent content={run.resultSummary} />
+                                {task.action === "command"
+                                  ? <pre className="whitespace-pre-wrap wrap-anywhere font-mono">{run.resultSummary}</pre>
+                                  : <MarkdownContent content={run.resultSummary} />}
                               </div>
                             )
                           : <p className="text-xs leading-relaxed text-ink-soft">{t("runNoSummary")}</p>}

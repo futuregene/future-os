@@ -39,6 +39,195 @@ async fn catalogue_is_sanitized_and_not_limited_to_one_inbox_batch() {
 }
 
 #[tokio::test]
+async fn task_bindings_exclude_renamed_and_reused_sessions_before_any_history_read() {
+    let home = TestHome::new("discovery-task-bindings");
+    let mock = mock_agent();
+    let workspace = seed_workspace(home.path(), "work");
+    let legacy = seed_thread(&workspace.id, Some("legacy"));
+    let reused = seed_thread(&workspace.id, Some("reused"));
+    let root = crate::future_home_root();
+    let store = future_tasks::Store::open(&root).unwrap();
+    let mut task = crate::test_support::tasks::task("daily");
+    task.session_policy = future_tasks::SessionPolicy::Existing;
+    task.thread_id = Some(reused.id);
+    task.deleted_at = Some(5);
+    store.insert_task(&task).unwrap();
+    let ledger = rusqlite::Connection::open(future_tasks::store::store_path(&root)).unwrap();
+    ledger
+        .execute(
+            "INSERT INTO task_runs(id,task_id,kind,origin,status,session_id,thread_id) VALUES
+             ('a',?1,'manual','cli','completed','s',NULL),
+             ('b',?1,'manual','ui','running','button',NULL),
+             ('c',?1,'main','schedule','failed','timer',NULL),
+             ('d',?1,'chain','chain','completed',NULL,?2)",
+            rusqlite::params![task.id, legacy.id],
+        )
+        .unwrap();
+
+    // No sourceMeta and no recognizable first message. A task can be renamed,
+    // and the same title (including a timestamp) can belong to a real user.
+    let tasks = ["s", "button", "timer", "legacy", "reused"];
+    let summary = |id: &str| {
+        json!({"id":id,"sessionName":"report · 2026-10-07 09:00","model":"future/test",
+            "firstMessage":"Review the report","cwd":"/work","updatedAtMs":1,"isStreaming":false,"queryCount":1})
+    };
+    let list: Vec<_> = tasks.into_iter().chain(["human"]).map(summary).collect();
+    mock.default_data("list_sessions", json!({"sessions":list}));
+    assert_eq!(ids().await.unwrap(), ["human"]);
+    assert_eq!(catalogue(true).await.unwrap(), ["human"]);
+    // Direct reads and old suggestions don't go through list_sessions.
+    for id in tasks {
+        let mut present = presence();
+        present["sessions"][0]["sessionId"] = json!(id);
+        mock.default_data("get_session_presence", present);
+        let mut state = current();
+        state["sessionId"] = json!(id);
+        mock.default_data("get_state", state);
+        assert!(read(id).await.unwrap().is_none(), "{id}");
+        assert!(routine(id, None).await.unwrap().is_none(), "{id}");
+        assert!(for_planner(id, None).await.unwrap().is_none(), "{id}");
+        assert!(recheck(id).await.unwrap().is_none(), "{id}");
+        assert!(verify(id).await.unwrap().is_none(), "{id}");
+    }
+    assert!(mock.requests_of("get_state").is_empty());
+    assert!(mock.requests_of("get_session_entries").is_empty());
+
+    // A later binding must invalidate a suggestion even without another list.
+    let mut present = presence();
+    present["sessions"][0]["sessionId"] = json!("human");
+    mock.default_data("get_session_presence", present);
+    mock.default_data("get_state", get_state_payload("human", true));
+    assert!(verify("human").await.unwrap().is_some());
+    ledger
+        .execute(
+            "INSERT INTO task_runs(id,task_id,kind,origin,status,session_id)
+         VALUES ('later',?1,'manual','ui','running','human')",
+            [&task.id],
+        )
+        .unwrap();
+    assert!(verify("human").await.unwrap().is_none());
+    assert!(mock.requests_of("get_session_entries").is_empty());
+}
+
+#[tokio::test]
+async fn explicit_task_metadata_prevents_all_history_reads() {
+    let _home = TestHome::new("discovery-task-provenance");
+    let mock = mock_agent();
+    mock.default_data("get_session_presence", presence());
+    for key in [
+        "taskId",
+        "task_id",
+        "taskRunId",
+        "task_run_id",
+        "scheduledTaskId",
+        "scheduled_task_id",
+        "scheduledTaskRunId",
+        "scheduled_task_run_id",
+    ] {
+        let mut state = current();
+        state["sourceMeta"] = json!({(key):"bound"});
+        mock.default_data("get_state", state);
+        assert!(read("s").await.unwrap().is_none(), "{key}");
+        assert!(routine("s", None).await.unwrap().is_none(), "{key}");
+        assert!(for_planner("s", None).await.unwrap().is_none(), "{key}");
+        assert!(recheck("s").await.unwrap().is_none(), "{key}");
+        assert!(verify("s").await.unwrap().is_none(), "{key}");
+    }
+    assert!(mock.requests_of("get_session_entries").is_empty());
+}
+
+#[tokio::test]
+async fn task_envelopes_are_not_titles_or_discussions_about_tasks() {
+    let _home = TestHome::new("discovery-task-envelope");
+    let mock = mock_agent();
+    mock.default_data("get_session_presence", presence());
+    let task = crate::test_support::tasks::task("report");
+    let prompt =
+        future_tasks::compose_run_prompt(&task, future_tasks::RunKind::Manual, None, None, 0);
+    let preview = future_agent::session::first_message_title(&prompt);
+    let discussion = "解释定时任务的 future_tasks_run_envelope_v1 格式";
+    let summary = |id: &str, first: &str| {
+        json!({"id":id,"sessionName":"定时任务 · 2026-10-07 09:00",
+        "model":"future/test","firstMessage":first,"cwd":"/work","updatedAtMs":1,"isStreaming":false,"queryCount":1})
+    };
+    mock.push_typed_data(
+        "list_sessions",
+        json!({"sessions":[
+            summary("new", &preview), summary("old", "<task id=\"tsk_legacy\" kind=\"main\" />"),
+            summary("s", discussion)
+        ]}),
+    );
+    assert_eq!(ids().await.unwrap(), ["s"]);
+    mock.default_data("get_state", current());
+    mock.default_data(
+        "get_session_entries",
+        rows(vec![entry("human", "user", discussion)], 1, 1),
+    );
+    assert_eq!(read("s").await.unwrap().unwrap().turns, [discussion]);
+
+    // Restored history may have neither a task store nor a usable preview.
+    // Dropping the opening prompt alone would leave a misleading human goal.
+    mock.default_data(
+        "get_session_entries",
+        rows(
+            vec![
+                entry("task", "user", &prompt),
+                entry("later", "user", "Review the report"),
+            ],
+            2,
+            2,
+        ),
+    );
+    assert!(read("s").await.unwrap().is_none());
+    assert!(routine("s", None).await.unwrap().is_none());
+    assert!(for_planner("s", None).await.unwrap().is_none());
+    assert!(!future_tasks::store::store_path(&crate::future_home_root()).exists());
+}
+
+#[tokio::test]
+async fn nightly_relay_roots_are_not_user_work_even_without_a_task_id() {
+    let _home = TestHome::new("discovery-nightly-cli");
+    let mock = mock_agent();
+    let title = "记忆整理 2026-12-27";
+    let prompt = "### 会话总管转达 · 需要你执行 · 非用户本人\n\n**边界** 仅在工作区执行。\n---\n# 记忆整理（夜间 dreaming）\n整理 FUTURE.md 和 .future/memory";
+    let preview = future_agent::session::first_message_title(prompt);
+    let summary = |id: &str, first: &str| json!({"id":id,"sessionName":title,"model":"future/test","firstMessage":first,"cwd":"/work","updatedAtMs":1,"isStreaming":false,"queryCount":1});
+    mock.push_typed_data(
+        "list_sessions",
+        json!({"sessions":[summary("s",&preview),summary("user","请帮我解释记忆整理如何运行")]}),
+    );
+    assert_eq!(ids().await.unwrap(), ["user"]);
+    let mut state = current();
+    state["sessionName"] = json!(title);
+    state["createdBy"] = json!("cli");
+    mock.default_data("get_state", state);
+    mock.default_data("get_session_presence", presence());
+    mock.default_data(
+        "get_session_entries",
+        rows(vec![entry("relay", "user", prompt)], 1, 1),
+    );
+    assert!(read("s").await.unwrap().is_none());
+    assert!(verify("s").await.unwrap().is_none());
+    assert!(routine("s", None).await.unwrap().is_none());
+    assert!(!scheduled::envelope(
+        "讨论记忆整理（夜间 dreaming）和 FUTURE.md、.future/memory"
+    ));
+}
+
+#[tokio::test]
+async fn unreadable_task_bindings_are_not_an_empty_catalogue() {
+    let _home = TestHome::new("discovery-task-error");
+    let mock = mock_agent();
+    mock.default_data("list_sessions", json!({"sessions":[]}));
+    let root = crate::future_home_root();
+    std::fs::create_dir_all(future_tasks::store::store_dir(&root)).unwrap();
+    std::fs::write(future_tasks::store::store_path(&root), b"not a ledger").unwrap();
+    assert_eq!(ids().await.unwrap_err(), UNAVAILABLE);
+    assert_eq!(verify("s").await.unwrap_err(), UNAVAILABLE);
+    assert!(mock.requests_of("get_session_entries").is_empty());
+}
+
+#[tokio::test]
 async fn discovery_rechecks_parent_before_reading_after_reading_and_on_old_suggestions() {
     let _home = TestHome::new("discovery-parent");
     let mock = mock_agent();

@@ -242,7 +242,7 @@ pub(in crate::council) fn suggestions(db: &Connection) -> Result<Vec<Value>> {
         let project: String = row.get(1).map_err(storage)?;
         let name: String = row.get(2).map_err(storage)?;
         let key = cluster::product_key(&name.trim().to_lowercase());
-        if names.get(&key) == Some(&1) && untouched(db, &session)? {
+        if !cluster::catch_all(&name) && names.get(&key) == Some(&1) && untouched(db, &session)? {
             result.push(json!({"sessionId":session,"projectId":project}));
         }
     }
@@ -578,7 +578,7 @@ fn file(tx: &Transaction<'_>, catalog: &[Project], rows: Vec<Evidence>) -> Resul
             ],
         )
         .map_err(storage)?;
-        if let Some(topic) = &row.topic {
+        if let Some(topic) = row.topic.as_ref().filter(|t| !cluster::catch_all(&t.name)) {
             let key = topic.name.to_lowercase();
             if !catalog.iter().any(|p| p.key == key) {
                 let deferred: bool = tx.query_row(

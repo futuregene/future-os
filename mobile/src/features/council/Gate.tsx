@@ -205,8 +205,8 @@ function DevicePolicy({ desktopId, scopeId, gate, reader }: { desktopId: string;
         options={[{ value: "", label: w("跟随电脑默认模型", "Computer default") }, ...Array.from(new Set((chat.models ?? c.data?.models)?.filter(Boolean)), value => ({ value, label: value }))]}
         onSelect={model => { if (chat.model !== model && (!model || c.data?.models.includes(model))) void c.send({ op: "setChatModel", model, revision: chat.revision }); }} />
       <Text style={s.hint}>{routesWork(chat)
-        ? w(`在「${gate.target}」上，主模型可以回答问题、新建或继续任务、转达补充要求。${routingNotice(w)}执行工作的模型不变。`,
-          `On ${gate.target}, this model can answer questions, start or continue tasks, and pass along instructions. ${routingNotice(w)} The worker model stays the same.`)
+        ? w(`在「${gate.target}」上，主模型可以回答问题、新建或继续任务、转达补充要求。${routingNotice(w)}新任务默认使用主模型，也可由主模型从已启用的模型中另选。`,
+          `On ${gate.target}, this model can answer questions, start or continue tasks, and pass along instructions. ${routingNotice(w)} New tasks use this model unless it selects another enabled model.`)
         : w(`只用于「${gate.target}」的军机处对话，不改变执行工作的模型。`, `Only for Council chat on ${gate.target}. The model for delegated work stays the same.`)}</Text>
       {c.journal?.pending.some(p => p.slot === "setChatModel") && <Text style={s.warn}>{w("尚未确认保存，请刷新核对。", "Save unconfirmed. Refresh to check.")}</Text>}
     </View>}

@@ -107,6 +107,25 @@ export function councilOutcomes(entries: readonly CouncilEntry[]) {
     unique.set(row.id, unique.has(row.id) ? null : row);
     if (row.kind === 'work' && row.sourceId) continued.add(row.sourceId);
   }
+  // History remains navigable from its original chat turn. In Results, a
+  // published series has one card, even across accumulated history pages.
+  // Never infer lineage from a conversation, title, or arrival order.
+  const latest = new Map<string, number>();
+  const key = (e: CouncilEntry) => JSON.stringify([e.projectId, e.sessionId, e.series?.id]);
+  for (const row of entries) {
+    const s = row.series;
+    if (row.kind === 'work' && s?.id && row.sessionId && !row.folded && !row.control?.active && unique.get(row.id) === row
+      && s.versions.some(v => v.workId === row.id && v.runId === row.runId && v.number === s.number)
+      && (councilIsDelivery(row) || (row.status === 'accepted' && row.artifacts?.length))) {
+      latest.set(key(row), Math.max(s.number, latest.get(key(row)) ?? 0));
+    }
+  }
+  for (const row of entries) {
+    if (row.series && row.series.number < (latest.get(key(row)) ?? 0)) continued.add(row.id);
+    const base = row.unchangedFrom && unique.get(row.unchangedFrom);
+    if (base && base.series && latest.has(key(base)) && row.kind === 'work' && row.status === 'accepted'
+      && base.sessionId === row.sessionId && base.projectId === row.projectId && base.id !== row.id) continued.add(row.id);
+  }
   const deliveries: CouncilEntry[] = [];
   const excerpts: CouncilEntry[] = [];
   const previews: CouncilEntry[] = [];
@@ -126,6 +145,7 @@ export function councilOutcomes(entries: readonly CouncilEntry[]) {
     if (entry.kind !== 'result' || entry.status !== 'saved' || !entry.text.trim()
       || !entry.sourceId || !entry.runId || !entry.sessionId || continued.has(entry.sourceId)) continue;
     const source = unique.get(entry.sourceId);
+    if (source?.series && latest.has(key(source))) continue;
     if (source?.kind === 'work' && !source.folded && !source.control?.active && source.status === 'accepted'
       && source.sessionId === entry.sessionId && source.runId === entry.runId
       && source.projectId === entry.projectId) excerpts.push(entry);

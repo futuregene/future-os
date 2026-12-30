@@ -10,4 +10,5 @@
 
 pub mod liveness;
 pub mod monitor_poll;
+pub mod relay;
 pub mod state;

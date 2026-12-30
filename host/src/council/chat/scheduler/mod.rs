@@ -25,17 +25,21 @@ struct Search {
 #[serde(deny_unknown_fields)]
 struct Read {
     id: String,
+    page: Option<usize>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Dispatch {
     action: String,
+    model: Option<String>,
     project: Option<String>,
     workspace: Option<String>,
     title: Option<String>,
     session: Option<String>,
     #[serde(default)]
     resume_clarification: bool,
+    #[serde(default)]
+    revise: bool,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -105,8 +109,24 @@ pub(super) async fn decide(
 ) -> Result<Decision> {
     let view = board.ok_or(MODEL)?;
     let owner = turn.clone();
-    let mut directory = database(who, move |db| catalog::Catalog::build(db, &owner, &view)).await?;
-    let mut input = json!({"text":turn.input["text"],"recent":bot::excerpts(&turn.input,"recent")?,"quotes":bot::excerpts(&turn.input,"quotes")?,"recentWork":directory.recent(),"dispatchAvailable":turn.input["automatic"]});
+    let (mut directory, recent) = database(who, move |db| {
+        let mut catalog = catalog::Catalog::build(db, &owner, &view)?;
+        let recent = catalog.thread(db, &owner)?;
+        Ok((catalog, recent))
+    })
+    .await?;
+    let mut input = json!({
+        "text":turn.input["text"], "localTime":chrono::Local::now().to_rfc3339(),
+        "recent":recent, "quotes":bot::excerpts(&turn.input,"quotes")?,
+        "recentWork":directory.recent(), "dispatchAvailable":turn.input["automatic"]
+    });
+    if turn.input["automatic"] == true {
+        input["workerModels"] = turn.input["workerModels"].clone();
+        input["mainModel"] = turn.input["mainModel"].clone();
+    }
+    if let Some(r) = turn.input.get("review") {
+        input["review"] = json!({"mode":r["mode"],"version":r["version"],"title":gateway::history::clean_label(field(r,"title")?),"notes":r["notes"]});
+    }
     if let Some(request) = turn.input.get("clarification") {
         input["pendingOriginalRequest"] = request.clone();
     }
@@ -132,7 +152,9 @@ pub(super) async fn decide(
                 }
                 "read" => {
                     let request = serde_json::from_str::<Read>(args).map_err(|_| bot::RESPONSE)?;
-                    directory.read(who, &turn, &request.id).await?
+                    directory
+                        .read(who, &turn, &request.id, request.page.unwrap_or(1))
+                        .await?
                 }
                 _ => return Err(bot::RESPONSE.into()),
             };

@@ -7,6 +7,7 @@ import { useAsyncResource } from "../../lib/useAsyncResource";
 import { usePolling } from "../../lib/usePolling";
 import { peerBadgeText } from "../remote-peer/peerIcons";
 import { councilError, councilRequest, peerKey, targetIssue } from "./client";
+import { runningSessions } from "./orbitState";
 import { Book, lockKey, storageKey } from "./outbox";
 
 type Inspection = {
@@ -21,6 +22,7 @@ interface Projection {
   automationDefaults?: true;
   briefKeys?: string[];
   snapshot?: CouncilSnapshot;
+  running?: CouncilSnapshot["sessions"];
   memoryProject?: string;
   at?: number;
   book: Book;
@@ -176,7 +178,8 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
         const settled = book.reconcile(snapshot.receipts);
         if (settled)
           setNotice(settled.status === "saved" ? undefined : receiptNotice(settled));
-        setProjection({ ...base, snapshot, briefKeys: snapshot.briefKeys, memoryProject, at: Date.now() });
+        const running = runningSessions(snapshot, memoryProject, current?.book === book ? current.running : undefined);
+        setProjection({ ...base, snapshot, running, briefKeys: snapshot.briefKeys, memoryProject, at: Date.now() });
       }
       setFailure(undefined);
     }
@@ -273,7 +276,7 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
       book.reconcile(receipts);
       if (!result.enabled)
         book.clearUnsent();
-      setProjection({ ...current, enabled: result.enabled, automationDefaults: result.automationDefaults, briefKeys: result.briefKeys, snapshot: result.enabled ? result : undefined, memoryProject: undefined, at: Date.now() });
+      setProjection({ ...current, running: result.enabled ? runningSessions(result) : undefined, enabled: result.enabled, automationDefaults: result.automationDefaults, briefKeys: result.briefKeys, snapshot: result.enabled ? result : undefined, memoryProject: undefined, at: Date.now() });
       if (!receipt)
         throw new Error("COUNCIL_NO_RECEIPT");
       setNotice(receipt.status === "saved" ? undefined : message(receiptNotice(receipt)));
@@ -355,6 +358,7 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
     enabled: !!current?.enabled,
     automationDefaults: !current?.enabled && current?.automationDefaults === true,
     snapshot,
+    running: problem || peer?.agentAvailable === false ? undefined : current?.running,
     opening: open && !settings && !issue && !snapshot && current?.scopeId === opening?.scopeId ? opening : undefined,
     at: current?.at,
     locked,

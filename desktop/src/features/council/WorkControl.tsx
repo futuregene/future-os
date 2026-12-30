@@ -125,7 +125,7 @@ function Actions({ desk, entry, control }: { desk: Desk; entry: CouncilEntry; co
   );
 }
 
-export function WorkControl({ desk, entry, card }: { desk: Desk; entry: CouncilEntry; card?: boolean }) {
+export function WorkControl({ desk, entry, card, hideSource }: { desk: Desk; entry: CouncilEntry; card?: boolean; hideSource?: boolean }) {
   const { t } = useTranslation("council");
   const view = desk.board.snapshot;
   const control = view.entries.find(row => row.id === entry.id)?.control;
@@ -150,7 +150,7 @@ export function WorkControl({ desk, entry, card }: { desk: Desk; entry: CouncilE
             {t("steer.timeline")}
           </button>
         )}
-        <SourceLink desk={desk} sessionId={entry.sessionId} />
+        {!hideSource && <SourceLink desk={desk} sessionId={entry.sessionId} />}
       </div>
       <Actions key={JSON.stringify([entry.id, entry.revision, entry.projectId, entry.sessionId, entry.runId])} desk={desk} entry={entry} control={control} />
       {!card && (

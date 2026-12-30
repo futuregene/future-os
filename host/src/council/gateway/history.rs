@@ -1,8 +1,9 @@
 //! Passive project discovery. Only the bounded sample leaves this module; a
 //! storage version identifies the read even when submission isn't permitted.
 use super::{
-    catalog, client, cmd, execute, identity, key_ok, normal, reply_text, revision, state, visible,
-    AgentClient, Entry, Result, Source, State, INVALID, NOT_FOUND, STALE, UNAVAILABLE,
+    catalog, client, cmd, execute, identity, key_ok, normal, reply_text, revision, scheduled,
+    state, visible, AgentClient, Entry, Result, Source, State, INVALID, NOT_FOUND, STALE,
+    UNAVAILABLE,
 };
 use future_agent::rpc::council::assignment_revision;
 use future_rpc::{decode, history, payloads::SessionEntriesPage, proto::RpcCommand};
@@ -48,19 +49,24 @@ pub(in crate::council) async fn catalogue(routine: bool) -> Result<Vec<String>> 
         .collect())
 }
 
+// `inspect` inlines the bounded sampling and Agent RPC chain; keep its state
+// machine heap-allocated at every public entry so Windows test stacks fit.
 pub(in crate::council) async fn read(id: &str) -> Result<Option<Read>> {
-    inspect(id, Inspection::Scan).await
+    Box::pin(inspect(id, Inspection::Scan)).await
 }
 
 pub(in crate::council) async fn verify(
     id: &str,
 ) -> Result<Option<(String, Option<String>, Option<String>, String)>> {
-    Ok(inspect(id, Inspection::Verify)
+    Ok(Box::pin(inspect(id, Inspection::Verify))
         .await?
         .map(|row| (row.title, row.stamp, row.assign, row.version)))
 }
 
 async fn source(agent: &mut AgentClient, id: &str) -> Result<Option<Source>> {
+    if scheduled::contains(id).await? {
+        return Ok(None);
+    }
     let Some(source) = catalog::presence(agent, &[id.to_owned()]).await?.remove(id) else {
         return Ok(None);
     };
@@ -95,15 +101,15 @@ enum Scope {
 }
 
 pub(in crate::council) async fn routine(id: &str, seen: Option<&str>) -> Result<Option<Read>> {
-    inspect(id, Inspection::Routine(seen, Scope::Bounded)).await
+    Box::pin(inspect(id, Inspection::Routine(seen, Scope::Bounded))).await
 }
 
 pub(in crate::council) async fn for_planner(id: &str, seen: Option<&str>) -> Result<Option<Read>> {
-    inspect(id, Inspection::Routine(seen, Scope::Planner)).await
+    Box::pin(inspect(id, Inspection::Routine(seen, Scope::Planner))).await
 }
 
 pub(in crate::council) async fn recheck(id: &str) -> Result<Option<Read>> {
-    inspect(id, Inspection::Recheck).await
+    Box::pin(inspect(id, Inspection::Recheck)).await
 }
 
 async fn inspect(id: &str, mode: Inspection<'_>) -> Result<Option<Read>> {
@@ -137,9 +143,20 @@ async fn inspect(id: &str, mode: Inspection<'_>) -> Result<Option<Read>> {
     let eligible = match mode {
         Inspection::Routine(_, Scope::Bounded) => sample.bounded(&mut agent, id).await?,
         Inspection::Scan | Inspection::Routine(..) => sample.scan(&mut agent, id).await?,
+        // A pre-upgrade suggestion may be checked directly by id without a
+        // catalog preview. Inspect only potential legacy relay roots here.
+        Inspection::Verify | Inspection::Recheck
+            if current.created_by == "cli"
+                && scheduled::dated_maintenance(current.session_name.as_deref()) =>
+        {
+            sample.scan(&mut agent, id).await?
+        }
         Inspection::Recheck => eligible_tail(&mut agent, id).await?,
         Inspection::Verify => true,
     };
+    if sample.scheduled {
+        return Ok(None);
+    }
     if !matches!(mode, Inspection::Verify) {
         // A pending approval or queue can change without a history write.
         let Some(fresh) = normal_state(&mut agent, id).await? else {
@@ -287,9 +304,26 @@ struct Sample {
     // evict either opening goal when the planner asks for additional turns.
     turns: Excerpts<{ 48 * 1024 }, 2, 256>,
     seen: Seen,
+    scheduled: bool,
 }
 
 impl Sample {
+    // A restored chat can have no ledger or usable list preview. Check the
+    // opening user block before discarding non-human or partial rows: dropping
+    // just the task prompt would make its follow-ups look like a user project.
+    fn task_opening(&mut self, rows: &[Entry]) -> bool {
+        if self.turns.count != 0 {
+            return false;
+        }
+        self.scheduled = rows
+            .iter()
+            .find(|entry| entry.kind == "user" && entry.role == "user")
+            .and_then(|entry| entry.blocks.iter().find(|block| block.kind == "text"))
+            .and_then(|block| block.text.as_deref())
+            .is_some_and(scheduled::envelope);
+        self.scheduled
+    }
+
     // Never replay a large conversation in the periodic worker. Only a complete
     // single display page can rule out conflicting topics and sensitive text.
     async fn bounded(&mut self, agent: &mut AgentClient, id: &str) -> Result<bool> {
@@ -299,6 +333,9 @@ impl Sample {
             cmd::get_session_entries_page_command(id.into(), 0, LIMIT),
         )
         .await?;
+        if self.task_opening(&rows.entries) {
+            return Ok(false);
+        }
         if rows.has_more
             || rows.truncated
             || rows.fragment.is_some()
@@ -350,6 +387,9 @@ impl Sample {
                 || (rows.has_more && rows.entries.is_empty())
             {
                 return Err(STALE.into());
+            }
+            if self.task_opening(&rows.entries) {
+                return Ok(false);
             }
             for entry in &rows.entries {
                 self.push(entry);
@@ -496,9 +536,9 @@ fn context(lower: &str) -> bool {
     ]
     .iter()
     .any(|p| start.starts_with(p))
+        || scheduled::envelope(lower)
         || [
             "future_goal_turn_envelope",
-            "future_tasks_run_envelope",
             "comes from another conversation",
             "comes from another session",
             "sent from another session",
