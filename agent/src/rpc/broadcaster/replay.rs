@@ -37,13 +37,16 @@ impl SseBroadcaster {
     /// maintenance fence guarantees no execution owns this broadcaster now.
     pub(crate) fn forget_idle_replay(&self) {
         let mut run = self.run.lock();
-        run.run_id.clear();
+        // Replace the buffers instead of clearing them in place: `clear()`
+        // keeps the allocated capacity, and idle release is meant to give the
+        // memory back rather than only hide the events.
+        run.run_id = String::new();
         run.epoch = 0;
         run.idx = 0;
         run.run_sequence = -1;
-        run.events.clear();
+        run.events = std::collections::VecDeque::new();
         run.event_bytes = 0;
-        run.projection_events.clear();
+        run.projection_events = super::projection::Projection::default();
         run.projection_complete = true;
         run.compacted = false;
     }

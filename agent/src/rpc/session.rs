@@ -2146,11 +2146,11 @@ impl ServerSession {
             .store(false, std::sync::atomic::Ordering::Release);
     }
 
-    /// Drop the cached full transcript after a session has been idle. Every
-    /// command that needs model context calls `ensure_history_loaded` first, so
-    /// this only releases the duplicate working copy; disk remains authoritative.
-    /// Active runs, queued inputs, live subscribers and ephemeral sessions keep
-    /// their history.
+    /// Drop the cached full transcript and settled-run replay after a session
+    /// has been idle. Every command that needs model context calls
+    /// `ensure_history_loaded` first, so this only releases the duplicate
+    /// working copies; disk remains authoritative. Active runs, queued inputs,
+    /// live subscribers and ephemeral sessions keep their history and replay.
     pub(crate) fn release_idle_history_if_unused(&mut self) -> bool {
         if self.ephemeral
             || !self.history_loaded
@@ -2164,6 +2164,12 @@ impl ServerSession {
         }
         self.messages.write().clear();
         self.mark_history_stale();
+        *self.active_checkpoint.lock() = None;
+        // The broadcaster keeps the last settled run's replay ring and folded
+        // projection per resident session (bounded per run, but not per
+        // number of sessions). Idle release is the fence for that memory too:
+        // historical runs are read from the journal/snapshot cache on demand.
+        self.broadcaster.forget_idle_replay();
         true
     }
 

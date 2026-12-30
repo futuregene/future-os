@@ -2,6 +2,33 @@ use super::*;
 
 // ─── SseBroadcaster (P1) ────────────────────────────────────────────────
 
+/// Idle release is what bounds replay memory across resident sessions, so it
+/// must give the allocated buffers back, not merely hide their events.
+#[test]
+fn forget_idle_replay_releases_the_buffered_run_memory() {
+    let b = SseBroadcaster::new();
+    b.start_run("run1".to_string(), 1);
+    for idx in 0..64 {
+        b.broadcast(SseEvent::new(
+            "text_chunk",
+            serde_json::json!({"text": idx.to_string()}),
+        ));
+    }
+    assert!(b.run.lock().events.capacity() > 0);
+
+    b.forget_idle_replay();
+
+    let run = b.run.lock();
+    assert!(run.run_id.is_empty());
+    assert_eq!(run.idx, 0);
+    assert_eq!(run.event_bytes, 0);
+    assert_eq!(
+        run.events.capacity(),
+        0,
+        "clearing in place keeps the replay ring's capacity, so idle release must replace it"
+    );
+}
+
 #[test]
 fn stamps_run_id_idx_and_backfills() {
     let b = SseBroadcaster::new();
