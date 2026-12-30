@@ -4,6 +4,8 @@ use super::*;
 use serde::Deserialize;
 use std::sync::Arc;
 mod catalog;
+mod gate;
+pub(super) use gate::eligible_text;
 mod model;
 #[cfg(test)]
 mod tests;
@@ -119,11 +121,12 @@ pub(super) async fn decide(
     })
     .await?;
     let mut input = json!({
-        "text":turn.input["text"], "localTime":chrono::Local::now().to_rfc3339(),
-        "recent":recent, "quotes":bot::excerpts(&turn.input,"quotes")?,
+        "text":turn.input["text"], "recent":recent, "quotes":bot::excerpts(&turn.input,"quotes")?,
         "recentWork":directory.recent(), "dispatchAvailable":turn.input["automatic"]
     });
-    if turn.input["automatic"] == true {
+    Box::pin(gate::suggest(who, &turn, &mut input)).await;
+    input["localTime"] = chrono::Local::now().to_rfc3339().into();
+    if input["dispatchAvailable"] == true {
         input["workerModels"] = turn.input["workerModels"].clone();
         input["mainModel"] = turn.input["mainModel"].clone();
     }

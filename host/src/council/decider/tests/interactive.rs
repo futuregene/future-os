@@ -42,6 +42,12 @@ async fn elapse() {
     tokio::time::resume();
 }
 
+#[tokio::test(start_paused = true)]
+async fn foreground_budget_is_three_seconds_from_the_start_of_the_decision() {
+    let start = tokio::time::Instant::now();
+    assert_eq!(deadline() - start, Duration::from_secs(3));
+}
+
 #[tokio::test]
 async fn slow_intake_asks_the_selected_lead_once_with_the_same_bounded_candidates() {
     let _home = TestHome::new("intake-slow-lead");
@@ -76,6 +82,61 @@ async fn slow_intake_asks_the_selected_lead_once_with_the_same_bounded_candidate
     assert_eq!(usage(&who), (2, 4));
     assert!(mock.requests_of("new_session").is_empty());
     assert!(mock.requests_of("prompt").is_empty());
+}
+
+#[tokio::test]
+async fn slow_chat_uses_the_original_context_and_replay_cannot_start_a_second_turn() {
+    let _home = TestHome::new("chat-lead-timeout");
+    let (listener, who, _, mock) = fixture().await;
+    let db = council::open(&who.path).unwrap();
+    db.execute_batch("INSERT INTO council_chat_messages(id,role,body,created_ms,revision,state) VALUES('earlier','user','Which hall?',1,1,'sent');
+        INSERT INTO council_chat_messages(id,role,body,created_ms,revision,state,reply_to) VALUES('reply','assistant','Hall A costs 3800.',2,1,'sent','earlier');").unwrap();
+    let req = json!({"scopeId":who.scope,"op":"chat","routing":true,"automatic":true,"revision":2,"requestId":"once","text":"How much was the first hall?"});
+    let sent = council::request(req.clone(), false).await.unwrap();
+    let (mut late, primary) = incoming_body(&listener, PRIMARY).await;
+    assert!(!primary.to_string().contains("3800"));
+    let repeated = council::request(req.clone(), false).await.unwrap();
+    assert_eq!(sent["receipt"], repeated["receipt"]);
+    // The background chat uses the shared host runtime. Stall the actual HTTP
+    // response instead of advancing a clock that runtime cannot observe.
+    let (mut socket, body) = incoming_body(&listener, BACKUP).await;
+    assert_eq!(body["model"], "lead");
+    let input: Value =
+        serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(input["recent"][0]["answer"], "Hall A costs 3800.");
+    assert_eq!(input["text"], req["text"]);
+    assert!(input.get("routeHint").is_none());
+    assert_eq!(input["dispatchAvailable"], true);
+    let _ = late
+        .write_all(b"HTTP/1.1 503 Busy\r\nContent-Length: 0\r\n\r\n")
+        .await;
+    respond(&mut socket, completion("3800")).await;
+    tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            let replies: i64 = db
+                .query_row(
+                    "SELECT COUNT(*) FROM council_chat_messages WHERE reply_to=? AND body='3800'",
+                    [sent["receipt"]["entryId"].as_str().unwrap()],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            if replies > 0 {
+                assert_eq!(replies, 1);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(usage(&who), (1, 1));
+    assert!(mock.requests_of("prompt").is_empty());
+    assert!(mock.requests_of("new_session").is_empty());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), listener.accept())
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]

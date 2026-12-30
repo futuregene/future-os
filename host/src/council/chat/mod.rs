@@ -100,6 +100,7 @@ pub(super) struct Turn {
     input: Value,
     refs: Value,
     prior: Option<String>,
+    decider_revision: Option<i64>,
 }
 
 pub(super) enum Route {
@@ -235,13 +236,28 @@ pub(super) async fn send(who: &Account, req: Value) -> Result<(Value, Option<Tur
                 input["clarification"] = old.into();
             }
         }
-        Ok((receipt,Some(Turn { id, model, revision, follow_default, epoch:page_epoch(tx)?, project, scope, input, refs, prior:None })))
+        // Pin the opt-in at submission. A later snapshot must not opt an old
+        // draft, a local provider or an explicit read-only turn into a paid call.
+        let decider_revision = if input["routing"] == true && automatic && reviewer::allowed_model(&model)
+            && refs == json!([]) && input.get("review").is_none() && input.get("clarification").is_none()
+            && scheduler::eligible_text(&text) {
+            consent(tx)?
+        } else { None };
+        Ok((receipt,Some(Turn { id, model, revision, follow_default, epoch:page_epoch(tx)?, project, scope, input, refs, prior:None, decider_revision })))
     })).await
 }
 
 impl Turn {
-    fn check(&self, db: &Connection) -> Result<()> {
+    fn check_grant(&self, db: &Connection) -> Result<()> {
         bound(db, &self.scope)?;
+        if self.decider_revision.is_some() && self.decider_revision != consent(db)? {
+            return Err(EXPIRED.into());
+        }
+        Ok(())
+    }
+
+    fn check(&self, db: &Connection) -> Result<()> {
+        self.check_grant(db)?;
         if settings(db)?.1 != self.revision || page_epoch(db)? != self.epoch {
             return Err(EXPIRED.into());
         }

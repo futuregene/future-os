@@ -6,7 +6,7 @@ use serde_json::{json, Map, Value};
 use std::{collections::BTreeMap, net::IpAddr, time::Duration};
 
 mod interactive;
-pub(super) use interactive::{advise, deadline};
+pub(super) use interactive::{advise, deadline, timely};
 #[cfg(test)]
 mod tests;
 

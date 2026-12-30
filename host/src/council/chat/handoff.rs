@@ -279,7 +279,7 @@ impl Handoff {
             return Ok(());
         }
         let turn = &self.turn;
-        bound(tx, &turn.scope)?;
+        turn.check_grant(tx)?;
         let linked:bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM council_chat_delegations WHERE message=? AND request=?)",
             params![turn.id, field(req,"requestId")?], |r| r.get(0),

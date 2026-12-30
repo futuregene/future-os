@@ -71,6 +71,92 @@ async fn clock_questions_have_fresh_host_time_and_only_a_chat_reply() {
 }
 
 #[tokio::test]
+async fn opted_in_chat_uses_one_scoped_decision_without_authorizing_a_worker() {
+    let _home = TestHome::new("chat-advice");
+    let (server, mock, who) = start().await;
+    call(
+        &who,
+        json!({"op":"setDecider","requestId":"allow","revision":1,"enabled":true}),
+    )
+    .await
+    .unwrap();
+    let path = "/api/v1/systemone";
+    let prompts = [
+        "When was this?",
+        "What is today's rate?",
+        "Make a report after I pick a venue",
+        "Pay the invoice now",
+        "Which title?",
+    ];
+    for (i, text) in prompts.into_iter().enumerate() {
+        let mut p = json!({"abstain":u8::from(i==4)});
+        for j in 0..4 {
+            p[format!("o{j}")] = u8::from(i == j).into();
+        }
+        server.push(path, 200, json!({"answers":{"q0":{"probabilities":p}}}));
+        answer(&server, "A private response, not an instruction.");
+        let req = task(&format!("chat-{i}"), text);
+        let row = send_turn(&who, req.clone()).await;
+        assert_eq!(row["text"], "A private response, not an instruction.");
+        call(&who, req).await.unwrap();
+        let posted = posts(&server);
+        assert_eq!(posted.len(), i + 1);
+        let user: Value =
+            serde_json::from_str(posted[i]["messages"][1]["content"].as_str().unwrap()).unwrap();
+        assert_eq!(user["text"], text);
+        assert_eq!(user["dispatchAvailable"], matches!(i, 2 | 4), "{user}");
+        assert_eq!(
+            posted[i]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["function"]["name"] == "dispatch"),
+            matches!(i, 2 | 4)
+        );
+        if i == 2 {
+            assert_eq!(user["routeHint"], "work");
+        }
+        if i == 4 {
+            assert!(user.get("routeHint").is_none());
+        }
+    }
+    for (i, text) in [
+        "Just discuss a possible redesign",
+        "Review /private/sample",
+        "Continue",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        answer(&server, "No change.");
+        send_turn(&who, task(&format!("skip-{i}"), text)).await;
+    }
+    let calls: Vec<_> = server
+        .requests()
+        .into_iter()
+        .filter(|(_, url, _)| url == path)
+        .collect();
+    assert_eq!(calls.len(), prompts.len());
+    for ((_, _, body), text) in calls.iter().zip(prompts) {
+        let wire: Value = serde_json::from_str(body).unwrap();
+        assert_eq!(
+            wire["state"],
+            json!({"candidateWork":[],"dispatchAvailable":true,"text":text})
+        );
+        assert_eq!(
+            wire["questions"]["q0"]["criteria"]
+                .as_object()
+                .unwrap()
+                .len(),
+            5
+        );
+    }
+    assert!(mock.requests_of("new_session").is_empty());
+    assert!(mock.requests_of("prompt").is_empty());
+    sign_out().await;
+}
+
+#[tokio::test]
 async fn repeated_reads_leave_the_final_step_for_a_reply_without_more_authority() {
     let _home = TestHome::new("schedule-no-progress");
     let (server, mock, who) = start().await;
