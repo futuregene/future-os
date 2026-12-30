@@ -14,7 +14,7 @@
   }},
   {"type":"function","function":{
     "name":"dispatch",
-    "description":"Start or continue work beyond a chat reply. Do not dispatch questions you can answer directly. Send the current user message and selected quotes unchanged. Use create for a new session, continue for a finished worker, follow_up for a running worker without interrupting it. Ends this turn. Never combine with other calls.",
+    "description":"Start or continue work requiring execution, including checking live news or feeds. Do not dispatch questions you can answer directly. Send the current user message and selected quotes unchanged. Use create for a new session, continue for a finished worker, follow_up for a running worker without interrupting it. Ends this turn. Never combine with other calls.",
     "parameters":{"type":"object","properties":{
       "action":{"type":"string","enum":["create","continue","follow_up"]},
       "model":{"type":"string","description":"For create only: optional exact reference from workerModels. Omit to inherit mainModel."},

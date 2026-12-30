@@ -40,7 +40,7 @@ pub(super) async fn suggest(who: &Account, turn: &Turn, input: &mut Value) {
         instruction: include_str!("intent.txt").trim().to_owned(),
         options: [
             "answer or read existing board data in chat",
-            "one temporary public lookup without a job",
+            "check a current public source, including news and live feeds",
             "route to a worker now, including a decision-first job",
             "hold for missing input, refuse or request confirmation, without any work",
         ]
@@ -66,7 +66,9 @@ pub(super) async fn suggest(who: &Account, turn: &Turn, input: &mut Value) {
         _ => return,
     };
     input["routeHint"] = hint.into();
-    if hint != "work" {
+    // Board reads cannot fetch live sources. Keep the existing handoff
+    // available for the lead to verify the request, never start one here.
+    if matches!(hint, "reply" | "hold") {
         input["dispatchAvailable"] = false.into();
     }
 }

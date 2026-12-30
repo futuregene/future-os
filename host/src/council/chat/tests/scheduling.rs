@@ -104,14 +104,14 @@ async fn opted_in_chat_uses_one_scoped_decision_without_authorizing_a_worker() {
         let user: Value =
             serde_json::from_str(posted[i]["messages"][1]["content"].as_str().unwrap()).unwrap();
         assert_eq!(user["text"], text);
-        assert_eq!(user["dispatchAvailable"], matches!(i, 2 | 4), "{user}");
+        assert_eq!(user["dispatchAvailable"], matches!(i, 1 | 2 | 4), "{user}");
         assert_eq!(
             posted[i]["tools"]
                 .as_array()
                 .unwrap()
                 .iter()
                 .any(|t| t["function"]["name"] == "dispatch"),
-            matches!(i, 2 | 4)
+            matches!(i, 1 | 2 | 4)
         );
         if i == 2 {
             assert_eq!(user["routeHint"], "work");
@@ -153,6 +153,44 @@ async fn opted_in_chat_uses_one_scoped_decision_without_authorizing_a_worker() {
     }
     assert!(mock.requests_of("new_session").is_empty());
     assert!(mock.requests_of("prompt").is_empty());
+    sign_out().await;
+}
+
+#[tokio::test]
+async fn live_news_can_start_one_fresh_worker_even_with_a_lookup_hint() {
+    let _home = TestHome::new("chat-live-news");
+    let (server, mock, who) = start().await;
+    call(
+        &who,
+        json!({"op":"setDecider","requestId":"allow","revision":1,"enabled":true}),
+    )
+    .await
+    .unwrap();
+    server.push(
+        "/api/v1/systemone",
+        200,
+        json!({"answers":{"q0":{"probabilities":{"o0":0,"o1":1,"o2":0,"o3":0,"abstain":0}}}}),
+    );
+    batch(&server, vec![tool("dispatch", json!({"action":"create"}))]);
+    let text = "告诉我 hackernews 有什么最新新闻";
+    let req = task("news", text);
+    let view = unified::start_worker(&who, &mock, req.clone(), "future/worker").await;
+    let id = field(&view["receipt"], "entryId").unwrap();
+    let rows = settled(&who, id).await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["state"], "sent");
+    let replay = call(&who, req).await.unwrap();
+    assert_eq!(replay["receipt"], view["receipt"]);
+    let sent = posts(&server);
+    assert_eq!(sent.len(), 1);
+    let input: Value =
+        serde_json::from_str(sent[0]["messages"][1]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(input["routeHint"], "lookup");
+    assert_eq!(input["dispatchAvailable"], true);
+    assert_eq!(mock.requests_of("new_session").len(), 1);
+    let prompts = mock.requests_of("prompt");
+    assert_eq!(prompts.len(), 1);
+    assert!(prompts[0].message.starts_with(text));
     sign_out().await;
 }
 

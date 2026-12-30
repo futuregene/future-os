@@ -103,57 +103,24 @@ async fn exercise_handoff(ongoing: bool) {
             r#"{"start":{"instruction":"Compare 30 Hacker News stories","project":0,"mode":"once"}}"#
         },
     );
-    mock.default_data(
-        "set_sandbox_policy",
-        json!({"tier":"off","effectiveMode":"off","reviewer":"user","sandboxAvailable":false}),
-    );
-    mock.push_data("new_session", json!({"sessionId":"fresh"}));
-    let (entered, wait) = oneshot::channel();
-    let (respond, data) = oneshot::channel();
-    mock.push("get_state", Reply::Deferred { entered, data });
-    let (entered, started) = oneshot::channel();
-    let (accept, data) = oneshot::channel();
-    mock.push("prompt", Reply::Deferred { entered, data });
-    let view = call(&who, task.clone()).await.unwrap();
-    let id = field(&view["receipt"], "entryId").unwrap();
-    tokio::time::timeout(Duration::from_secs(15), wait)
-        .await
-        .unwrap()
-        .unwrap();
-    let command = &mock.requests_of("new_session")[0];
-    assert_eq!(
-        command.model_id,
+    let view = start_worker(
+        &who,
+        &mock,
+        task.clone(),
         if ongoing {
             "future/worker"
         } else {
             "future/lead"
-        }
-    );
-    let mut state = get_state_payload("fresh", false);
-    state["queryCount"] = 0.into();
-    state["createdBy"] = "council".into();
-    state["model"] = json!(command.model_id);
-    state["sourceMeta"] = serde_json::from_str(&command.source_meta).unwrap();
-    state["cwd"] = json!(command.cwd);
-    state["permissionLevel"] = "all".into();
-    state["sandboxTier"] = "off".into();
-    mock.default_data("get_state", state.clone());
-    mock.default_data("list_sessions",json!({"sessions":[{"id":"fresh","cwd":command.cwd,"model":command.model_id,"queryCount":0,"isStreaming":false,"updatedAtMs":123}]}));
-    mock.default_data("get_session_presence",json!({"databaseId":"test-agent-database","restoreGeneration":"test-generation","sessions":[{"sessionId":"fresh","status":"present","revision":7}]}));
-    respond.send(state).unwrap();
-    tokio::time::timeout(Duration::from_secs(15), started)
-        .await
-        .unwrap()
-        .unwrap();
+        },
+    )
+    .await;
+    let id = field(&view["receipt"], "entryId").unwrap();
     let prompt = &mock.requests_of("prompt")[0];
     assert!(prompt.message.starts_with(task["text"].as_str().unwrap()));
     assert!(
         prompt.message.contains("Keep the legend.")
             && !prompt.message.contains("private alternative")
     );
-    accept
-        .send(json!({"run_id":prompt.requested_run_id,"accepted_state":"running","run_epoch":1}))
-        .unwrap();
     let messages = settled(&who, id).await;
     assert_eq!(messages.len(), 3, "{messages:?}");
     assert_eq!(messages[2]["state"], "sent");
@@ -179,6 +146,53 @@ async fn exercise_handoff(ongoing: bool) {
     task.as_object_mut().unwrap().remove("automatic");
     assert_eq!(call(&who, task).await.unwrap_err(), CONFLICT);
     sign_out().await;
+}
+
+pub(super) async fn start_worker(
+    who: &Account,
+    mock: &MockAgentGuard,
+    task: Value,
+    expected_model: &str,
+) -> Value {
+    mock.default_data(
+        "set_sandbox_policy",
+        json!({"tier":"off","effectiveMode":"off","reviewer":"user","sandboxAvailable":false}),
+    );
+    mock.push_data("new_session", json!({"sessionId":"fresh"}));
+    let (entered, wait) = oneshot::channel();
+    let (respond, data) = oneshot::channel();
+    mock.push("get_state", Reply::Deferred { entered, data });
+    let (entered, started) = oneshot::channel();
+    let (accept, data) = oneshot::channel();
+    mock.push("prompt", Reply::Deferred { entered, data });
+    let view = call(who, task).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(15), wait)
+        .await
+        .unwrap()
+        .unwrap();
+    let command = &mock.requests_of("new_session")[0];
+    assert_eq!(command.model_id, expected_model);
+    let mut state = get_state_payload("fresh", false);
+    state["queryCount"] = 0.into();
+    state["createdBy"] = "council".into();
+    state["model"] = json!(command.model_id);
+    state["sourceMeta"] = serde_json::from_str(&command.source_meta).unwrap();
+    state["cwd"] = json!(command.cwd);
+    state["permissionLevel"] = "all".into();
+    state["sandboxTier"] = "off".into();
+    mock.default_data("get_state", state.clone());
+    mock.default_data("list_sessions",json!({"sessions":[{"id":"fresh","cwd":command.cwd,"model":command.model_id,"queryCount":0,"isStreaming":false,"updatedAtMs":123}]}));
+    mock.default_data("get_session_presence",json!({"databaseId":"test-agent-database","restoreGeneration":"test-generation","sessions":[{"sessionId":"fresh","status":"present","revision":7}]}));
+    respond.send(state).unwrap();
+    tokio::time::timeout(Duration::from_secs(15), started)
+        .await
+        .unwrap()
+        .unwrap();
+    let prompt = &mock.requests_of("prompt")[0];
+    accept
+        .send(json!({"run_id":prompt.requested_run_id,"accepted_state":"running","run_epoch":1}))
+        .unwrap();
+    view
 }
 
 #[tokio::test]
