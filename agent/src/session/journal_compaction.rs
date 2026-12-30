@@ -504,9 +504,30 @@ impl SqliteStore {
         session_scope: bool,
         limit: Option<usize>,
     ) -> Result<RunReplayPage> {
-        if self.storage_format(session)? == super::content::FORMAT_VERSION {
-            return self.segmented_replay(session, run, since, session_scope, limit);
+        let mut page = if self.storage_format(session)? == super::content::FORMAT_VERSION {
+            self.segmented_replay(session, run, since, session_scope, limit)?
+        } else {
+            self.legacy_replay_page(session, run, since, session_scope, limit)?
+        };
+        // A settled run's token stream is retired after its transcript has
+        // recorded it. The journal then has no stream to replay, but the
+        // session still knows that run — a client asking for its events must
+        // receive an empty replay, not "not known". A run absent from both the
+        // journal and the transcript stays unknown.
+        if !page.known && !run.is_empty() {
+            page.known = self.has_transcript_run(session, run)?;
         }
+        Ok(page)
+    }
+
+    fn legacy_replay_page(
+        &self,
+        session: &str,
+        run: &str,
+        since: i64,
+        session_scope: bool,
+        limit: Option<usize>,
+    ) -> Result<RunReplayPage> {
         let (session, run) = (session.to_owned(), run.to_owned());
         let decode_run = run.clone();
         let (known,rows,snapshot)=self.db.read(move |db| {
