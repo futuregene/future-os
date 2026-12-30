@@ -267,6 +267,8 @@ export interface CouncilDiscovery {
   groups: { name: string; sessions: CouncilSession[]; minNewSessions?: number; projectId?: string; projectRevision?: number; generation?: string }[];
 }
 export interface CouncilReviewPolicy {
+  /** The host chooses an available Future reviewer; an empty model means waiting for the catalogue. */
+  managed?: true;
   /** Optional paid advice for non-standard questions, never extra execution authority. */
   semantic?: boolean;
   insights?: { category: string; compared: number; agreed: number; repeated: number; ask: boolean; projectId: string }[];
@@ -379,6 +381,8 @@ export interface CouncilSnapshot {
   runningIncomplete?: boolean;
   /** First activation offer, not a grant. Omitted for existing ledgers and older hosts. */
   automationDefaults?: true;
+  /** Host bundles automation. Echo the disabled status revision only after confirming activation. */
+  automationRevision?: number;
   /** Supported by this host, not permission to send text. */
   autoIntent?: true;
   /** Explicit desktop host capabilities; never infer file access on a paired machine. */
@@ -448,7 +452,7 @@ export type CouncilMutation =
   | { op: 'addSuggestedProjects'; generation: string; groups: { name: string; projectId?: string; projectRevision?: number; sessions: { id: string; stamp: string }[] }[] }
   | { op: 'createFromSessions'; name: string; projectId?: string; projectRevision?: number; generation?: string; sessions: { id: string; stamp: string }[] }
   | { op: 'improvement'; id: string; revision: number; action: 'adopt' | 'withdraw' }
-  | { op: 'enable'; enabled: boolean; automationDefaults?: true }
+  | { op: 'enable'; enabled: boolean; automationDefaults?: true; automationRevision?: number }
   | { op: 'saveProject'; id?: string; revision?: number; name: string; description: string; goal: string; brief: string; paused: boolean }
   | { op: 'confirmFiling'; projectId: string; sessionId: string; stamp: string }
   | { op: 'assign'; sessionId: string; projectId: string | null; previousProjectId: string | null }

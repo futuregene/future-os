@@ -32,7 +32,7 @@ pub(super) fn init(db: &Connection) -> Result<()> {
     ).map_err(storage)
 }
 
-fn settings(db: &Connection) -> Result<(bool, i64)> {
+pub(super) fn settings(db: &Connection) -> Result<(bool, i64)> {
     db.query_row(
         "SELECT enabled, revision FROM council_decider WHERE id=1",
         [],

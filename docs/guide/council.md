@@ -6,7 +6,7 @@ Describe the outcome you want and what is off limits. Leave routine details to y
 
 ## Open Council
 
-1. Sign in and enable **Settings → Council** on each computer you want to use. You can also open each paired computer’s settings from your phone. Opening settings alone doesn’t scan history. The recommended first-use action, **Enable Council with automation**, enables Decider, model-assisted filing and automatic replies with execution (when a suitable Future reviewer is available). This shares cleaned excerpts with Future and uses account credits. Choose local filing instead to start without these platform services.
+1. Sign in on the work computer and open **Settings → Council** there or on a paired phone. Confirming **Enable Council** turns on routing (Decider), background filing and automatic replies with execution for eligible assignments. These features send cleaned excerpts to Future and use account credits. Opening settings alone does not start a scan.
 2. Open **Council** in the phone’s conversation list or the desktop sidebar. When you first open one computer’s Council, let the computer group past conversations or skip to Chat. If Decider is on, review the notice before a platform-assisted scan.
 3. While reading, Council shows the conversation count, total and percentage. It then groups the conversations and opens **Projects** with suggestions above existing projects, one row per project. Expand a row to rename a new project, uncheck conversations or add it separately. Or select **Add all** and confirm the project and conversation totals. New projects usually require three distinct conversations. A registered, project-specific workspace can be proposed for your review with just one or two. Manual creation and additions to existing projects have no such minimum.
 4. Projects are ordered by latest activity by default; you can sort by name or conversation count. Sorting only changes the display.
@@ -101,9 +101,9 @@ On a new account, after the first scan finishes, the work computer checks a batc
 
 For projects with memory, check each suggested addition before confirming. Joining sends nothing, but future assignments may use shareable project memory. Local-only notes stay off paired devices. Forgetting a note does not erase earlier messages. Correct mistakes by changing the conversation’s project.
 
-The automatic filing switch includes model assistance. Turning it off preserves existing memberships. To change an older local-only preference, turn filing off, turn it back on and confirm the disclosure. A [configured local model](../design/council.md#let-a-local-model-decide-project-membership) can read excerpts of your messages. Use only a trusted service. The first scan and manual searches are separate from background filing.
+Turning off Council stops background filing without removing memberships. Upgrading preserves earlier local-only choices. To use the new defaults, turn Council off and confirm activation again. A [configured local model](../design/council.md#let-a-local-model-decide-project-membership) can read excerpts of your messages. Use only a trusted service. The first scan and manual searches are separate from background filing.
 
-**Decider** is a separate, optional Future platform service. It uses credits and can receive workspace labels, titles, request excerpts and project details. Routing suggestions and automatic model selection can also send a draft excerpt, phase and candidate model names. Turning it on does not override local-only background filing. Turning it off cannot recall data already sent.
+**Decider** is included when you enable Council. It uses credits and can receive workspace labels, titles, request excerpts and project details. Routing suggestions and automatic model selection can also send a draft excerpt, phase and candidate model names. Turning Council off cannot recall data already sent.
 
 **Routing timeout:** With a Future main model and Decider enabled, Council can ask Decider for help interpreting the request. After 3 seconds the main model handles the chat with its original context. Late decisions cannot start another task. For task intake, routing advice or automatic model selection, the same account’s Future main model can make one tool-free fallback call using the same cleaned data and candidates. Both requests may use credits. The 3 seconds limit the wait for Decider, not the time to answer or finish the task.
 
@@ -125,9 +125,9 @@ From the records in **Running**, open progress to see the request, acceptance cr
 
 Only one note can wait at a time. Cancel it before forwarding. Follow-ups may incur model charges; tool-free work stays tool-free. If a question needs answering, the environment changes, a day passes or delivery is uncertain, check the original conversation rather than submitting again. **Recorded, delivered, ended and verified mean different things.**
 
-## Optional: configure AI replies
+## Which questions can Council answer automatically?
 
-Council automatically selects a suitable Future reviewer and shows the scope and daily review limit without requiring configuration. Without an eligible reviewer, automatic replies stay off. Existing limits and single-project grants do not expand on upgrade. Only eligible new Council assignments qualify, not old questions. All-project review skips paused projects and work you lead or explore together.
+Council selects a Future text model and can replace a retired automatic selection from the live catalogue. While the catalogue is unavailable, you can answer yourself; no review slot is spent. An upgrade preserves explicitly pinned reviewers, project scopes and limits. Only eligible single-choice questions on new assignments qualify. Global review skips paused projects and work you lead or explore together.
 
 - **Suggest only:** You decide whether to edit and send. Copying a suggestion doesn’t send it.
 - **Formatting only:** Council may answer exact report length or layout choices. The follow-up has no tools.
@@ -141,7 +141,7 @@ The comparison counts how often your manual single choices without notes matched
 
 Open recent decisions in **Activity** for the choice, reason and follow-up. **Ask me next time** applies only to that project and topic. Future assignments also tell the assistant which topics need you, without sending your voting history. Resetting it does not resend an old answer. To correct a sent decision, open the source or start a tool-free correction discussion when available. This does not restore files.
 
-You can separately opt into paid advice for other single choices. Only checked questions, context and options are sent. **This never expands automatic execution.** Comparisons identify repeat choices in the same project, phase and topic. With learning enabled, a failed or returned delivery linked to a recent automatic choice can hold the same choice for your review for up to 30 days.
+Earlier settings may allow paid advice for other single choices. Only checked questions, context and options are sent. **This never expands automatic execution.** Comparisons identify repeat choices in the same project, phase and topic. With learning enabled, a failed or returned delivery linked to a recent automatic choice can hold the same choice for your review for up to 30 days.
 
 ## Check results
 

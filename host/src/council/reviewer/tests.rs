@@ -322,3 +322,38 @@ fn forged_auto_flags_and_offline_feedback_never_grant_a_ticket() {
         CONFLICT
     );
 }
+
+#[test]
+fn bundled_selection_is_not_a_license_to_replace_an_explicit_reviewer() {
+    let mut db = open(Path::new(":memory:")).unwrap();
+    // Old activation succeeded without a model. A later explicit opt-in
+    // can look identical to a default (global, revision two, same cap).
+    store(&mut db,&json!({"op":"enable","enabled":true,"automationDefaults":true,"requestId":"first","nowMs":now()}),true).unwrap();
+    let mut req = global_policy("execute", 1);
+    req["learn"] = false.into();
+    req["dailyLimit"] = 5.into();
+    store(&mut db, &req, true).unwrap();
+    assert!(!managed(&db).unwrap());
+    assert_eq!(
+        snapshot(&db, now()).unwrap()["reviewPolicy"]["model"],
+        MODEL
+    );
+    let mut models = [
+        "cli/test",
+        "oMLX/flash",
+        "future/decider",
+        "future/video-gen",
+        "future/tts",
+        "future/embedding",
+        "future/test-cli",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    assert_eq!(select(&models, MODEL), None);
+    models.extend(["future/available".into(), "future/deepseek-flash".into()]);
+    assert_eq!(select(&models, MODEL), Some("future/deepseek-flash"));
+    assert_eq!(
+        select(&models, "future/available"),
+        Some("future/available")
+    );
+}

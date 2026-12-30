@@ -81,7 +81,7 @@ function FindRelated({ c, project, find }: Pick<ScreenProps, "c"> & { project: C
   }
   return <View style={s.inset}>
     <Action testID="council-find-related" label={label} onPress={confirm} disabled={disabled} />
-    {c.data.autoOrganize !== undefined && <Text style={s.hint}>{c.data.autoOrganize
+    {c.data.autoOrganize !== undefined && (c.data.autoOrganize || c.data.automationRevision === undefined) && <Text style={s.hint}>{c.data.autoOrganize
       ? w("自动整理已开启。有记忆的项目需手动确认加入。", "Automatic filing is on. Projects with memory require confirmation.")
       : w("想让新会话自动加入？在「军机处设置」中开启「自动整理会话」。", "For future conversations, turn on Organize conversations automatically in Council settings.")}</Text>}
   </View>;

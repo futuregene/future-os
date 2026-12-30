@@ -69,3 +69,13 @@ export function councilReviewModel(view: CouncilSnapshot): string | undefined {
   if (policy && policy.mode !== 'off') return available.find(model => model === policy.model);
   return available.find(model => model === 'future/gpt-6.3-astra') ?? available.find(model => !/[/._-](?:image|embed(?:ding)?|voice|audio|tts|rerank)(?:$|[-._])/i.test(model));
 }
+
+/** An upgrade is not consent. Don't imply a legacy restriction or a pinned
+ * model has been replaced just because the host now supports one switch. */
+export function councilAutomationNotice(view: CouncilSnapshot): 'legacyGrant' | 'waitingForModel' | undefined {
+  if (view.automationRevision === undefined || !view.enabled) return;
+  const policy = view.reviewPolicy;
+  if (!view.decider?.enabled || !view.autoOrganize || view.organizeLocalOnly || policy?.mode !== 'execute') return 'legacyGrant';
+  if (policy.managed) return policy.model ? undefined : 'waitingForModel';
+  if (!view.models.includes(policy.model)) return 'legacyGrant';
+}

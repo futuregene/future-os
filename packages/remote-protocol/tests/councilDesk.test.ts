@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { CouncilEntry, CouncilSnapshot } from '../src/council';
-import { councilAutoIntent, councilLocalIntent, councilProjectActivity, councilProjectList, councilReviewModel } from '../src/councilDesk';
+import { councilAutomationNotice, councilAutoIntent, councilLocalIntent, councilProjectActivity, councilProjectList, councilReviewModel } from '../src/councilDesk';
 import { councilOutcomes } from '../src/councilBrief';
 
 const project = { id: 'p', name: 'Print', sessionIds: ['s'], revision: 2, paused: false, description: '', goal: '', brief: '', participation: 'delegate' as const };
@@ -72,4 +72,14 @@ describe('Council desk shortcuts', () => {
     const reviewPolicy = { mode: 'execute', model: 'future/old' } as CouncilSnapshot['reviewPolicy'];
     expect(councilReviewModel({ ...view, models, reviewPolicy })).toBeUndefined();
   });
+});
+
+it('distinguishes legacy opt-outs, a missing pinned model and a temporarily empty host catalogue', () => {
+  const policy = { mode: 'execute' as const, revision: 2, model: 'future/old', dailyLimit: 5, today: 0, examples: 0, learn: false, projectId: '' };
+  const active = { ...view, automationRevision: 3, autoOrganize: true, reviewPolicy: policy, models: ['future/new'] };
+  expect(councilAutomationNotice(view)).toBeUndefined();
+  expect(councilAutomationNotice(active)).toBe('legacyGrant');
+  expect(councilAutomationNotice({ ...active, models: [policy.model] })).toBeUndefined();
+  expect(councilAutomationNotice({ ...active, reviewPolicy: { ...policy, managed: true, model: '' } })).toBe('waitingForModel');
+  expect(councilAutomationNotice({ ...active, organizeLocalOnly: true })).toBe('legacyGrant');
 });

@@ -66,6 +66,21 @@ pub(in crate::council) fn global_submit(text: &str, stored: &[u8]) -> Result<boo
     Ok(fingerprint(&request)? == stored)
 }
 
+// Pre-marker bundles did not let the user choose the reviewer. A model name
+// or a matching limit alone is not proof: explicit model grants stay pinned.
+pub(in crate::council) fn initial_automation(db: &Connection) -> Result<bool> {
+    let digest = fingerprint(&json!({"op":"enable","enabled":true,"automationDefaults":true}))?;
+    // If that first activation had no catalogue, a manual grant could
+    // still have been the first revision. It is not ours to reassign.
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM council_requests q JOIN council_receipts r ON r.request_id=q.receipt_id
+          WHERE q.rowid=(SELECT min(rowid) FROM council_requests) AND q.fingerprint=? AND r.status='saved')
+          AND NOT EXISTS(SELECT 1 FROM council_receipts WHERE operation='setReviewPolicy' AND status='saved')",
+        [digest],
+        |r| r.get(0),
+    ).map_err(storage)
+}
+
 fn fingerprint(request: &Value) -> Result<Vec<u8>> {
     let mut payload = request.clone();
     let fields = payload.as_object_mut().ok_or(INVALID)?;

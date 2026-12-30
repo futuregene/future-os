@@ -1,4 +1,4 @@
-import type { CouncilSnapshot } from "@future-os/remote-protocol";
+import { councilAutomationNotice, type CouncilSnapshot } from "@future-os/remote-protocol";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AppState, Pressable, ScrollView, Text, View } from "react-native";
 import { ChevronRight } from "lucide-react-native";
@@ -18,7 +18,7 @@ import { Action, Brand, Pick, useInk, useStyles, useWords } from "./ui";
 
 // The lightweight probe is the only passive request. Never persist a signed-in
 // bit or infer access from a pairing, the agent, or a successful past mutation.
-type Status = Pick<CouncilSnapshot, "scopeId" | "enabled" | "signedIn" | "briefKeys" | "automationDefaults" | "chatHome">;
+type Status = Pick<CouncilSnapshot, "scopeId" | "enabled" | "signedIn" | "briefKeys" | "automationDefaults" | "automationRevision" | "chatHome">;
 export function useGate(desktopId: string) {
   const remote = useRemoteControls();
   const { councilRequest, desktopReadable, desktopOnline, desktopSettingsRevision } = remote;
@@ -39,9 +39,9 @@ export function useGate(desktopId: string) {
     const seq = ++generation.current;
     setChecking(true);
     try {
-      const { signedIn, enabled, scopeId, briefKeys, automationDefaults, chatHome } = await councilRequest(desktopId, { op: "status" });
+      const { signedIn, enabled, scopeId, briefKeys, automationDefaults, automationRevision, chatHome } = await councilRequest(desktopId, { op: "status" });
       if (seq !== generation.current) return;
-      setProbe({ status: { signedIn, enabled, scopeId, briefKeys, automationDefaults, chatHome }, binding });
+      setProbe({ status: { signedIn, enabled, scopeId, briefKeys, automationDefaults, automationRevision, chatHome }, binding });
       setFailed(false);
     } catch {
       if (seq === generation.current) setFailed(true);
@@ -117,11 +117,12 @@ export function CouncilEntryPoint({ desktopId, onOpen, onStartup, shortcut, comp
   </View>;
 }
 
-function Activation({ target, disabled, enable }: { target: string; disabled: boolean; enable(automate: boolean): void }) {
+function Activation({ target, disabled, bundled, enable }: { target: string; disabled: boolean; bundled: boolean; enable(automate: boolean): void }) {
   const s = useStyles(); const w = useWords();
   return <View testID="council-activation" style={s.panel}>
     <Text accessibilityRole="header" style={s.title}>{w(`在 ${target} 上启用军机处`, `Enable Council on ${target}`)}</Text>
-    <Text style={s.text}>{w("对本账号在这台电脑上的当前和未来项目，启用 Decider 判断意图、选择模型。电脑可借助本机模型或 Decider 在后台自动整理会话、创建项目。",
+    <Text style={s.text}>{bundled ? w("军机处会为这台电脑上当前和未来的项目分派工作，并在后台整理会话。",
+      "Council routes work for current and future projects on this computer and organizes conversations in the background.") : w("对本账号在这台电脑上的当前和未来项目，启用 Decider 判断意图、选择模型。电脑可借助本机模型或 Decider 在后台自动整理会话、创建项目。",
       "For your current and future projects on this computer, Decider interprets requests and helps choose models. Local models or Decider can help file conversations and create projects automatically in the background.")}</Text>
     <Text style={s.text}>{w("新建执行会话默认完全访问，可读写工作区外的文件、运行命令，无需逐次授权。只读任务不使用工具。",
       "New execution sessions default to full access. Tools can run commands and modify files outside the workspace without per-action approval. Read-only tasks use no tools.")}</Text>
@@ -129,8 +130,8 @@ function Activation({ target, disabled, enable }: { target: string; disabled: bo
       "When a Future model is available, Council can auto-reply to eligible questions on new assignments and continue with existing tool permissions. Up to 5 paid reviews a day.")}</Text>
     <Text style={s.hint}>{w("Future 会收到清理后的工作区名称、会话标题、需求片段、项目信息，以及审阅所需的问题、背景、选项、原任务和验收标准片段。使用模型消耗账号额度，继续执行可能另行计费。",
       "Future receives cleaned workspace names, titles, request excerpts and project details. Reviews also send questions, context, options and excerpts from the original task and acceptance criteria. Model use costs account credits. Continued work may cost extra.")}</Text>
-    <Action testID="council-enable-automation" primary label={w("启用军机处和自动化", "Enable Council with automation")} disabled={disabled} onPress={() => enable(true)} />
-    <Action testID="council-enable-local" label={w("仅启用本地整理", "Enable with local filing only")} disabled={disabled} onPress={() => enable(false)} />
+    <Action testID="council-enable-automation" primary label={bundled ? w("启用军机处", "Enable Council") : w("启用军机处和自动化", "Enable Council with automation")} disabled={disabled} onPress={() => enable(true)} />
+    {!bundled && <Action testID="council-enable-local" label={w("仅启用本地整理", "Enable with local filing only")} disabled={disabled} onPress={() => enable(false)} />}
   </View>;
 }
 
@@ -145,7 +146,8 @@ export function CouncilSettings({ desktopId, targetInHeader }: { desktopId: stri
   const [saving, setSaving] = useState(false);
   const lock = useRef(false);
   const canEdit = !!status?.signedIn && !!status.scopeId && gate.verified && readable && !checking && !saving;
-  const first = status?.signedIn && !status.enabled && status.automationDefaults === true;
+  const bundled = status?.automationRevision !== undefined;
+  const offer = status?.signedIn && !status.enabled && (bundled || status.automationDefaults === true);
   // A delayed press must not grant automation after a new status or account arrives.
   const editable = useRef<Status | undefined>(undefined);
   useLayoutEffect(() => {
@@ -159,15 +161,15 @@ export function CouncilSettings({ desktopId, targetInHeader }: { desktopId: stri
     const requestId = randomId("council");
     try {
       const reply = await remote.councilRequest(desktopId, { op: "enable", enabled, scopeId: status.scopeId, requestId,
-        ...(enabled && first && automate && { automationDefaults: true }) });
+        ...(enabled && offer && automate && { automationDefaults: true, automationRevision: status.automationRevision }) });
       const confirmed = reply.scopeId === status.scopeId && reply.receipt?.requestId === requestId && reply.receipt.status === "saved";
       setLastChange({ scope: status.scopeId, enabled, confirmed });
     } catch { setLastChange({ scope: status.scopeId, enabled, confirmed: false }); }
     finally { await refresh(); lock.current = false; setSaving(false); }
   }
   return <ScrollView testID="council-device-settings" keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={s.content}>
-    {!first && !targetInHeader && <Text style={s.label} numberOfLines={1}>{w("工作电脑", "Work computer")} · {target}</Text>}
-    {first ? <Activation target={target} disabled={!canEdit} enable={automate => void toggle(true, automate)} />
+    {!offer && !targetInHeader && <Text style={s.label} numberOfLines={1}>{w("工作电脑", "Work computer")} · {target}</Text>}
+    {offer ? <Activation bundled={bundled} target={target} disabled={!canEdit} enable={automate => void toggle(true, automate)} />
       : <SettingsSwitch label={w("启用军机处", "Enable Council")} value={gate.verified && gate.allowed} disabled={!canEdit} onChange={value => void toggle(value)}
       description={gate.allowed ? w("新建执行会话默认完全访问，无需逐次授权。关闭不会终止已开始的工作。", "New workers default to full access without per-tool approval. Turning off won’t stop work in progress.")
         : w("首次进入时，电脑根据工作区、标题和你的需求提出项目建议，供你确认。之后可自动整理新会话。", "On first open, your computer suggests projects from workspaces, titles and your requests for you to confirm. Later conversations may be filed automatically.")} />}
@@ -187,6 +189,7 @@ function DevicePolicy({ desktopId, scopeId, gate, reader }: { desktopId: string;
   const w = useWords(); const s = useStyles();
   const c = useCouncil(desktopId, scopeId, gate.desktopOnline, gate.remote.councilRequest, undefined, gate.refresh);
   const chat = c.data?.chat;
+  const notice = c.data && councilAutomationNotice(c.data);
   const [startup, setStartup] = useState<boolean>();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(false);
@@ -198,6 +201,9 @@ function DevicePolicy({ desktopId, scopeId, gate, reader }: { desktopId: string;
     finally { setSaving(false); }
   }
   return <View style={s.group}>
+    {notice && <Text style={s.hint}>{notice === "legacyGrant"
+      ? w("这台电脑仍沿用旧设置，部分功能受限。如需使用新版默认设置，请关闭后重新启用军机处。", "Some features are limited by earlier settings on this computer. Turn Council off and back on to use the new defaults.")
+      : w("暂未找到可用的 Future 文本模型。待办可由你处理，模型可用后会恢复审阅。", "No Future text model is available right now. You can answer to-dos yourself. Reviews resume when a model is available.")}</Text>}
     <SettingsSwitch label={w("启动时打开军机处", "Open Council on startup")} value={!!startup} disabled={startup === undefined || saving || gate.checking}
       description={w("仅在这部手机连接这台电脑时生效。", "Only on this phone with this computer selected.")}
       onChange={value => void changeStartup(value)} />
@@ -214,8 +220,8 @@ function DevicePolicy({ desktopId, scopeId, gate, reader }: { desktopId: string;
     </View>}
     {c.data?.autoOrganize && c.data.organizeLocalOnly && !c.data.autoIntent && <Text style={s.hint}>{w("自动整理仅在电脑本地进行，不调用模型。可在高级设置中关闭。", "Automatic filing runs locally without models. Turn it off in Advanced settings.")}</Text>}
     {c.data && <Policy c={{ ...c, data: c.data, host: gate.target, blocked: key => gate.checking || c.blocked(key) }}>
-      {c.data.autoOrganize !== undefined && <Filing c={c} host={gate.target} checking={gate.checking} enabled={c.data.autoOrganize} />}
-      {c.data.decider && <DeciderSwitch c={c} host={gate.target} checking={gate.checking} setting={c.data.decider} />}
+      {c.data.automationRevision === undefined && c.data.autoOrganize !== undefined && <Filing c={c} host={gate.target} checking={gate.checking} enabled={c.data.autoOrganize} />}
+      {c.data.automationRevision === undefined && c.data.decider && <DeciderSwitch c={c} host={gate.target} checking={gate.checking} setting={c.data.decider} />}
     </Policy>}
     {!!c.notice && <Text accessibilityLiveRegion="polite" style={s.accent}>{c.notice}</Text>}
     <Action label={w("刷新", "Refresh")} disabled={!c.online || c.busy || c.loading} onPress={() => { void gate.refresh(); void c.refresh(); }} />

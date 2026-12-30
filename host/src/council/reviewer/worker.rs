@@ -19,6 +19,7 @@ struct Assessment {
 }
 
 enum Action {
+    Resolve(Vec<Card>),
     Assess(Assessment),
     Send(Value, Reply),
 }
@@ -66,6 +67,16 @@ fn eligible(tx: &Connection, session: &str, question: &str, run: &str) -> Result
 // Each ticket names one exact answer target. Keep title, model and a short
 // explanation for the activity list, never full prompts or conversation text.
 fn next(tx: &Transaction<'_>, scope: &str, cards: Vec<Card>, at: i64) -> Result<Option<Action>> {
+    plan(tx, scope, cards, at, None)
+}
+
+fn plan(
+    tx: &Transaction<'_>,
+    scope: &str,
+    cards: Vec<Card>,
+    at: i64,
+    models: Option<&[String]>,
+) -> Result<Option<Action>> {
     require_enabled(tx)?;
     let active:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM council_review_policy p JOIN council_login l ON l.id=p.id WHERE l.scope=? AND p.mode<>'off')",[scope],|r|r.get(0)).map_err(storage)?;
     if !active {
@@ -74,14 +85,14 @@ fn next(tx: &Transaction<'_>, scope: &str, cards: Vec<Card>, at: i64) -> Result<
     tx.execute("UPDATE council_reviews SET state='stopped' WHERE (state IN ('checking','sending') AND updated<?1) OR (state='queued' AND (updated<?2 OR updated>?3))",params![at-CHECK_TIMEOUT,at-EXPIRE,at]).map_err(storage)?;
     tx.execute("DELETE FROM council_review_enrolled WHERE work IN (SELECT work FROM council_handoffs WHERE created_ms<?)",[at-90*DAY]).map_err(storage)?;
     let mut candidate = None;
-    for (item, template) in cards {
+    for (item, template) in &cards {
         let q = &item["question"];
         if q["mode"] != "single" {
             continue;
         }
-        let sid = field(&item, "id")?;
+        let sid = field(item, "id")?;
         let key = field(q, "id")?;
-        let run = field(&item, "runId")?;
+        let run = field(item, "runId")?;
         let Some(Eligible {
             work,
             project,
@@ -152,6 +163,20 @@ fn next(tx: &Transaction<'_>, scope: &str, cards: Vec<Card>, at: i64) -> Result<
             continue;
         }
         if candidate.is_none() {
+            // Do not spend quota or occupy the single ticket on an absent
+            // reviewer. Fetch outside the transaction, then recheck the whole
+            // card, account and grant just as for a fresh badge pass.
+            let model = if execute && managed(tx)? {
+                let Some(models) = models else {
+                    return Ok(Some(Action::Resolve(cards)));
+                };
+                let Some(selected) = select(models, &model) else {
+                    continue;
+                };
+                selected.to_owned()
+            } else {
+                model
+            };
             if advice && !critic::can_advise(&model, q) {
                 continue;
             }
@@ -393,7 +418,20 @@ async fn run(who: &Account, cards: Vec<Card>) -> Result<()> {
         mutate(db, |tx| next(tx, &scope, cards, now()))
     })
     .await?;
+    let action = if let Some(Action::Resolve(cards)) = action {
+        let Some(models) = catalogue().await else {
+            return Ok(());
+        };
+        let scope = who.scope.clone();
+        discovery::database(who, move |db| {
+            mutate(db, |tx| plan(tx, &scope, cards, now(), Some(&models)))
+        })
+        .await?
+    } else {
+        action
+    };
     match action {
+        Some(Action::Resolve(_)) => Err(STORAGE.into()),
         None => Ok(()),
         Some(Action::Assess(job)) => {
             let response = match gateway::review_model(&job.model).await {

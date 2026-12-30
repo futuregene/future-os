@@ -39,6 +39,9 @@ pub(super) fn snapshot(db: &Connection, at: i64) -> Result<Value> {
         "model":r.get::<_,String>(3)?,"dailyLimit":r.get::<_,i64>(4)?,"learn":r.get::<_,bool>(5)?,"today":r.get::<_,i64>(6)?,
         "supportsGlobal":true,"global":r.get::<_,bool>(7)?,"semantic":r.get::<_,bool>(8)?
     }))).map_err(storage)?;
+    if policy["mode"] == "execute" && managed(db)? {
+        policy["managed"] = true.into();
+    }
     policy["examples"] = if policy["learn"] != true {
         0.into()
     } else if policy["global"] == true {
@@ -59,42 +62,86 @@ pub(super) fn snapshot(db: &Connection, at: i64) -> Result<Value> {
     Ok(json!({"reviewPolicy":policy,"briefReviews":reviews}))
 }
 
-// Mirror councilReviewModel for a fresh grant. Don't silently substitute a
-// different service on failure, or pick a media/embedding endpoint as a critic.
-pub(super) async fn pick_default() -> Option<String> {
-    tokio::time::timeout(
-        Duration::from_secs(6),
-        crate::agent_bridge::list_agent_models(),
+fn managed(db: &Connection) -> Result<bool> {
+    let (revision, marked): (i64, bool) = db
+        .query_row(
+            "SELECT revision, revision IN (SELECT revision FROM council_review_managed)
+         FROM council_review_policy",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(storage)?;
+    Ok(marked || (revision == 2 && ledger::initial_automation(db)?))
+}
+
+// Only an automatically selected Future text model can follow catalogue
+// changes. Keep a working model; don't change providers or retry a paid call.
+pub(super) fn select<'a>(models: &'a [String], preferred: &str) -> Option<&'a str> {
+    models
+        .iter()
+        .map(String::as_str)
+        .filter(|model| {
+            critic::allowed_model(model)
+                && !model
+                    .to_ascii_lowercase()
+                    .split(['/', '-', '.', '_'])
+                    .any(|p| {
+                        matches!(
+                            p,
+                            "image"
+                                | "embed"
+                                | "embedding"
+                                | "voice"
+                                | "audio"
+                                | "tts"
+                                | "rerank"
+                                | "video"
+                        )
+                    })
+        })
+        .min_by_key(|model| (*model != preferred, *model != "future/deepseek-flash"))
+}
+
+async fn catalogue() -> Option<Vec<String>> {
+    Some(
+        tokio::time::timeout(
+            Duration::from_secs(6),
+            crate::agent_bridge::list_agent_models(),
+        )
+        .await
+        .ok()?
+        .ok()?
+        .into_iter()
+        .map(|m| m.reference())
+        .collect(),
     )
-    .await
-    .ok()?
-    .ok()?
-    .into_iter()
-    .map(|model| model.reference())
-    .filter(|model| {
-        critic::allowed_model(model)
-            && !model
-                .to_ascii_lowercase()
-                .split(['/', '-', '.', '_'])
-                .any(|p| {
-                    matches!(
-                        p,
-                        "image" | "embed" | "embedding" | "voice" | "audio" | "tts" | "rerank"
-                    )
-                })
-    })
-    .min_by_key(|model| model != "future/gpt-6.3-astra")
+}
+
+pub(super) async fn pick_default() -> Option<String> {
+    select(&catalogue().await?, "future/gpt-6.3-astra").map(str::to_owned)
 }
 
 pub(super) fn activate(tx: &Transaction<'_>, model: &str) -> Result<()> {
+    let revision: i64 = tx
+        .query_row("SELECT revision FROM council_review_policy", [], |r| {
+            r.get(0)
+        })
+        .map_err(storage)?;
     configure(
         tx,
-        &json!({"revision":1,"mode":"execute","model":model,"dailyLimit":5,
+        &json!({"revision":revision,"mode":"execute","model":model,"dailyLimit":5,
         "global":true,"projectId":"","learn":false}),
+        true,
+    )?;
+    tx.execute(
+        "INSERT INTO council_review_managed VALUES(?)",
+        [revision + 1],
     )
+    .map_err(storage)?;
+    Ok(())
 }
 
-fn configure(tx: &Transaction<'_>, req: &Value) -> Result<()> {
+fn configure(tx: &Transaction<'_>, req: &Value, automatic: bool) -> Result<()> {
     let revision = req["revision"].as_i64().ok_or(INVALID)?;
     let mode = field(req, "mode")?;
     let limit = req["dailyLimit"]
@@ -121,8 +168,10 @@ fn configure(tx: &Transaction<'_>, req: &Value) -> Result<()> {
                 active_project(&ledger::membership(tx)?, pid)?;
                 pid
             };
-            let model = field(req, "model")?;
-            if !critic::allowed_model(model) {
+            // An offline activation may enroll work, but cannot request a
+            // review until the worker resolves a real, eligible model.
+            let model = req["model"].as_str().ok_or(INVALID)?;
+            if !(critic::allowed_model(model) || (automatic && model.is_empty())) {
                 return Err(INVALID.into());
             }
             (pid, model)
@@ -205,7 +254,7 @@ fn feedback(tx: &Transaction<'_>, req: &Value, at: i64) -> Result<()> {
 pub(super) fn apply(tx: &Transaction<'_>, req: &Value) -> Result<Value> {
     let at = req["nowMs"].as_i64().ok_or(INVALID)?;
     match field(req,"op")? {
-        "setReviewPolicy"=>configure(tx,req)?,
+        "setReviewPolicy"=>configure(tx,req,false)?,
         "reviewFeedback"=>feedback(tx,req,at)?,
         "reviewPreference"=>insights::preference(tx,req,at)?,
         "stopReview"=>{

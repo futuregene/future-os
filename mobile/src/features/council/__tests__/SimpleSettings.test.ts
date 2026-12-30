@@ -205,3 +205,23 @@ it("keeps active trial and improvement withdrawal reachable independently of cus
   await press("Refresh"); await press("How to improve"); await press("Undo change"); await confirm();
   expect(mutations()[1]).toMatchObject({ op: "improvement", id: "change", revision: 4, action: "withdraw" });
 });
+
+
+it("uses one host-scoped activation on bundled hosts and hides separate permissions even with an obsolete reviewer", async () => {
+  setup({ global: true, mode: "execute", model: recommended, managed: true });
+  setResponse({ ...response, enabled: false, automationRevision: 7 });
+  await mount(settings());
+  expect(action("Enable with local filing only")).toBeUndefined();
+  expect(messages()).toContain("account credits");
+  expect(mutations()).toEqual([]);
+  setResponse({ ...response, enabled: true, automationRevision: 8, models: ["future/deepseek-flash"], decider: { enabled: true, revision: 8 }, organizeLocalOnly: false });
+  await press("Enable Council");
+  expect(mutations()).toEqual([{ op: "enable", enabled: true, scopeId: "shot", requestId: expect.any(String), automationDefaults: true, automationRevision: 7 }]);
+  expect(tree.root.findAllByType(Switch).map(node => node.props.accessibilityLabel)).toEqual(["Enable Council", "Open Council on startup"]);
+  for (const text of [execute, organize, "Decider", recommended, "No eligible"]) expect(messages()).not.toContain(text);
+  setResponse({ ...response, enabled: false, automationRevision: 9 });
+  await toggle("Enable Council", false);
+  expect(mutations()[1]).toEqual({ op: "enable", enabled: false, scopeId: "shot", requestId: expect.any(String) });
+  await press("Enable Council");
+  expect(mutations()[2]).toMatchObject({ op: "enable", enabled: true, automationDefaults: true, automationRevision: 9 });
+});

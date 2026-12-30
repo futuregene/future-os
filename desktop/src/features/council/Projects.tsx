@@ -251,7 +251,7 @@ export function ProjectDetail({ desk, project }: { desk: Desk; project: CouncilP
             disabled={paused || desk.discovery.disabled}
             onConfirm={() => desk.discovery!.run({ action: "restart", projectId: id, projectRevision: revision })}
           />
-          <small className="cc-grow">{t("manual.future")}</small>
+          {snapshot.automationRevision === undefined && <small className="cc-grow">{t("manual.future")}</small>}
         </div>
       )}
       {history}

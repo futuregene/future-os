@@ -444,3 +444,59 @@ async fn current_project_is_offered_as_an_append_not_a_second_project() {
     assert!(old.get("workstreams").is_none());
     sign_out().await;
 }
+
+#[tokio::test]
+async fn bundled_reactivation_requires_current_offer_and_preserves_daily_spend() {
+    let _home = TestHome::new("bundled-reactivation");
+    let mock = mock_agent();
+    session(&mock);
+    let scope = login().await;
+    enable(&scope).await;
+    let off = send(
+        &scope,
+        json!({"op":"enable","enabled":false,"requestId":"stop"}),
+    )
+    .await
+    .unwrap();
+    let status = request(json!({"op":"status"}), true).await.unwrap();
+    assert!(status["automationRevision"].is_number());
+    assert_eq!(off["automationRevision"], status["automationRevision"]);
+    let who = account::verified().await.unwrap().unwrap();
+    open(&who.path)
+        .unwrap()
+        .execute(
+            "UPDATE council_review_policy SET day=?,spent=3",
+            [now() / 86_400_000],
+        )
+        .unwrap();
+    mock.default_data(
+        "list_models",
+        json!({"models":[],"defaultModel":"","isScoped":false}),
+    );
+    let mut req = json!({"op":"enable","enabled":true,"automationDefaults":true,"automationRevision":status["automationRevision"],"requestId":"again"});
+    for _ in 0..2 {
+        let view = send(&scope, req.clone()).await.unwrap();
+        assert!(view["automationRevision"].is_number());
+        assert_eq!(view["decider"]["enabled"], true);
+        assert_eq!(view["organizeLocalOnly"], false);
+        assert_eq!(view["autoOrganize"], true);
+        assert_eq!(view["reviewPolicy"]["mode"], "execute");
+        assert_eq!(view["reviewPolicy"]["managed"], true);
+        assert_eq!(view["reviewPolicy"]["model"], "");
+        assert_eq!(view["reviewPolicy"]["today"], 3);
+        assert_eq!(view["reviewPolicy"]["dailyLimit"], 5);
+    }
+    session(&mock);
+    let recovered = send(&scope, json!({"op":"snapshot"})).await.unwrap();
+    assert_eq!(recovered["reviewPolicy"]["model"], "future/test");
+    assert_eq!(recovered["reviewPolicy"]["today"], 3);
+    send(
+        &scope,
+        json!({"op":"enable","enabled":false,"requestId":"stop-again"}),
+    )
+    .await
+    .unwrap();
+    req["requestId"] = "late".into();
+    assert_eq!(send(&scope, req).await.unwrap_err(), CONFLICT);
+    sign_out().await;
+}

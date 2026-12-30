@@ -425,7 +425,10 @@
   "noThread": "No matching local conversation. Refresh and try again.",
   "enable": "Enable Council",
   "activation": {
+    "legacyGrant": "Some features are limited by earlier settings on this computer. Turn Council off and back on to use the new defaults.",
+    "waitingForModel": "No Future text model is available right now. You can answer to-dos yourself. Reviews resume when a model is available.",
     "title": "Enable Council on {{host}}?",
+    "routing": "Council routes work and organizes conversations in the background. Future receives cleaned workspace names, conversation titles, message excerpts and project details.",
     "filing": "Decider helps route work. Council can use Decider and local models to organize conversations automatically in the background. Future receives cleaned workspace names, conversation titles, excerpts from your messages and project details.",
     "review": "If a Future model is available, Council can answer eligible questions automatically and resume work with tools under existing permissions in all current and future projects. Future receives the question, context, options and excerpts from the task and acceptance criteria.",
     "cost": "Model calls use account credits. Up to 5 reviews per day. Continued work may cost extra. New execution sessions default to full access. Tools can run commands and modify files outside the workspace without per-action approval. Read-only tasks use no tools.",

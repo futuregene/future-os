@@ -377,3 +377,32 @@ describe("automatic Council settings", () => {
     expect(writes).toEqual([{ target: "remote", input: { op: "setReviewPolicy", mode: "execute", model: astra, dailyLimit: 5, global: true, projectId: "", semantic: false, learn: false, revision: 1, requestId: expect.any(String), scopeId: remote.scopeId } }]);
   });
 });
+
+it("uses one versioned activation and never renders individual controls or a stale reviewer on bundled hosts", async () => {
+  local.enabled = false;
+  local.automationRevision = 7;
+  await render();
+  expect(container.querySelectorAll(".cc-activation button")).toHaveLength(1);
+  expect(container.textContent).toContain(en.activation.cost);
+  expect(writes).toEqual([]);
+  await click(en.enable);
+  expect(writes).toMatchObject([{ input: { op: "enable", enabled: true, automationDefaults: true, automationRevision: 7 } }]);
+  local.enabled = true;
+  local.automationRevision = 8;
+  local.decider = { revision: 8, enabled: true };
+  local.organizeLocalOnly = false;
+  local.models = ["future/deepseek-flash"];
+  local.reviewPolicy = { ...local.reviewPolicy!, mode: "execute", global: true, model: astra, managed: true };
+  await refresh();
+  expect(container.querySelectorAll("[role=switch]")).toHaveLength(2);
+  for (const label of [execute, en.autoOrganize, en.decider.title, copy.unavailable, astra])
+    expect(container.textContent).not.toContain(label);
+  expect(writes).toHaveLength(1);
+  await click(en.enable);
+  expect(writes[1]?.input).toEqual({ op: "enable", enabled: false, scopeId: local.scopeId, requestId: expect.any(String) });
+  local.enabled = false;
+  local.automationRevision = 9;
+  await refresh();
+  await click(en.enable);
+  expect(writes[2]?.input).toMatchObject({ op: "enable", enabled: true, automationDefaults: true, automationRevision: 9 });
+});
