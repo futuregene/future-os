@@ -312,7 +312,7 @@ function Detail({ route, covered, find, step, draftKey, resumeChat, ...props }: 
     case "compose": return <Compose {...props} target={route.target} onDelivered={route.onDelivered} />;
     case "work": return <WorkProcess {...props} route={route} />;
     case "replies": return <RecentReplies {...props} reviewId={route.reviewId} />;
-    case "entry": return <EntryDetail {...props} entry={route.entry} artifactId={route.artifactId} />;
+    case "entry": return <EntryDetail {...props} entry={route.entry} artifactId={route.artifactId} resumeChat={resumeChat} />;
     case "project": return <Project key={route.projectId} {...props} projectId={route.projectId} covered={covered} find={find} />;
     case "session": return <SessionDetail {...props} sessionId={route.sessionId} />;
     case "memory": return <Memory {...props} projectId={route.projectId} memoryId={route.memoryId} />;

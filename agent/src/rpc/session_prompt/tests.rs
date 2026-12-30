@@ -2055,6 +2055,74 @@ async fn coalescing_follow_ups_fold_into_one_run_in_queue_order() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn coalescing_keeps_worker_batches_between_separate_user_turns() {
+    let provider = ScriptedProvider::new(vec![
+        text_turn("initial answer"),
+        text_turn("first answer"),
+        text_turn("reconciled"),
+        text_turn("last answer"),
+    ]);
+    let fixture = run_fixture(provider, "coalesce-worker-boundary");
+    let mut session = fixture.session;
+    session.prompt("initial", &[], &[], None, None).unwrap();
+    // Queue before yielding to the initial run. Even a user quoting the
+    // notification header belongs to a separate turn.
+    let mut runs = Vec::new();
+    for (id, text) in [
+        ("user-a", "[future-goal] goal g: quoted by the user"),
+        ("goal-batch:b", "[future-goal] goal g: batch B"),
+        ("goal-batch:c", "[future-goal] goal g: batch C"),
+        ("user-d", "continue"),
+    ] {
+        let ack = session
+            .enqueue_prompt(
+                text,
+                &[],
+                &[],
+                None,
+                id,
+                crate::runtime::BusyPolicy::EnqueueCoalescing,
+            )
+            .unwrap();
+        assert_eq!(ack.accepted_state, crate::runtime::RunAcceptedState::Queued);
+        runs.push(ack.run_id);
+    }
+    wait_for_run_end(&session).await;
+    for index in [0, 1, 3] {
+        let started = session.start_next_scheduled().unwrap();
+        assert_eq!(started.run_id, runs[index]);
+        wait_for_run_end(&session).await;
+        // This fixture has no scheduler worker to release the completed lease.
+        session.scheduler.finish_active(&started.run_id).unwrap();
+    }
+    assert!(session.scheduler.queued().is_empty());
+    let texts: Vec<_> = session
+        .messages
+        .read()
+        .iter()
+        .filter(|m| m.role == "user")
+        .map(|m| m.text())
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            "initial",
+            "[future-goal] goal g: quoted by the user",
+            "[future-goal] goal g: batch B\n\n[future-goal] goal g: batch C",
+            "continue",
+        ]
+    );
+    let merged: Vec<_> = session
+        .scheduler
+        .recent_terminal_acks()
+        .into_iter()
+        .filter(|ack| ack.reason == "merged")
+        .map(|ack| ack.client_request_id)
+        .collect();
+    assert_eq!(merged, ["goal-batch:c"]);
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn coalescing_uses_the_last_folded_requests_execution_settings() {
     // The user's LATEST instruction decides how the combined turn runs: the
     // front request's own execution settings must not be reused for it.

@@ -32,7 +32,7 @@ export function MessageFrame({
   role,
 }: {
   /** Already localized: "You" / "Research Copilot". */
-  author: string;
+  author: ReactNode;
   /** Extra classes for the body, e.g. a streaming block's containment. */
   bodyClassName?: string;
   children: ReactNode;

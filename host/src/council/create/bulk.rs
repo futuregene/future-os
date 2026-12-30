@@ -279,3 +279,24 @@ async fn remote_single_group_crosses_three_batches_without_per_session_catalogue
     assert_eq!(mock.requests_of("get_state").len(), 93);
     sign_out().await;
 }
+
+#[test]
+fn only_the_stored_workspace_exception_can_confirm_a_singleton() {
+    let mut db = setup(Path::new(":memory:"));
+    let rows = fixture(&db);
+    let req = request_for(&[group(&db, "Orchard", &rows[9..])]);
+    assert!(store_bound(&mut db, &req, false, None, &rows).is_err());
+    db.execute("INSERT INTO council_small_workspace VALUES('s9')", [])
+        .unwrap();
+    for rejected in [
+        group(&db, "其他", &rows[9..]),
+        group(&db, "Orchard", &rows[..1]),
+    ] {
+        assert!(store_bound(&mut db, &request_for(&[rejected]), false, None, &rows).is_err());
+    }
+    store_bound(&mut db, &req, false, None, &rows).unwrap();
+    assert_eq!(
+        ledger::snapshot(&db).unwrap()["projects"][0]["sessionIds"],
+        json!(["s9"])
+    );
+}

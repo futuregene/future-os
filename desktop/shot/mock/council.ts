@@ -314,8 +314,10 @@ function chatExample(state: CouncilSnapshot, en: boolean) {
   const issue = projects.find(p => p.id === "issue")!;
   const at = cover.updatedAtMs;
   const model = "future/gpt-6.3-astra";
-  state.models = [...new Set([model, "future/gpt-6.3", ...state.models])];
+  state.models = [...new Set([model, "future/gpt-6.3", "codex-cli/gpt-6.3-astra", ...state.models])];
   state.chat = {
+    routing: true,
+    models: state.models,
     automatic: true,
     through: 5,
     model,

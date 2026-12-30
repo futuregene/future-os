@@ -533,10 +533,11 @@ impl InMemoryRunQueue {
     /// one out of the queue, so the caller can fold their content into the
     /// front run's payload before it starts.
     ///
-    /// Two boundaries decide the prefix, and both preserve order:
+    /// The following boundaries preserve order:
     ///
     /// - the front request must itself have opted in ([`BusyPolicy::
     ///   coalesces`]); a plain `enqueue_if_busy` request absorbs nothing;
+    /// - a goal supervisor batch and an ordinary prompt never fold together;
     /// - folding stops at the first request that did not opt in, and at the
     ///   first request that would push the *merged* payload past
     ///   `max_request_bytes` (the front was validated on its own, and folding
@@ -549,20 +550,23 @@ impl InMemoryRunQueue {
     /// clients learn the submission was answered as part of another run.
     pub fn drain_coalescing_after_first(&self) -> Vec<ScheduledRunRequest> {
         let mut state = self.state.lock();
-        let Some((front_bytes, front_coalesces)) = state
-            .queued
-            .front()
-            .map(|front| (front.payload_bytes, front.busy_policy.coalesces()))
-        else {
+        let Some(front) = state.queued.front() else {
             return Vec::new();
         };
-        if !front_coalesces {
+        if !front.busy_policy.coalesces() {
             return Vec::new();
         }
-        let mut remaining = self.max_request_bytes.saturating_sub(front_bytes);
+        // Goal supervision namespaces its delivery IDs. This client-supplied
+        // marker groups requests only; it grants no authority over a turn.
+        let is_batch = |r: &ScheduledRunRequest| r.client_request_id.starts_with("goal-batch:");
+        let front_is_batch = is_batch(front);
+        let mut remaining = self.max_request_bytes.saturating_sub(front.payload_bytes);
         let mut count = 0usize;
         for request in state.queued.iter().skip(1) {
-            if !request.busy_policy.coalesces() || request.payload_bytes > remaining {
+            if !request.busy_policy.coalesces()
+                || is_batch(request) != front_is_batch
+                || request.payload_bytes > remaining
+            {
                 break;
             }
             remaining -= request.payload_bytes;
@@ -1587,6 +1591,28 @@ mod tests {
         assert!(InMemoryRunQueue::new("session-empty", 1)
             .drain_coalescing_after_first()
             .is_empty());
+    }
+
+    #[test]
+    fn coalescing_never_skips_an_intervening_source() {
+        for ids in [
+            ["user-a", "goal-batch:b", "user-c"],
+            ["goal-batch:a", "user-b", "goal-batch:c"],
+        ] {
+            let queue = queue();
+            for id in ids {
+                queue
+                    .accept(id, None, BusyPolicy::EnqueueCoalescing, Value::Null)
+                    .unwrap();
+            }
+            for id in ids {
+                assert!(queue.drain_coalescing_after_first().is_empty());
+                let (request, _) = queue.start_next(1).unwrap();
+                assert_eq!(request.client_request_id, id);
+                queue.finish_active(&request.run_id).unwrap();
+            }
+            assert!(queue.queued().is_empty());
+        }
     }
 
     #[test]

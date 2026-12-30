@@ -133,7 +133,7 @@ function review(desk: Desk, idea: Idea, drafts: Map<string, Draft>) {
   const adding = projectId !== undefined;
   const project = board.snapshot.projects.find(p => p.id === projectId);
   const stale = conflict || (adding && (!project || project.paused || project.revision !== projectRevision));
-  const minimum = adding ? 1 : Math.max(1, discovery?.data.minNewSessions ?? 1);
+  const minimum = adding ? 1 : Math.max(1, idea.minNewSessions ?? discovery?.data.minNewSessions ?? 1);
   const single = councilCreateProject(project?.name ?? draft.title, chosen);
   if (projectId !== undefined)
     single.projectId = projectId;

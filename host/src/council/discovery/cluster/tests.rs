@@ -19,6 +19,40 @@ fn document(id: &str, cwd: &str, title: &str, user: &str) -> Document {
 }
 
 #[test]
+fn catch_alls_are_not_products_but_similar_names_survive() {
+    for bucket in [
+        "其他",
+        "其它项目",
+        " 其他 · 事项 ",
+        "杂项",
+        "未分类",
+        "待归类会话",
+        "Other",
+        "OTHERS",
+        "other projects",
+        "MiSc.",
+        "Miscellaneous Tasks",
+        "Uncategorized",
+        "catch-all",
+    ] {
+        assert!(catch_all(bucket), "{bucket}");
+        assert!(!review_label(bucket), "{bucket}");
+        assert!(workspace(bucket).is_none(), "{bucket}");
+    }
+    for name in [
+        "OtherApp",
+        "Other Worlds",
+        "MiscTools",
+        "其他语言学习",
+        "星河项目",
+    ] {
+        assert!(!catch_all(name), "{name}");
+        assert!(review_label(name), "{name}");
+    }
+    assert!(topic("Project Misc", "", std::iter::empty()).is_none());
+}
+
+#[test]
 fn workspace_retains_only_a_plausible_product_basename() {
     for (path, label) in [
         (r"C:\Users\name\Blue_Sky\.worktrees\beta\src", "Blue Sky"),
@@ -38,6 +72,8 @@ fn workspace_retains_only_a_plausible_product_basename() {
         r"C:\Users\Someone",
         "/work/shared",
         "/work/Project",
+        "/work/Notes",
+        "/work/新建文件夹",
         "/work/project/../Atlas",
         "/home/name/.future/workspaces/chat/ReadableName",
         "/.worktrees/branch",

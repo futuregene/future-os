@@ -133,6 +133,10 @@ struct Server {
 
 impl Server {
     async fn connect(binary: PathBuf) -> Result<Self> {
+        Self::connect_with_budget(binary, Duration::from_secs(30)).await
+    }
+
+    async fn connect_with_budget(binary: PathBuf, budget: Duration) -> Result<Self> {
         let mut cmd = Command::new(binary);
         #[cfg(windows)]
         cmd.creation_flags(0x08000000);
@@ -159,15 +163,21 @@ impl Server {
             seq: 0,
             version: None,
         };
-        let hello = server
-            .call(
-                "initialize",
-                json!({
-                    "clientInfo":{"name":"future_os","version":env!("CARGO_PKG_VERSION")},
-                    "capabilities":{"experimentalApi":true}
-                }),
-            )
-            .await?;
+        let handshake = server.call(
+            "initialize",
+            json!({
+                "clientInfo":{"name":"future_os","version":env!("CARGO_PKG_VERSION")},
+                "capabilities":{"experimentalApi":true}
+            }),
+        );
+        let hello = timeout(budget, handshake)
+            .await
+            .unwrap_or_else(|_| Err(RpcTimeout { method: "initialize".into() }.into()))
+            .inspect_err(|error| {
+                if error.is::<RpcTimeout>() {
+                    tracing::warn!(pid = ?server._child.id(), ?budget, "Codex app-server did not answer initialize before the local startup deadline");
+                }
+            })?;
         server.version = discovery::version(&hello);
         server
             .send(json!({"method":"initialized","params":{}}))
@@ -392,7 +402,11 @@ pub(super) fn stream(
             biased;
             _ = tx.closed() => {} // Cancellation drops the exclusively leased child.
             result = run(&target, &request, &tx, generation, session) => if let Err(error) = result {
-                let message = format!("{error:#}");
+                let message = if error.downcast_ref::<RpcTimeout>().is_some_and(|e| e.method == "initialize") {
+                    "The local app-server did not finish starting. No model request was sent. Please retry.".to_owned()
+                } else {
+                    format!("{error:#}")
+                };
                 let message = if message.starts_with('[') {
                     message
                 } else {

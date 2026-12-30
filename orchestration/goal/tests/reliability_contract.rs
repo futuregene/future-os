@@ -105,6 +105,11 @@ fn steer_is_acknowledged_only_after_completed_writeback() {
     let cr = cli_root();
     let (_rt, shared) = mock_env(MockState {
         stream_error: true,
+        // Re-dispatch needs evidence the first attempt actually failed. An
+        // unknown outcome is fenced separately by ambiguous_attach_never_reprompts_even_after_restart.
+        run_states: vec![
+            serde_json::json!({"requestedRun":{"runId":"mock-run-1","status":"error","error":"failed before tool execution"}}),
+        ],
         ..Default::default()
     });
     let goal = init_goal(&cr, "steering restart");
@@ -151,6 +156,11 @@ fn steer_is_acknowledged_only_after_completed_writeback() {
         .unwrap()
         .is_empty());
     let messages = shared.lock().unwrap().prompt_messages.clone();
+    assert_eq!(
+        messages.len(),
+        2,
+        "the correction must survive the failed attempt"
+    );
     assert!(messages
         .iter()
         .all(|m| m.contains("preserve this correction")));

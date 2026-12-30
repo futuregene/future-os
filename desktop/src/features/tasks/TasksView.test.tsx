@@ -1029,6 +1029,18 @@ describe("tasksView", () => {
     expect((field(container, "Time") as HTMLInputElement).value).toBe("");
   });
 
+  it("preserves command output verbatim when the shell prompt and prices contain dollar signs", async () => {
+    const output = "$ TRADE_OS_BIN=./trade-os ./run_snapshot.sh\nexit 0 · 5.5s\nnet $1,107.89  cash $83.48";
+    const { container } = await renderView(
+      [task({ action: "command", command: "TRADE_OS_BIN=./trade-os ./run_snapshot.sh" })],
+      vi.fn(),
+      MODELS,
+      [run({ threadId: null, resultSummary: output })],
+    );
+    await click(rows(container)[0]);
+    expect(runCard(container, "cash")?.querySelector("pre")?.textContent).toBe(output);
+  });
+
   /** The run ledger renders the model's markdown, not its raw source. */
   it("renders a completed run's summary as markdown", async () => {
     const { container } = await renderView(

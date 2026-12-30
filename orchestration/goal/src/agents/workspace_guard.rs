@@ -178,12 +178,29 @@ pub fn todo_workspaces(goal: &Goal, agent_id: &str, todo: &crate::state::Todo) -
         .filter(|s| !s.trim().is_empty())
         .collect();
     if scopes.is_empty() {
+        // An unscoped scout's envelope explicitly forbids file writes. Do not
+        // turn a reusable agent's fallback into permission for evidence files.
+        // A validator can still write, so keep its conservative reservation.
+        if read_only(todo) {
+            return vec![];
+        }
         return agent_workspaces(goal, agent_id);
     }
     scopes
         .iter()
         .map(|s| normalize_workspace_path_at(s, std::path::Path::new(&goal.cwd)))
         .collect()
+}
+
+/// Scoped scouts may write evidence notes. An ordinary unscoped advancement
+/// is unknown, not read-only; neither free text nor capability tags grant this.
+pub(crate) fn read_only(todo: &crate::state::Todo) -> bool {
+    todo.class == crate::state::TaskClass::Scout
+        && todo.validator.is_none()
+        && todo
+            .required_write_scope
+            .iter()
+            .all(|s| s.trim().is_empty())
 }
 
 pub fn todo_workspace_conflicts(
@@ -195,7 +212,7 @@ pub fn todo_workspace_conflicts(
     conflicts_for_paths(goal, agent_id, &todo_workspaces(goal, agent_id, todo), now)
 }
 
-fn live_holder(todo: &crate::state::Todo, agent_id: &str, now: u64) -> bool {
+pub(crate) fn live_holder(todo: &crate::state::Todo, agent_id: &str, now: u64) -> bool {
     !matches!(
         todo.status,
         crate::state::TodoStatus::Done | crate::state::TodoStatus::Superseded
@@ -611,6 +628,21 @@ mod tests {
             vec![claimed("t1", "agent-a", 2000)],
         );
         assert!(live_workspace_conflicts(&goal, "agent-a", 1000).is_empty());
+    }
+
+    #[test]
+    fn only_unscoped_file_read_only_scouts_skip_fallback() {
+        let mut goal = goal_with(
+            &[("a", vec!["/repo"]), ("b", vec!["/repo"])],
+            vec![claimed("t", "a", 2000)],
+        );
+        goal.todos[0].class = crate::state::TaskClass::Scout;
+        assert!(live_workspace_conflicts(&goal, "b", 1000).is_empty());
+        goal.todos[0].validator = Some("check".into());
+        assert_eq!(live_workspace_conflicts(&goal, "b", 1000).len(), 1);
+        goal.todos[0].validator = None;
+        goal.todos[0].required_write_scope = vec!["notes".into()];
+        assert!(!todo_workspaces(&goal, "a", &goal.todos[0]).is_empty());
     }
 
     #[test]

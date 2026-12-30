@@ -55,8 +55,10 @@ pub(super) fn discussion_only(text: &str) -> bool {
 pub(in crate::council) struct Handoff {
     turn: Arc<Turn>,
     index: usize,
+    model: Option<String>,
     mode: bot::Mode,
     destination: Destination,
+    revision_of: Option<Box<Value>>,
 }
 
 enum Destination {
@@ -74,10 +76,25 @@ pub(super) async fn route(who: &Account, turn: Arc<Turn>, route: Route) -> Resul
     if turn.scope != who.scope || turn.input["routing"] != true || turn.input["automatic"] != true {
         return Err(SCOPE.into());
     }
-    let mut origin = Handoff::new(turn, 0, bot::Mode::Once);
+    let revising = matches!(&route, Route::Revise { .. });
+    if let Some(review) = turn.input.get("review") {
+        let Route::Revise { work, .. } = &route else {
+            return Err(SCOPE.into());
+        };
+        if review["mode"] != "revise"
+            || work["id"] != review["workId"]
+            || work["revision"] != review["revision"]
+            || work["runId"] != review["runId"]
+            || work["sessionId"] != review["sessionId"]
+        {
+            return Err(EXPIRED.into());
+        }
+    }
+    let mut origin = Handoff::new(turn, 0, bot::Mode::Once, None);
     match route {
         Route::Create {
             project,
+            model,
             workspace,
             title,
         } => {
@@ -88,9 +105,13 @@ pub(super) async fn route(who: &Account, turn: Arc<Turn>, route: Route) -> Resul
                 return Err(INVALID.into());
             }
             origin.index = project;
+            origin.model = model;
             origin.destination = Destination::Create { workspace, title };
         }
-        Route::Continue { work, session } => {
+        Route::Continue { work, session } | Route::Revise { work, session } => {
+            if revising {
+                origin.revision_of = Some(Box::new(work.clone()));
+            }
             let worker = worker::Worker::verify(&mut origin, work, session, false).await?;
             origin.destination = Destination::Continue(Box::new(worker));
         }
@@ -105,12 +126,29 @@ pub(super) async fn route(who: &Account, turn: Arc<Turn>, route: Route) -> Resul
 }
 
 impl Handoff {
-    pub(super) fn new(turn: Arc<Turn>, index: usize, mode: bot::Mode) -> Self {
+    pub(super) fn new(
+        turn: Arc<Turn>,
+        index: usize,
+        mode: bot::Mode,
+        model: Option<String>,
+    ) -> Self {
         Self {
             turn,
             index,
+            model,
             mode,
             destination: Destination::Legacy,
+            revision_of: None,
+        }
+    }
+
+    pub(in crate::council) fn append_review(&self, message: &mut String) {
+        if self.revision_of.is_some() {
+            if self.turn.input.get("review").is_some() {
+                review::append(&self.turn, message);
+            } else {
+                message.push_str("\nReturn a complete revised version of the existing result. Preserve the original. Keep its format unless the user asks for another.");
+            }
         }
     }
 
@@ -152,6 +190,19 @@ impl Handoff {
             } => req["cwd"] = json!(cwd),
             Destination::Continue(worker) => worker.submit(&mut req)?,
             _ => (),
+        }
+        // Pin new workers before policy selection. A continuation already has
+        // a model bound to its session and must never be retargeted.
+        if !matches!(self.destination, Destination::Continue(_)) {
+            if let Some(model) = &self.model {
+                if !items(&turn.input, "workerModels")?
+                    .iter()
+                    .any(|m| m == model)
+                {
+                    return Err(MODEL.into());
+                }
+            }
+            req["model"] = json!(self.model.as_ref().unwrap_or(&turn.model));
         }
         if let Some(pid) = &turn.project {
             req["projectId"] = json!(pid);
@@ -236,6 +287,7 @@ impl Handoff {
         if !linked || settings(tx)?.1 != turn.revision || page_epoch(tx)? != turn.epoch {
             return Err(EXPIRED.into());
         }
+        review::check(tx, turn)?;
         self.check_target(tx, req)
     }
 
@@ -262,6 +314,9 @@ impl Handoff {
             != 1
         {
             return Err(CONFLICT.into());
+        }
+        if let Some(work) = &self.revision_of {
+            editions::reserve(tx, request, work, self.turn.input.get("review"))?;
         }
         self.mark_sent(tx)
     }

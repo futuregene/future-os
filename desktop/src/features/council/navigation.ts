@@ -10,7 +10,7 @@ export type Tab = "chat" | "today" | "all" | "projects" | "results" | "running";
 export type Detail
   = | { kind: "review"; questions: Question[] }
     | { kind: "session" | "project"; id: string }
-    | { kind: "entry"; entry: CouncilEntry; artifactId?: string; projectOutput?: boolean }
+    | { kind: "entry"; entry: CouncilEntry; artifactId?: string; projectOutput?: boolean; result?: "read" | "options" }
     | { kind: "memory"; card: CouncilChatCard }
     | { kind: "receipts" | "pile" | "decisions" | "activity" };
 
@@ -21,6 +21,7 @@ export interface Desk {
   go: (detail: Detail) => void;
   back: () => void;
   quote?: (message: Pick<CouncilChatMessage, "id" | "revision">) => void;
+  chat?: () => void;
   conversation: (sessionId: string, opener: HTMLElement) => void;
 }
 

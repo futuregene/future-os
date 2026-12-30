@@ -64,6 +64,26 @@
     "questionNext": "Next question",
     "defaultTitle": "FutureOS",
     "agentDoneNoText": "The assistant finished but returned no text.",
+    "workers": {
+      "title": "Multi-agent collaboration · Automatic update",
+      "worker": "Worker",
+      "passed": "Checks passed",
+      "failed": "Checks failed",
+      "review": "Awaiting review",
+      "original": "View original notification"
+    },
+    "scheduledTask": "Scheduled task",
+    "councilInstructions": {
+      "summary": "Council instructions",
+      "autonomy": "Scope of work",
+      "decisions": "Decisions to confirm",
+      "outcome": "Reporting results",
+      "delivery": "One-time delivery",
+      "report": "Report format",
+      "files": "PDF and PowerPoint files",
+      "estimate": "Cost comparison",
+      "explore": "Exploration only"
+    },
     "noFinalReply": "The model ended generation without a final reply",
     "noFinalReplyDetail": "Generated content has been kept. You can send another request.",
     "messagesLoadFailed": "Couldn't load this conversation. Please try again — if it keeps happening, restart FutureOS.",

@@ -18,8 +18,13 @@ import { hasReplyMeta, isCompletedWithoutReply } from "./agentMessageFormatters"
 import { MessageMeta } from "./MessageMeta";
 import { AttachmentChip } from "./messages/AttachmentChip";
 import { ChoiceAnswerTags } from "./messages/ChoiceAnswerTags";
+import { splitCouncilPrompt } from "./messages/councilPrompt";
 import { MessageFrame } from "./messages/MessageFrame";
 import { CompactionDivider, StatusDivider } from "./messages/MessageStatus";
+import { splitWorkerPrompts } from "./messages/parseWorkerReports";
+import { splitTaskPrompt } from "./messages/taskEnvelope";
+import { TaskPrompt } from "./messages/TaskPrompt";
+import { WorkerAuthor, WorkerReports } from "./messages/WorkerReports";
 import { PreviewSyncBadge } from "./PreviewSyncBadge";
 import { buildReplyBlocks, replyCopyText, splitFinalAnswer } from "./replyBlocks";
 import { ReplyProcess } from "./ReplyProcess";
@@ -222,7 +227,7 @@ function MessageBlockImpl({
             hovered ? "opacity-100" : "pointer-events-none opacity-0",
           )}
           copied={copiedKey === "default"}
-          onCopy={() => void copy(copyableText)}
+          onCopy={() => void copy(isUser ? message.content : copyableText)}
         />
       )
     : null;
@@ -268,22 +273,72 @@ function MessageBlockImpl({
     );
   }
 
-  // A prompt that answers a choice card carries the card's printed sentence
-  // (`choiceAnswerText`), and the bubble draws that sentence as a tag rather
-  // than as prose the reader typed. It need not be at the head: the composer
-  // writes the pill at the caret, so an answer picked mid-sentence lands inside
-  // the words. The text is only classified, never rewritten — the copy button
-  // still yields the sentence that was sent.
-  const promptEcho = isUser && message.content ? splitChoiceAnswerEcho(message.content) : null;
-  const promptProse = promptEcho && promptEcho.echoes.length > 0 ? promptEcho.rest : null;
-  const userPrompt = promptEcho && promptEcho.echoes.length > 0
+  const attachments = message.attachments && message.attachments.length > 0
     ? (
-        <>
-          <ChoiceAnswerTags className={promptProse ? "mb-2" : undefined} echoes={promptEcho.echoes} />
-          {promptProse ? <MarkdownContent content={promptProse} workspaceId={workspaceId} /> : null}
-        </>
+        <div className={cn("mt-2 flex flex-wrap gap-1.5", isUser && "justify-end")}>
+          {message.attachments.map(attachment => (
+            <AttachmentChip key={`${message.id}:${attachment.path}`} attachment={attachment} />
+          ))}
+        </div>
       )
     : null;
+
+  if (isUser) {
+    const parts = splitWorkerPrompts(message.content);
+    // The queue retained one attachment list and one message id. Keep them
+    // unique, and keep the copy action tied to the original unsplit prompt.
+    const attachmentIndex = parts.reduce((last, part, index) => part.reports ? last : index, 0);
+    const frames = parts.map(({ content, reports, offset }, index) => {
+      // A prompt that answers a choice card carries the card's printed sentence
+      // (`choiceAnswerText`), and the bubble draws that sentence as a tag rather
+      // than as prose the reader typed. It need not be at the head: the composer
+      // writes the pill at the caret, so an answer picked mid-sentence lands inside
+      // the words. The text is only classified, never rewritten — the copy button
+      // still yields the sentence that was sent.
+      const task = !reports && content ? splitTaskPrompt(content) : null;
+      const promptEcho = !task && !reports && content ? splitChoiceAnswerEcho(content) : null;
+      const promptProse = promptEcho?.echoes.length ? promptEcho.rest : content;
+      const council = !task && !reports && promptProse ? splitCouncilPrompt(promptProse) : null;
+      const userPrompt = !reports && (
+        <>
+          {promptEcho && promptEcho.echoes.length > 0 && (
+            <ChoiceAnswerTags className={promptProse ? "mb-2" : undefined} echoes={promptEcho.echoes} />
+          )}
+          {task && <TaskPrompt task={task} workspaceId={workspaceId} />}
+          {!task && promptProse && <MarkdownContent content={council?.task ?? promptProse} workspaceId={workspaceId} />}
+          {council?.rest && <MarkdownContent content={council.rest} workspaceId={workspaceId} />}
+          {council && (
+            <details className="mt-2 border-t border-accent/20 pt-2">
+              <summary className="cursor-pointer text-13 text-ink-muted hover:text-ink">{t("thread.councilInstructions.summary")}</summary>
+              {council.sections.map(section => (
+                <div className="mt-3" key={section.index}>
+                  <div className="mb-1 font-semibold">{t(`thread.councilInstructions.${section.key}`)}</div>
+                  <MarkdownContent content={section.markdown} workspaceId={workspaceId} />
+                </div>
+              ))}
+            </details>
+          )}
+        </>
+      );
+
+      return (
+        <MessageFrame
+          key={offset}
+          author={reports ? <WorkerAuthor /> : task ? t("thread.scheduledTask") : t(message.authorKey)}
+          createdAt={message.createdAt}
+          dataMessageId={parts.length === 1 ? dataMessageId : undefined}
+          footer={index === parts.length - 1 ? copyControl : undefined}
+          onEnter={() => onHover(message.id)}
+          onLeave={() => onLeave(message.id)}
+          role={reports ? "assistant" : "user"}
+        >
+          {reports ? <WorkerReports content={content} reports={reports} workspaceId={workspaceId} /> : userPrompt}
+          {index === attachmentIndex && attachments}
+        </MessageFrame>
+      );
+    });
+    return frames.length === 1 ? frames[0] : <div className="space-y-4" data-message-id={dataMessageId}>{frames}</div>;
+  }
 
   // One rendered slice of the reply.
   const renderBlocks = (list: readonly ReplyBlock[]) => list.map((block) => {
@@ -311,10 +366,9 @@ function MessageBlockImpl({
       bodyClassName={streaming ? `**:data-[streamed-block]:${STREAMED_BLOCK_CONTAINMENT}` : undefined}
       createdAt={message.createdAt}
       dataMessageId={dataMessageId}
-      footer={isUser ? copyControl : undefined}
       onEnter={() => onHover(message.id)}
       onLeave={() => onLeave(message.id)}
-      role={isUser ? "user" : "assistant"}
+      role="assistant"
     >
       {segments && visibleBlocks
         ? (
@@ -340,34 +394,17 @@ function MessageBlockImpl({
             </div>
           )
         : message.content
-          ? isUser
-            // A prompt is markdown like a reply: the same pipeline renders the
-            // user's `@` file mentions (their `[name](./path)` link form), `#`
-            // conversation references and `[label](http…)` links — and a
-            // heading, list or code block they typed arrives formatted instead
-            // of as its own source. A prompt never streams, so it takes the
-            // static parse rather than the streaming one. A prompt that picked
-            // a choice card's row goes through `userPrompt` instead (above).
-            ? (userPrompt ?? <MarkdownContent content={message.content} workspaceId={workspaceId} />)
-            : (
-                <StreamingMarkdownContent
-                  choiceAnswer={choiceAnswer}
-                  content={message.content}
-                  workspaceId={workspaceId}
-                  live={streaming}
-                />
-              )
+          ? (
+              <StreamingMarkdownContent
+                choiceAnswer={choiceAnswer}
+                content={message.content}
+                workspaceId={workspaceId}
+                live={streaming}
+              />
+            )
           : null}
-      {message.attachments && message.attachments.length > 0
-        ? (
-            <div className={cn("mt-2 flex flex-wrap gap-1.5", isUser && "justify-end")}>
-              {message.attachments.map(attachment => (
-                <AttachmentChip key={`${message.id}:${attachment.path}`} attachment={attachment} />
-              ))}
-            </div>
-          )
-        : null}
-      {!isUser && !segments && message.runId
+      {attachments}
+      {!segments && message.runId
         ? (
             <AgentActivityList
               items={message.activityItems}
@@ -376,7 +413,7 @@ function MessageBlockImpl({
               workspacePath={workspacePath}
             />
           )
-        : !isUser && !segments
+        : !segments
             ? (
                 <AgentActivityList
                   items={message.activityItems}
@@ -385,7 +422,7 @@ function MessageBlockImpl({
                 />
               )
             : null}
-      {!isUser && (message.terminationNotice || noFinalReply)
+      {message.terminationNotice || noFinalReply
         ? (
             <div className="mt-4">
               <StatusDivider
@@ -432,7 +469,7 @@ function MessageBlockImpl({
             </div>
           )
         : null}
-      {!isUser && footerHasContent
+      {footerHasContent
         ? (
             <div className="flex flex-wrap items-center gap-2 mt-3 justify-start">
               {streaming
@@ -472,7 +509,7 @@ function MessageBlockImpl({
         : null}
     </MessageFrame>
   );
-  return isUser ? block : <ImageGalleryContext value={imageGallery}>{block}</ImageGalleryContext>;
+  return <ImageGalleryContext value={imageGallery}>{block}</ImageGalleryContext>;
 }
 
 /**

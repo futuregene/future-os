@@ -25,7 +25,7 @@ export async function collectCouncilDiscovery(
     for (const group of page.groups) {
       const key = group.name.trim().toLowerCase();
       const prev = groups.get(key);
-      if (prev && (prev.projectId !== group.projectId || prev.projectRevision !== group.projectRevision || prev.generation !== group.generation)) {
+      if (prev && (prev.minNewSessions !== group.minNewSessions || prev.projectId !== group.projectId || prev.projectRevision !== group.projectRevision || prev.generation !== group.generation)) {
         throw new Error('COUNCIL_STALE');
       }
       for (const session of group.sessions) {

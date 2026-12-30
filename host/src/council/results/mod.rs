@@ -177,7 +177,15 @@ fn release(tx: &Transaction<'_>, work: &[&Work], claim_ms: i64, at: i64) -> Resu
 
 pub(super) async fn refresh(who: &Account) -> Result<()> {
     let at = now();
-    let work = database(who, move |db| mutate(db, |tx| claim(tx, at))).await?;
+    let work = database(who, move |db| {
+        mutate(db, |tx| {
+            if enabled(tx)? {
+                super::editions::reconcile(tx, at)?;
+            }
+            claim(tx, at)
+        })
+    })
+    .await?;
     if work.is_empty() {
         return Ok(());
     }
@@ -215,6 +223,9 @@ pub(super) async fn refresh(who: &Account) -> Result<()> {
                     .filter(|item| !observed.contains(&item.id))
                     .collect();
                 release(tx, &missed, at, checked)?;
+                if enabled(tx)? {
+                    super::editions::reconcile(tx, checked)?;
+                }
                 Ok(waiting)
             })
         })

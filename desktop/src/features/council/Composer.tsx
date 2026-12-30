@@ -19,7 +19,7 @@ function composerKey(target: Target, entry?: CouncilEntry) {
   return JSON.stringify(["composer", target.projectId, target.sessionId, target.cwd, entry?.id, entry?.revision, entry?.buildId]);
 }
 
-export function Composer({ desk, projectId = "", sessionId = "", entry }: { desk: Desk; projectId?: string; sessionId?: string; entry?: CouncilEntry }) {
+export function Composer({ desk, projectId = "", sessionId = "", entry, result }: { desk: Desk; projectId?: string; sessionId?: string; entry?: CouncilEntry; result?: boolean }) {
   const [advanced, setAdvanced] = useState(false);
   const [target, select] = useCouncilDraft(desk.board, JSON.stringify(["target", projectId, sessionId, entry?.id, entry?.revision]), { projectId, sessionId, cwd: "" });
   const key = composerKey(target, entry);
@@ -29,6 +29,7 @@ export function Composer({ desk, projectId = "", sessionId = "", entry }: { desk
         key={key}
         draftKey={key}
         entry={entry}
+        result={result}
         projectLocked={!!(projectId || sessionId || entry)}
         sessionLocked={!!sessionId}
         select={select}
@@ -41,9 +42,10 @@ export function Composer({ desk, projectId = "", sessionId = "", entry }: { desk
   );
 }
 
-function Input({ desk, target, draftKey, expanded, open, select, entry, projectLocked, sessionLocked }: {
+function Input({ desk, target, draftKey, expanded, open, select, entry, result, projectLocked, sessionLocked }: {
   select: (target: Target) => void;
   entry?: CouncilEntry;
+  result?: boolean;
   desk: Desk;
   target: Target;
   projectLocked: boolean;
@@ -257,7 +259,7 @@ function Input({ desk, target, draftKey, expanded, open, select, entry, projectL
           value={text}
           aria-label={t("input")}
           aria-describedby={footnoteId}
-          placeholder={t(board.problem ? "draftOnly" : `prompt.${intent}`)}
+          placeholder={t(board.problem ? "draftOnly" : result && intent === "delegate" ? "resultPrompt" : `prompt.${intent}`)}
           disabled={board.busy}
           onChange={e => patch({ text: e.target.value })}
           onKeyDown={(e) => {

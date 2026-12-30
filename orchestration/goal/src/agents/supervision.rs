@@ -13,7 +13,17 @@ use std::{
     time::{Duration, Instant},
 };
 
-const TICK: Duration = Duration::from_secs(2);
+const PATROL: Duration = Duration::from_secs(15);
+/// How often the watcher rechecks a live lease holder's process. A worker that
+/// is SIGKILLed writes nothing to the ledger, so no change stamp or broadcast
+/// can wake the watcher; while an open todo names a live holder pid, poll at
+/// this cadence instead of waiting for the idle patrol.
+const HOLDER_PROBE: Duration = Duration::from_secs(1);
+const RETRY: Duration = Duration::from_secs(2);
+const CHANGE_PROBE: Duration = Duration::from_millis(200);
+const MERGE_WINDOW: Duration = Duration::from_millis(500);
+const MAX_BATCH_BYTES: usize = 32 * 1024;
+const DELIVERY_BYTES: usize = 16 * 1024;
 const MAX_BATCH_NOTES: usize = 32;
 
 /// How long a starting watcher retries a contended `watch.lock` before it
@@ -30,6 +40,18 @@ const MAX_BATCH_NOTES: usize = 32;
 const WATCH_LOCK_CONTENTION_GRACE: Duration = Duration::from_millis(500);
 /// Poll interval while waiting out that transient contention.
 const WATCH_LOCK_RETRY: Duration = Duration::from_millis(5);
+
+/// Whether an open todo still names a live lease holder whose death the
+/// watcher must notice even if it leaves no ledger trace. Mirrors
+/// `task_lease::dead_holder_todos`, which is what the pass reports.
+fn has_live_holder(goal: &crate::state::Goal) -> bool {
+    use crate::state::TodoStatus;
+    goal.todos.iter().any(|todo| {
+        todo.status == TodoStatus::Open
+            && todo.claimed_by.is_some()
+            && todo.holder_pid.is_some_and(crate::compat::pid_alive)
+    })
+}
 
 fn lock_file(store: &Store, goal: &str, suffix: &str) -> Result<File> {
     // IDs are not paths (also safe for legacy/user-selected goal IDs).
@@ -108,7 +130,7 @@ fn lock_is_contended(error: &std::io::Error) -> bool {
 ///
 /// The three lock files guard three different things, but they fail for one
 /// reason and have one fix, and the reader needs the sentence, not a stream of it:
-/// the watcher ticks every two seconds and a note write happens on most ticks, so
+/// the watcher wakes on ledger changes and a note write happens on most ticks, so
 /// an unguarded `eprintln!` would be a message every tick. Running degraded is a
 /// deliberate choice (a goal with no watcher delivers nothing at all), so it is
 /// said plainly rather than silently.
@@ -158,7 +180,7 @@ pub struct Note {
 ///
 /// The dedup scan is the expensive part (it replays the goal), so a sweep that
 /// has several observations to report reads the ledger once instead of once per
-/// note — a watcher tick must stay cheap enough to run every two seconds on a
+/// note — a watcher tick must stay cheap enough to run on every change on a
 /// goal with dozens of finished todos.
 pub fn queue_many(store: &mut Store, goal: &str, notes: Vec<Note>) -> Result<()> {
     if notes.is_empty() {
@@ -194,6 +216,76 @@ pub fn queue_many(store: &mut Store, goal: &str, notes: Vec<Note>) -> Result<()>
         })?;
     }
     Ok(())
+}
+
+// Unknown kinds fail toward immediate delivery. Only routine progress waits.
+fn urgent(kind: &str) -> bool {
+    !matches!(
+        kind,
+        TODO_DONE_NOTE_KIND | COMPLETION_REPORT_KIND | "progress" | "status"
+    )
+}
+
+fn note_text(message: &str) -> String {
+    if message.len() <= 4096 {
+        return message.to_owned();
+    }
+    if serde_json::from_str::<serde_json::Value>(message)
+        .is_ok_and(|v| v["type"] == "task_delivery")
+    {
+        if message.len() <= DELIVERY_BYTES {
+            return message.to_owned();
+        }
+        // Older producers may exceed the wire contract. Keep the original in
+        // SupervisorNote and send a valid pointer, never half a JSON object.
+        return serde_json::json!({"type":"task_delivery","oversized":true,"next_action":"Read the full delivery in supervisor events."}).to_string();
+    }
+    crate::executor::truncate_evidence(message, 4096)
+}
+
+fn build_batch(
+    goal_id: &str,
+    events: &[crate::store::StoredEvent],
+    mut assigned: HashSet<String>,
+) -> Option<(Vec<String>, String)> {
+    let header = |count| {
+        format!("[future-goal] goal {goal_id}: {count} event(s). Reconcile current status before acting; events may be stale. Read `future goal supervisor events --goal {goal_id}` for full evidence.")
+    };
+    let mut bytes = header(MAX_BATCH_NOTES).len();
+    let mut keys = Vec::new();
+    let mut body = String::new();
+    'collect: for priority in [true, false] {
+        for event in events {
+            let Event::SupervisorNote {
+                dedup_key,
+                message,
+                note_kind,
+                ..
+            } = &event.event
+            else {
+                continue;
+            };
+            if urgent(note_kind) != priority || !assigned.insert(dedup_key.clone()) {
+                continue;
+            }
+            let line = note_text(message);
+            bytes += 1 + line.len();
+            // The omitted key is not persisted in this batch; retry next pass.
+            if bytes > MAX_BATCH_BYTES {
+                break 'collect;
+            }
+            keys.push(dedup_key.clone());
+            body.push('\n');
+            body.push_str(&line);
+            if keys.len() == MAX_BATCH_NOTES {
+                break 'collect;
+            }
+        }
+    }
+    (!keys.is_empty()).then(|| {
+        let message = header(keys.len()) + &body;
+        (keys, message)
+    })
 }
 
 /// Prepare a fixed-size immutable batch or retry an unacknowledged one. A
@@ -264,30 +356,10 @@ pub async fn flush(store: &mut Store, goal_id: &str, client: &mut AgentClient) -
         }
     }
     if pending.is_none() {
-        let mut keys = Vec::new();
-        let mut lines = Vec::new();
-        for event in &events {
-            if let Event::SupervisorNote {
-                dedup_key, message, ..
-            } = &event.event
-            {
-                if !assigned.contains(dedup_key) {
-                    assigned.insert(dedup_key.clone());
-                    keys.push(dedup_key.clone());
-                    // Delivery receipts are already bounded and carry final
-                    // outcome + evidence pointers; do not clip them at 800 chars.
-                    lines.push(crate::executor::truncate_evidence(message, 4096));
-                    if keys.len() == MAX_BATCH_NOTES {
-                        break;
-                    }
-                }
-            }
-        }
-        if keys.is_empty() {
+        let Some((keys, message)) = build_batch(goal_id, &events, assigned) else {
             return Ok(());
-        }
+        };
         let batch_id = uuid::Uuid::new_v4().to_string();
-        let message = format!("[future-goal] goal {goal_id}: {} event(s). Reconcile current status before acting; events may be stale. Read `future goal supervisor events --goal {goal_id}` for full evidence.\n{}", keys.len(), lines.join("\n"));
         store.append(Event::SupervisorBatchPrepared {
             goal_id: goal_id.into(),
             batch_id: batch_id.clone(),
@@ -321,6 +393,11 @@ pub fn pending_delivery(store: &Store, goal_id: &str) -> Result<bool> {
     if store.replay(goal_id)?.is_none() {
         return Ok(false);
     }
+    Ok(pending_priority(store, goal_id)?.is_some())
+}
+
+// None = drained, Some(true) = bypass the collection window.
+fn pending_priority(store: &Store, goal_id: &str) -> Result<Option<bool>> {
     let events = store.events(goal_id)?;
     let receipts: HashSet<&str> = events
         .iter()
@@ -342,7 +419,17 @@ pub fn pending_delivery(store: &Store, goal_id: &str) -> Result<bool> {
             _ => Vec::new(),
         })
         .collect();
-    Ok(events.iter().any(|e| matches!(&e.event, Event::SupervisorNote { dedup_key, .. } if !delivered.contains(dedup_key.as_str()))))
+    Ok(events
+        .iter()
+        .filter_map(|e| match &e.event {
+            Event::SupervisorNote {
+                dedup_key,
+                note_kind,
+                ..
+            } if !delivered.contains(dedup_key.as_str()) => Some(urgent(note_kind)),
+            _ => None,
+        })
+        .max())
 }
 
 /// Note kind for "this advancement work is finished and awaits acceptance".
@@ -364,7 +451,7 @@ const COMPLETION_REPORT_KIND: &str = "completed";
 /// reported yet.
 ///
 /// The note is normally enqueued by the command that completed the todo (and by
-/// the watcher's next tick, two seconds later), so this window only covers a
+/// the watcher's next wake), so this window only covers a
 /// completion whose process died between the ledger write and the note — a
 /// restart catch-up, not a historical backfill. Without a bound, the first tick
 /// after an upgrade would queue one note per advancement todo ever finished,
@@ -475,7 +562,7 @@ pub fn sweep(store: &mut Store, goal_id: &str) -> Result<()> {
 /// command must never fail over its sidecar.
 pub async fn rearm(store: &mut Store, goal_id: &str) -> Result<()> {
     match watcher(store, goal_id) {
-        // Somebody owns the loop; its next tick (2 s) reports what is pending.
+        // Somebody owns the loop; its next wake reports what is pending.
         Ok(Watcher::Held) => return Ok(()),
         Ok(Watcher::Absent | Watcher::Unknown) => {}
         // No watcher can hold a lock that cannot be opened, so this is still a
@@ -542,6 +629,43 @@ pub fn record_dead_holders(store: &mut Store, goal_id: &str) -> Result<()> {
     Ok(())
 }
 
+// A detached CLI writer cannot share the in-process channel. Probe metadata
+// only, with an unconditional patrol for missed stamps and wall-clock work.
+fn stamp(dir: &std::path::Path) -> Option<(u64, Option<std::time::SystemTime>)> {
+    let m = std::fs::metadata(dir.join("events.jsonl")).ok()?;
+    Some((m.len(), m.modified().ok()))
+}
+
+async fn wait_change(
+    dir: &std::path::Path,
+    baseline: Option<(u64, Option<std::time::SystemTime>)>,
+    changes: &mut tokio::sync::broadcast::Receiver<std::path::PathBuf>,
+    delay: Duration,
+) {
+    let deadline = tokio::time::Instant::now() + delay;
+    let mut probe = tokio::time::interval(CHANGE_PROBE);
+    loop {
+        tokio::select! {
+            _=tokio::time::sleep_until(deadline)=>return,
+            event=changes.recv()=>if !matches!(event,Ok(path) if path!=dir){return},
+            _=probe.tick()=>if stamp(dir)!=baseline {return},
+        }
+    }
+}
+
+fn merge_delay(deadline: &mut Option<tokio::time::Instant>, immediate: bool) -> Duration {
+    let now = tokio::time::Instant::now();
+    let remaining = deadline
+        .get_or_insert(now + MERGE_WINDOW)
+        .saturating_duration_since(now);
+    if immediate || remaining.is_zero() {
+        *deadline = None;
+        Duration::ZERO
+    } else {
+        remaining
+    }
+}
+
 /// Foreground service entry point. Its lifetime is independent of every run;
 /// an OS lock prevents duplicate watchers. Restart via this same CLI after a
 /// host restart (no claim of surviving power loss without an OS service).
@@ -570,7 +694,13 @@ pub async fn watch(store: &mut Store, goal_id: &str, once: bool) -> Result<()> {
             }
         }
     }
+    let dir = store.goal_dir(goal_id);
+    let mut deadline = None;
     loop {
+        // Subscribe before sampling. A single pass covers all earlier hints,
+        // so a burst never triggers one replay per queued broadcast.
+        let mut changes = crate::store::subscribe_changes();
+        let baseline = stamp(&dir);
         let Some(goal) = store.replay(goal_id)? else {
             return Ok(());
         };
@@ -580,29 +710,61 @@ pub async fn watch(store: &mut Store, goal_id: &str, once: bool) -> Result<()> {
         {
             return Ok(());
         }
+        let mut delay = if has_live_holder(&goal) {
+            HOLDER_PROBE
+        } else {
+            PATROL
+        };
         record_dead_holders(store, goal_id)?;
-        // The completion half of the same pass: finshed advancement work is
+        // The completion half of the same pass: finished advancement work is
         // reported here too, so a `todo complete` from a worker that then died
         // still reaches the supervisor.
         record_completions(store, goal_id)?;
-        if goal.supervisor_session_id.is_some() && pending_delivery(store, goal_id)? {
+        let priority = if goal.supervisor_session_id.is_some() {
+            pending_priority(store, goal_id)?
+        } else {
+            None
+        };
+        if let Some(urgent) = priority {
+            let remaining = merge_delay(&mut deadline, urgent || once);
+            if !remaining.is_zero() {
+                wait_change(&dir, baseline, &mut changes, remaining).await;
+                continue;
+            }
+            delay = RETRY;
             let connected = tokio::time::timeout(
                 Duration::from_secs(5),
                 AgentClient::connect(&crate::agent_client::agent_addr()),
             )
             .await;
-            if let Ok(Ok(mut client)) = connected {
-                if let Err(error) = flush(store, goal_id, &mut client).await {
-                    eprintln!("supervisor outbox retained for retry: {error}");
-                } else if goal.is_terminal() && !pending_delivery(store, goal_id)? {
-                    return Ok(());
+            let sent = if let Ok(Ok(mut client)) = connected {
+                match flush(store, goal_id, &mut client).await {
+                    Ok(()) => true,
+                    Err(error) => {
+                        eprintln!("supervisor outbox retained for retry: {error}");
+                        false
+                    }
                 }
+            } else {
+                false
+            };
+            if sent && goal.is_terminal() && !pending_delivery(store, goal_id)? {
+                return Ok(());
+            }
+            // A failed send may itself append BatchPrepared. Neither that
+            // hint nor a stream of worker events should spin on a dead agent.
+            if !sent && !once {
+                tokio::time::sleep(RETRY).await;
+                continue;
             }
         }
         if once {
             return Ok(());
         }
-        tokio::time::sleep(TICK).await;
+        if priority.is_none() {
+            deadline = None;
+        }
+        wait_change(&dir, baseline, &mut changes, delay).await;
     }
 }
 
@@ -672,6 +834,86 @@ pub fn ensure_watchdog(store: &Store, goal: &str) -> Result<()> {
 mod tests {
     use super::*;
     use crate::state::Goal;
+
+    #[tokio::test(start_paused = true)]
+    async fn incremental_wake_channel_detached_stamp_and_idle_patrol() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut store = Store::open(tmp.path().to_str().unwrap()).unwrap();
+        store.register(&Goal::new("g", "test", ".")).unwrap();
+        let dir = store.goal_dir("g");
+        let mut changes = crate::store::subscribe_changes();
+        let start = tokio::time::Instant::now();
+        store
+            .append(Event::GoalStarted {
+                goal_id: "g".into(),
+                ts: 1,
+            })
+            .unwrap();
+        // Same stamp at entry: only the append notification can wake us.
+        wait_change(&dir, stamp(&dir), &mut changes, PATROL).await;
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        // Isolate the idle/probe checks from other concurrently running stores.
+        let (_sender, mut changes) = tokio::sync::broadcast::channel(1);
+        let before = stamp(&dir);
+        std::fs::write(dir.join("events.jsonl"), "\n").unwrap();
+        wait_change(&dir, before, &mut changes, PATROL).await;
+        assert!(start.elapsed() < PATROL);
+        let idle = tokio::time::Instant::now();
+        wait_change(&dir, stamp(&dir), &mut changes, PATROL).await;
+        assert!(idle.elapsed() >= PATROL);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn incremental_window_is_bounded_and_urgent_interrupts() {
+        let mut deadline = None;
+        assert_eq!(merge_delay(&mut deadline, false), MERGE_WINDOW);
+        tokio::time::advance(MERGE_WINDOW / 2).await;
+        assert_eq!(merge_delay(&mut deadline, false), MERGE_WINDOW / 2);
+        tokio::time::advance(MERGE_WINDOW / 2).await;
+        assert_eq!(merge_delay(&mut deadline, false), Duration::ZERO);
+        for kind in [
+            "ask_user",
+            "failed",
+            "host_died",
+            "infra_stopped",
+            "verification_due",
+        ] {
+            assert_eq!(
+                merge_delay(&mut deadline, urgent("completed")),
+                MERGE_WINDOW
+            );
+            assert_eq!(merge_delay(&mut deadline, urgent(kind)), Duration::ZERO);
+        }
+    }
+
+    #[test]
+    fn incremental_batch_keeps_full_receipts_and_defers_overflow_without_assignment() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut store = Store::open(tmp.path().to_str().unwrap()).unwrap();
+        store.register(&Goal::new("g", "test", ".")).unwrap();
+        let empty = serde_json::json!({"type":"task_delivery","evidence_tail":"完成"}).to_string();
+        let receipt = empty.replace("完成", &format!("完成{}", "x".repeat(16384 - empty.len())));
+        assert_eq!(receipt.len(), 16384);
+        for key in ["a", "b"] {
+            queue(&mut store, "g", "completed", key, &receipt, key).unwrap();
+        }
+        assert_eq!(pending_priority(&store, "g").unwrap(), Some(false));
+        queue(&mut store, "g", "ask_user", "t", "urgent", "c").unwrap();
+        assert_eq!(pending_priority(&store, "g").unwrap(), Some(true));
+        let events = store.events("g").unwrap();
+        let (keys, message) = build_batch("g", &events, HashSet::new()).unwrap();
+        assert_eq!(keys, ["c", "a"]);
+        assert!(message.len() <= 32768);
+        assert!(message.ends_with(&receipt));
+        let (keys, message) = build_batch("g", &events, keys.into_iter().collect()).unwrap();
+        assert_eq!(keys, ["b"]);
+        assert!(message.ends_with(&receipt));
+        let oversized = note_text(&receipt.replace("完成", "完成!"));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&oversized).unwrap()["oversized"],
+            true
+        );
+    }
 
     /// The lock file `lock_file` derives for a goal, so a test can make it
     /// something that cannot be locked.

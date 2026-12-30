@@ -17,9 +17,8 @@ import { Composer } from "./Composer";
 import { CouncilIcon } from "./CouncilIcon";
 import { RecentDecisions } from "./DecisionHistory";
 import { Generating } from "./Discovery";
-import { EntryDetail, Receipts } from "./Entries";
+import { EntryDetail, Receipts, ResultPage } from "./Entries";
 import { owner } from "./navigation";
-import { runningSessions } from "./orbitState";
 import { chatKey } from "./outbox";
 import { ProjectDetail, Projects, SessionDetail } from "./Projects";
 import { currentEntry } from "./proof";
@@ -79,7 +78,7 @@ function DetailPage({ desk, detail }: { desk: Desk; detail: Exclude<Detail, { ki
     case "activity": return <ActivityList desk={desk} />;
     case "decisions": return <RecentDecisions desk={desk} />;
     case "receipts": return <Receipts desk={desk} />;
-    case "entry": return <EntryDetail desk={desk} entry={detail.entry} artifactId={detail.artifactId} projectOutput={detail.projectOutput} />;
+    case "entry": return detail.result ? <ResultPage desk={desk} entry={detail.entry} options={detail.result === "options"} /> : <EntryDetail desk={desk} entry={detail.entry} artifactId={detail.artifactId} projectOutput={detail.projectOutput} />;
     case "memory": {
       const memory = board.snapshot.memories.find(item => item.id === detail.card.id);
       return memory && cardPage(board, detail.card)
@@ -114,7 +113,12 @@ function Body({ desk, tab, navigate, detail, hidden, reading = false, orbit }: {
   const group = sessionId ? owner(board, sessionId)?.id : projectId;
   if (!detail && tab === "chat" && board.snapshot.chat)
     return <Chat desk={desk} chat={board.snapshot.chat} hidden={hidden} />;
-  const compose = !detail || (!entry?.control && (projectId || (session && !session.question && session.status !== "approval")));
+  const result = detail?.kind === "entry" && detail.result;
+  const compose = !detail
+    ? tab !== "results"
+    : result && entry
+      ? projectId && currentEntry(entry, board.snapshot)
+      : !entry?.control && (projectId || (session && !session.question && session.status !== "approval"));
   return (
     <>
       {detail && (
@@ -123,7 +127,7 @@ function Body({ desk, tab, navigate, detail, hidden, reading = false, orbit }: {
             <ArrowLeft size={17} />
             {t("back")}
           </button>
-          {desk.quote && entry && currentEntry(entry, board.snapshot) && (
+          {!result && desk.quote && entry && currentEntry(entry, board.snapshot) && (
             <button className="cc-link" type="button" onClick={() => desk.quote?.({ id: `entry:${entry.id}`, revision: entry.revision })}>
               <Quote size={15} />
               {t("chat.discuss")}
@@ -149,7 +153,7 @@ function Body({ desk, tab, navigate, detail, hidden, reading = false, orbit }: {
                   )}
             </div>
           )}
-      {!hidden && compose && <Composer key={JSON.stringify([group, sessionId])} desk={desk} projectId={group} sessionId={sessionId} entry={entry} />}
+      {!hidden && compose && <Composer key={JSON.stringify([group, sessionId])} desk={desk} projectId={group} sessionId={sessionId} entry={entry} result={!!result} />}
     </>
   );
 }
@@ -277,9 +281,10 @@ function Surface({ council, parked = false, covered, workspacePaths = [], onExit
       desk.board.book.drafts.set(chatKey, withQuote(desk.board, message));
       navigate("chat");
     };
+    desk.chat = () => navigate("chat");
   }
   const tabs = [["chat", MessageCircle], ["today", ListTodo], ["projects", Folder], ["results", Package], ["running", Orbit]] as const;
-  const running = desk && runningSessions(desk.board);
+  const running = desk?.board.running;
   const orbit = desk && tab === "running" && <Running desk={desk} sessions={running} visible={visible && !detail && !guiding && !council.settings} />;
   return (
     <div

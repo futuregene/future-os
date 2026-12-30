@@ -1,5 +1,5 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import type { CouncilChatQuote, CouncilIntent, CouncilInvolvement, CouncilPhase, CouncilReceipt, CouncilReference } from "@future-os/remote-protocol";
+import type { CouncilChatQuote, CouncilNote, CouncilIntent, CouncilInvolvement, CouncilPhase, CouncilReceipt, CouncilReference } from "@future-os/remote-protocol";
 import { createAsyncOperationQueue } from "../../remote/asyncOperationQueue";
 
 // No host documents, messages, preview data or credentials are cached on disk.
@@ -9,6 +9,7 @@ export interface Draft {
   selected?: string[];
   // Only the reference and a user-selected excerpt, never the surrounding chat.
   chatQuotes?: CouncilChatQuote[];
+  reviewNotes?: CouncilNote[];
   chatProject?: string;
   references?: (CouncilReference & { projectId?: string })[];
   accept?: string;
@@ -50,7 +51,10 @@ const enqueue = createAsyncOperationQueue();
 function validDraft(key: string, draft: Draft) {
   const parts: unknown = JSON.parse(key);
   return Array.isArray(parts) && parts.every(x => x === null || typeof x === "string" || typeof x === "number")
-    && ["chat", "compose", "answer", "duty", "feedback", "outcome", "controlWork"].includes(parts[0])
+    && ["chat", "compose", "answer", "duty", "feedback", "outcome", "controlWork", "review"].includes(parts[0])
+    && (draft?.reviewNotes === undefined || (parts[0] === "review" && Array.isArray(draft.reviewNotes) && draft.reviewNotes.length <= 12
+      && draft.reviewNotes.every(n => Number.isInteger(n?.page) && n.page >= 1 && n.page <= 100 && [n.x, n.y, n.width, n.height].every(v => Number.isFinite(v) && v >= 0 && v <= 1)
+        && typeof n.comment === "string" && typeof n.quote === "string" && (n.selector === undefined || typeof n.selector === "string"))))
     && typeof draft?.text === "string"
     && (draft.chatProject === undefined || typeof draft.chatProject === "string")
     && (draft.chatQuotes === undefined || (Array.isArray(draft.chatQuotes) && draft.chatQuotes.every(q => typeof q?.id === "string" && !!q.id && Number.isSafeInteger(q.revision) && (q.excerpt === undefined || typeof q.excerpt === "string"))))

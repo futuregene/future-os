@@ -33,6 +33,7 @@ describe('One list of proposed projects', () => {
     const page = { ...first, page: 1 };
     for (const changed of [undefined, first, { ...page, pages: 2 }, { ...page, state: 'running' as const },
       { ...page, generation: 'other' }, { ...page, targetId: 'other' }, { ...page, minNewSessions: 1 },
+      { ...page, groups: [{ ...first.groups[0]!, minNewSessions: 1 }] },
       { ...page, groups: [{ ...first.groups[0]!, projectId: 'other' }] },
       { ...page, groups: [{ ...first.groups[0]!, name: 'another' }] }]) {
       await expect(collectCouncilDiscovery(first, async () => changed)).rejects.toThrow('COUNCIL_STALE');

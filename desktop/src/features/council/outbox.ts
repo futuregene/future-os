@@ -97,6 +97,19 @@ function validDraft(key: string, value: unknown) {
     case "answer": return strings("text") && Array.isArray(draft.selectedIds) && draft.selectedIds.every(id => typeof id === "string");
     case "memory": return strings("text", "source", "topic", "build", "workId") && Array.isArray(draft.phases);
     case "duty": return strings("title", "sourceId", "target", "check");
+    case "review": {
+      const notes = draft.notes;
+      return (draft.general === undefined || (typeof draft.general === "string" && draft.general.length <= 600))
+        && (draft.mode === "ask" || draft.mode === "revise") && Array.isArray(notes) && notes.length <= 12 && notes.every((note) => {
+        if (!note || typeof note !== "object")
+          return false;
+        const n = note as Record<string, unknown>;
+        return Number.isSafeInteger(n.page) && Number(n.page) >= 1 && ["x", "y", "width", "height"].every(key => typeof n[key] === "number" && Number.isFinite(n[key]) && Number(n[key]) >= 0 && Number(n[key]) <= 1)
+          && Number(n.x) + Number(n.width) <= 1.000001 && Number(n.y) + Number(n.height) <= 1.000001
+          && typeof n.quote === "string" && [...n.quote].length <= 300 && (n.selector === undefined || (typeof n.selector === "string" && n.selector.length <= 512))
+          && typeof n.comment === "string" && [...n.comment].length <= 600;
+      });
+    }
     default: return false;
   }
 }
@@ -111,6 +124,10 @@ function durable([key, { value }]: [string, Draft]) {
   if (key === chatKey) {
     const draft = value as { text: string; quotes: unknown[]; files?: unknown[] };
     return !!(draft.text || draft.quotes.length || draft.files?.length);
+  }
+  if (key.startsWith("[\"review\",")) {
+    const draft = value as { notes?: unknown[]; general?: string };
+    return !!(draft.notes?.length || draft.general?.trim());
   }
   if (!key.startsWith("[\"composer\","))
     return true;

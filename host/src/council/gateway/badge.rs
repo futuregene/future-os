@@ -74,7 +74,7 @@ pub(in crate::council) async fn discover(
     // Leave room to invalidate even when the catalogue or presence RPC hangs.
     let result = timeout(
         Duration::from_secs(13),
-        catalog::project_page(tracked, page, Some(&who.inbox)),
+        Box::pin(catalog::project_page(tracked, page, Some(&who.inbox))),
     )
     .await
     .unwrap_or_else(|_| Err(super::UNAVAILABLE.into()));

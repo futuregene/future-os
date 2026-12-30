@@ -1526,6 +1526,22 @@ async fn measure_catalog_first_packet_over_real_crypto() {
         "the packet is a sealed v2 record, not plaintext"
     );
 
+    // The publisher notes the delivery after the endpoint has taken the packet,
+    // and the phone's own socket can deliver it before that task resumes: the
+    // same ordering race `the_first_catalogue_packet_reports_its_staged_sizes_and_its_latency`
+    // documents. Wait for the note instead of assuming it already ran.
+    crate::remote::test_support::wait_until(
+        "a delivered first packet is measured",
+        Duration::from_secs(10),
+        || {
+            SUPERVISOR
+                .catalogue_measurement(&e2e.pair_id)
+                .first
+                .is_some()
+        },
+    )
+    .await;
+
     // The publisher's own accounting for the same packet: it built this JSON.
     let measurement = SUPERVISOR.catalogue_measurement(&e2e.pair_id);
     let first = measurement
