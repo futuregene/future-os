@@ -670,6 +670,14 @@ describe("forkConversation", () => {
 });
 
 describe("newConversation", () => {
+  it("does not carry a previous collaboration opt-in into a fresh draft", async () => {
+    const h = await mountController({ models: [] });
+    act(() => current(h).setDraftMultiAgent(true));
+    expect(current(h).draftMultiAgent).toBe(true);
+    await act(async () => current(h).newConversation());
+    expect(current(h).draftMultiAgent).toBe(false);
+  });
+
   it("reuses the last model when it still exists", async () => {
     mockedLoadLastModel.mockResolvedValue("openai/gpt-4");
     const h = await mountController({ models: [model("gpt-4", "openai")] });

@@ -287,6 +287,8 @@ export function RemoteProvider({ children }: PropsWithChildren) {
     new URLSearchParams(window.location.search).get("session") ?? "",
   );
   const [draft, setDraft] = useState(false);
+  const [draftMultiAgent, setDraftMultiAgent] = useState(false);
+  const [teamSessions, setTeamSessions] = useState<Record<string, boolean>>({});
   const [draftMode, setDraftMode] = useState<"chat" | "workspace">("chat");
   const [draftWorkspaceId, setDraftWorkspaceId] = useState("");
   const newConversation = async (mode: "chat" | "workspace" = "chat", workspaceId = "") => {
@@ -294,6 +296,7 @@ export function RemoteProvider({ children }: PropsWithChildren) {
     setSelectedSessionId("");
     setDraftMode(mode);
     setDraftWorkspaceId(workspaceId);
+    setDraftMultiAgent(false);
     setDraft(true);
   };
   /**
@@ -665,6 +668,8 @@ export function RemoteProvider({ children }: PropsWithChildren) {
     selectedSessionId,
     selectedTitle: (councilDemo && !hosts ? council.sessions.find(x => x.id === selectedSessionId)?.title : undefined) ?? activeSessions.find(session => session.sessionId === selectedSessionId)?.title ?? "",
     draft,
+    draftMultiAgent,
+    setDraftMultiAgent,
     draftMode,
     draftWorkspaceId,
     timeline,
@@ -725,6 +730,7 @@ export function RemoteProvider({ children }: PropsWithChildren) {
       ...(councilDemo ? ["council_v1"] : []),
       "fork_v1",
       "tasks_v1",
+      "multi_agent_v1",
       "computer_use_v1",
       "computer_use_settings_v1",
       // What the shipping client declares (src/remote/client.ts); the lean
@@ -733,6 +739,11 @@ export function RemoteProvider({ children }: PropsWithChildren) {
     ]),
 
     // Computer Use on the paired desktop.
+    getSessionMultiAgent: async (id: string) => ({ available: true, enabled: !!teamSessions[id] }),
+    setSessionMultiAgent: async (id: string, enabled: boolean) => {
+      setTeamSessions(prev => ({ ...prev, [id]: enabled }));
+      return { available: true, enabled };
+    },
     getSessionComputerUse: async () => computerUseState(),
     setSessionComputerUse: async (_sessionId: string, enabled: boolean) => {
       setComputerUseEnabled(enabled);

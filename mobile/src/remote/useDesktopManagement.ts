@@ -1,6 +1,7 @@
 import type { CouncilRequest, CouncilSnapshot } from "@future-os/remote-protocol";
 import type { FusionSettings, FusionSettingsPatch } from "@future-os/thread-projection";
 import { useCallback, useMemo, type RefObject } from "react";
+import type { SessionMultiAgentState } from "./multiAgent";
 import type { RemoteClient } from "./client";
 import { decodeBase64Url } from "./codec";
 import { requestReadPage } from "@future-os/remote-client/readPages";
@@ -259,6 +260,10 @@ export function useDesktopManagement(
       request<CliAdapterStatus>({ type: "opencode_adapter", action, ...(action === "set_models" && { modelIds }) }, true),
     agyAdapter: (...[action, modelIds]: CliAdapterArgs) =>
       request<CliAdapterStatus>({ type: "agy_adapter", action, ...(action === "set_models" && { modelIds }) }, true),
+    getSessionMultiAgent: (sessionId: string) =>
+      request<SessionMultiAgentState>({ type: "get_session_multi_agent", sessionId }),
+    setSessionMultiAgent: (sessionId: string, enabled: boolean) =>
+      request<SessionMultiAgentState>({ type: "set_session_multi_agent", sessionId, enabled }, true),
     getComputerUseStatus: () => request<ComputerUseStatus>({ type: "get_computer_use_status" }),
     setComputerUseEnabled: (enabled: boolean) =>
       request<ComputerUseStatus>({ type: "set_computer_use_enabled", enabled }, true),

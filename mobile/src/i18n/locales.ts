@@ -628,7 +628,15 @@ export const resources = {
         "computerUseHint": "When on, the assistant can view the screen and control the mouse and keyboard to complete tasks. Applies to this conversation only.",
         "computerUseToggleOn": "Computer Use is enabled for this conversation; click to turn off",
         "computerUseToggleOff": "Turn on Computer Use for this conversation",
-        "computerUseFailed": "Computer Use request failed",
+        "sessionModesTriggerBoth": "Session modes: Multi-agent collaboration {{team}}, Computer Use {{computerUse}}",
+        "sessionModesTriggerTeam": "Session modes: Multi-agent collaboration {{team}}",
+        "multiAgentTitle": "Multi-agent collaboration",
+        "multiAgentHint": "Sub-agents can work in parallel when needed. The main conversation checks and combines their results.",
+        "multiAgentOn": "On",
+        "multiAgentOff": "Off",
+        "multiAgentEnable": "Turn on multi-agent collaboration",
+        "multiAgentDisable": "Turn off multi-agent collaboration",
+        "sessionModeFailed": "Could not save the session mode. Please try again.",
 
         "fusionTabs": {
           "discussion": "Discussion",
@@ -2212,7 +2220,15 @@ export const resources = {
         "computerUseHint": "开启后，助手可以查看屏幕并操作鼠标和键盘来完成任务；仅对当前会话生效。",
         "computerUseToggleOn": "此会话已启用 Computer Use；点击关闭",
         "computerUseToggleOff": "为此会话开启 Computer Use",
-        "computerUseFailed": "Computer Use 操作失败",
+        "sessionModesTriggerBoth": "会话模式：多智能体协作{{team}}，Computer Use {{computerUse}}",
+        "sessionModesTriggerTeam": "会话模式：多智能体协作{{team}}",
+        "multiAgentTitle": "多智能体协作",
+        "multiAgentHint": "子智能体按需并行处理任务，主会话检查并汇总结果。",
+        "multiAgentOn": "已开启",
+        "multiAgentOff": "已关闭",
+        "multiAgentEnable": "开启多智能体协作",
+        "multiAgentDisable": "关闭多智能体协作",
+        "sessionModeFailed": "会话模式未保存，请重试。",
 
         "fusionTabs": {
           "discussion": "讨论记录",
