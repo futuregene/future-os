@@ -9,7 +9,16 @@ use std::time::Duration;
 // Project only identities, including older thread-only runs and the lazy
 // binding of a reused conversation. Never fetch prompts, results or feedback.
 const BINDINGS: &str = "SELECT session_id, thread_id FROM task_runs
+    WHERE session_id IS NOT NULL OR thread_id IS NOT NULL
     UNION ALL SELECT NULL, thread_id FROM tasks WHERE thread_id IS NOT NULL";
+
+// Keep each lookup indexable. Only legacy runs without a session id may
+// match by thread; a reused thread cannot override an explicit binding.
+const HAS_BINDING: &str = "SELECT EXISTS(
+    SELECT 1 FROM task_runs WHERE session_id = ?1
+    UNION ALL SELECT 1 FROM task_runs WHERE session_id IS NULL AND thread_id = ?2
+    UNION ALL SELECT 1 FROM task_runs WHERE session_id = '' AND thread_id = ?2
+    UNION ALL SELECT 1 FROM tasks WHERE thread_id = ?2)";
 
 async fn ledger<T: Default + Send + 'static>(
     read: impl FnOnce(&Connection) -> std::result::Result<T, crate::Error> + Send + 'static,
@@ -60,16 +69,43 @@ pub(super) async fn contains(id: &str) -> Result<bool> {
     let id = id.to_owned();
     ledger(move |db| {
         let thread = store::find_thread_by_agent_session(&id)?.map(|t| t.id);
-        Ok(db.query_row(
-            &format!(
-                "SELECT EXISTS(SELECT 1 FROM ({BINDINGS})
-                WHERE session_id = ?1 OR (coalesce(session_id, '') = '' AND thread_id = ?2))"
-            ),
-            rusqlite::params![id, thread],
-            |row| row.get(0),
-        )?)
+        Ok(db.query_row(HAS_BINDING, rusqlite::params![id, thread], |row| row.get(0))?)
     })
     .await
+}
+
+#[test]
+fn binding_checks_do_not_walk_the_run_history() {
+    let home = tempfile::tempdir().unwrap();
+    let store = future_tasks::Store::open(home.path()).unwrap();
+    let mut task = crate::test_support::tasks::task("daily");
+    task.thread_id = Some("reused".into());
+    store.insert_task(&task).unwrap();
+    let db = Connection::open(future_tasks::store::store_path(home.path())).unwrap();
+    db.execute(
+        "INSERT INTO task_runs(id,task_id,kind,origin,status,session_id,thread_id) VALUES
+         ('a',?1,'main','schedule','completed','bound','previous'),
+         ('b',?1,'main','schedule','completed',NULL,'legacy'),
+         ('c',?1,'main','schedule','completed','','empty'),
+         ('d',?1,'main','schedule','completed',NULL,NULL)",
+        [&task.id],
+    )
+    .unwrap();
+    let mut query = db.prepare(HAS_BINDING).unwrap();
+    for (session, thread, expected) in [
+        ("ordinary", None, false),
+        ("ordinary", Some("previous"), false),
+        ("bound", None, true),
+        ("ordinary", Some("legacy"), true),
+        ("ordinary", Some("empty"), true),
+        ("ordinary", Some("reused"), true),
+    ] {
+        let found: bool = query
+            .query_row(rusqlite::params![session, thread], |r| r.get(0))
+            .unwrap();
+        assert_eq!(found, expected, "{session} {thread:?}");
+    }
+    assert_eq!(query.get_status(rusqlite::StatementStatus::FullscanStep), 0);
 }
 
 // Older nightly maintenance dispatched a separate CLI root with no task ID.
