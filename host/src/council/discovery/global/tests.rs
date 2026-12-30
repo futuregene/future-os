@@ -675,6 +675,7 @@ async fn one_request_for_every_window_no_auto_write_or_second_paid_pass() {
         Some("future/selected"),
         &docs,
         review(),
+        &Examples::default(),
     )
     .await
     .unwrap();
@@ -749,7 +750,8 @@ async fn one_request_for_every_window_no_auto_write_or_second_paid_pass() {
             7,
             Some("future/selected"),
             &docs[..2],
-            review()
+            review(),
+            &Examples::default()
         )
         .await
         .unwrap()
@@ -764,10 +766,18 @@ async fn one_request_for_every_window_no_auto_write_or_second_paid_pass() {
         })
         .collect();
     assert_eq!(
-        discover(&who, &next, 7, Some("future/selected"), &huge, review())
-            .await
-            .unwrap()
-            .1,
+        discover(
+            &who,
+            &next,
+            7,
+            Some("future/selected"),
+            &huge,
+            review(),
+            &Examples::default()
+        )
+        .await
+        .unwrap()
+        .1,
         "localFallback"
     );
     let mut large = review();
@@ -775,10 +785,18 @@ async fn one_request_for_every_window_no_auto_write_or_second_paid_pass() {
         .map(|i| planner::Target::from(format!("第{i}家医疗中心项目资料").as_str()))
         .collect();
     assert_eq!(
-        discover(&who, &next, 7, Some("future/selected"), &docs[..1], large)
-            .await
-            .unwrap()
-            .1,
+        discover(
+            &who,
+            &next,
+            7,
+            Some("future/selected"),
+            &docs[..1],
+            large,
+            &Examples::default()
+        )
+        .await
+        .unwrap()
+        .1,
         "localFallback"
     );
     assert_eq!(calls().len(), 1);
@@ -787,9 +805,17 @@ async fn one_request_for_every_window_no_auto_write_or_second_paid_pass() {
         protected
             .reserved
             .insert(cluster::product_key("Orbit Desk"));
-        let (fallback, method) = discover(&who, &next, 7, changed, &docs, protected)
-            .await
-            .unwrap();
+        let (fallback, method) = discover(
+            &who,
+            &next,
+            7,
+            changed,
+            &docs,
+            protected,
+            &Examples::default(),
+        )
+        .await
+        .unwrap();
         assert_eq!(method, "localFallback");
         assert!(fallback
             .groups
@@ -798,19 +824,33 @@ async fn one_request_for_every_window_no_auto_write_or_second_paid_pass() {
     }
     assert_eq!(calls().len(), 1);
     server.push(PATH, 200, completion(r#"{"projects":[],"by_id":{}}"#));
-    let (plan, method) = discover(&who, &next, 7, Some("future/selected"), &docs, review())
-        .await
-        .unwrap();
+    let (plan, method) = discover(
+        &who,
+        &next,
+        7,
+        Some("future/selected"),
+        &docs,
+        review(),
+        &Examples::default(),
+    )
+    .await
+    .unwrap();
     assert_eq!(method, "localFallback");
     assert!(!plan.groups.is_empty());
     assert_eq!(calls().len(), 2);
     db.execute_batch("UPDATE council_decider SET revision=8,enabled=0")
         .unwrap();
-    assert!(
-        discover(&who, &next, 7, Some("future/selected"), &docs, review())
-            .await
-            .is_err()
-    );
+    assert!(discover(
+        &who,
+        &next,
+        7,
+        Some("future/selected"),
+        &docs,
+        review(),
+        &Examples::default()
+    )
+    .await
+    .is_err());
     assert!(checkpoint(&db, &next, &Counts::default(), "ready").is_err());
     assert_eq!(calls().len(), 2);
 }

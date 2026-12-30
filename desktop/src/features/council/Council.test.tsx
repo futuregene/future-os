@@ -4250,7 +4250,8 @@ describe("history discovery", () => {
       local = councilShot(request, shotHost);
       discover = async (_, input) => councilShot(input, shotHost);
       await render();
-      const notice = i18n.t("council:scan.paidNotice");
+      const notice = i18n.t("council:scan.historyNotice");
+      expect(notice).toMatch(/two conversations per project|每个项目最多两段会话/);
       expect(find(".cc-generating").textContent).toContain(notice);
       expect(find(".cc-generating").textContent).not.toMatch(/DeepSeek|Flash|Future|Decider|\d/);
       expect(notice).toMatch(/Charges|费用/);
@@ -4276,7 +4277,7 @@ describe("history discovery", () => {
       expect(find(".cc-scroll").scrollTop).toBe(0);
       expect(find(".cc-ideas-toggle").getAttribute("aria-expanded")).toBe("true");
       expect(find(".cc-ideas").compareDocumentPosition(find(".cc-projects")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-      expect(scans().map(r => r.input)).toMatchObject([{ action: "start", discoveryRevision: 1, includeProjectNames: true }, { action: "poll", page: 1 }, { action: "restart", discoveryRevision: 1, includeProjectNames: true }, { action: "poll", page: 1 }]);
+      expect(scans().map(r => r.input)).toMatchObject([{ action: "start", discoveryRevision: 1, includeProjectNames: true, includeProjectHistory: true }, { action: "poll", page: 1 }, { action: "restart", discoveryRevision: 1, includeProjectNames: true, includeProjectHistory: true }, { action: "poll", page: 1 }]);
     }
     finally {
       window.history.replaceState({}, "", original);

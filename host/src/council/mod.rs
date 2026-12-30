@@ -294,6 +294,7 @@ fn history_view(
     view["runHealth"] = true.into();
     view["autoIntent"] = true.into();
     view["defaultDiscovery"] = true.into();
+    view["projectHistoryDiscovery"] = true.into();
     view["addSuggestedProjects"] = true.into();
     view["organizeLocalOnly"] = discovery::organize::local_only(&tx)?.into();
     view["filingSuggestions"] =

@@ -38,8 +38,8 @@ async function scanDemo(scene: "1" | "ready", zh = false) {
   response.decider!.revision = 12;
   return shot;
 }
-const paidStart = { op: "discoverProjects", scopeId: "shot", action: "start", generation: "", page: 0, discoveryRevision: 12, includeProjectNames: true };
-const disclosure = ["Conversation summaries", "existing project names", "private information", "default model’s provider", "Charges may apply", "Only suggestions change"];
+const paidStart = { op: "discoverProjects", scopeId: "shot", action: "start", generation: "", page: 0, discoveryRevision: 12, includeProjectNames: true, includeProjectHistory: true };
+const disclosure = ["Conversation summaries", "existing project names", "two conversations per project", "private information", "default model’s provider", "Charges may apply", "Only suggestions change"];
 const diagnostics = /DeepSeek|Flash|Decider|Future platform|sampled|excluded|eligible unassigned|103 messages|unreadable/;
 const selectedTab = () => tree.root.findAll(n => n.props.accessibilityRole === "tab" && n.props.accessibilityState?.selected)[0]?.props.testID;
 function expectResultsFirst() {
@@ -312,6 +312,14 @@ test("an older host’s vendor-specific capability does not authorize a default-
   expect(requests()).toEqual([{ op: "discoverProjects", scopeId: "shot", action: "start", generation: "", page: 0 }]);
 });
 
+test("a names-only host neither advertises nor receives history permission", async () => {
+  await scanDemo("1"); delete response.projectHistoryDiscovery;
+  await mount(screen()); expect(messages()).toContain("existing project names");
+  expect(messages()).not.toContain("two conversations per project");
+  next(scan("running")); await press("Start scan");
+  expect(requests()).toEqual([{ op: "discoverProjects", scopeId: "shot", action: "start", generation: "", page: 0, discoveryRevision: 12, includeProjectNames: true }]);
+});
+
 test("the default-provider capability alone still starts locally when Decider is off", async () => {
   await scanDemo("1"); response.decider!.enabled = false; await mount(screen());
   next(scan("running")); await flush();
@@ -321,7 +329,7 @@ test("the default-provider capability alone still starts locally when Decider is
 
 test("Chinese first-use disclosure allows skipping without a paid call", async () => {
   setLanguage("zh"); await scanDemo("1", true); await mount(screen());
-  expect(messages()).toContain("将把会话摘要（可能含私密内容）和已有项目名称发给默认模型的服务商。可能产生费用，只更新建议。");
+  expect(messages()).toContain("将向默认模型的服务商发送待整理会话摘要、已有项目名称，以及每个项目最多两段会话的标题和需求摘录。可能含私密内容，使用模型可能产生费用。只更新建议。");
   expect(messages()).not.toMatch(/DeepSeek|Flash|Decider|采样|排除|消息摘录/);
   expect(action("开始整理")).toBeDefined();
   next(scan("skipped")); await press("跳过"); await flush();

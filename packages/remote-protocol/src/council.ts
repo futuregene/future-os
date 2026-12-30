@@ -368,6 +368,8 @@ export interface CouncilSnapshot {
   chat?: CouncilChat;
   /** Supports a per-scan request to the work computer’s default model. This does not itself authorize a call. */
   defaultDiscovery?: true;
+  /** An explicit global review may include two short examples per project. */
+  projectHistoryDiscovery?: true;
   /** Can atomically confirm several reviewed suggestions or one large project. */
   addSuggestedProjects?: true;
   canDismissSuggestions?: true;
@@ -467,7 +469,7 @@ export type CouncilMutation =
   | { op: 'trialControl'; id: string; revision: number; action: 'shadow' | 'start' | 'promote' | 'reject' | 'revoke' };
 export type CouncilRequest = { op: 'status' } | { op: 'snapshot'; scopeId: string; projectId?: string; receiptIds?: string[]; historyPage?: number; ifSnapshot?: string }
   | { op: 'chatHistory'; scopeId: string; before?: number; query?: string; projectId?: string; day?: string; around?: string }
-  | { op: 'discoverProjects'; scopeId: string; discoveryRevision?: number; includeProjectNames?: true; projectId?: string; projectRevision?: number; action: 'start' | 'poll' | 'restart' | 'skip'; generation: string; page?: number }
+  | { op: 'discoverProjects'; scopeId: string; discoveryRevision?: number; includeProjectNames?: true; includeProjectHistory?: true; projectId?: string; projectRevision?: number; action: 'start' | 'poll' | 'restart' | 'skip'; generation: string; page?: number }
   | { op: 'preview'; scopeId: string; id: string; revision: number; artifactId: string }
   | { op: 'suggest'; intake?: CouncilIntake; automatic?: true; deciderRevision?: number; scopeId: string; text: string; phase: CouncilPhase; intent: 'explore' | 'delegate'; projectId?: string; references?: CouncilReference[] }
   | (CouncilMutation & { requestId: string; scopeId: string });

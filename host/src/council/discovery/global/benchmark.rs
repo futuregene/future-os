@@ -29,7 +29,7 @@ fn evaluate(case: Case, mode: &str) -> Value {
         .unwrap();
         reserved.insert(cluster::product_key(name));
     }
-    let catalog = Catalog::read(&db).unwrap();
+    let mut catalog = Catalog::read(&db).unwrap();
     let review = if mode == "local" {
         Review {
             existing: organize::targets(&db, None).unwrap(),
@@ -45,10 +45,13 @@ fn evaluate(case: Case, mode: &str) -> Value {
         .collect();
     for (id, &index) in ids.iter().zip(&case.order) {
         match case.sessions[index].3.as_str() {
-            "owned" => {
+            flag if flag == "owned" || flag.starts_with("owned:") => {
+                let project = flag
+                    .strip_prefix("owned:")
+                    .unwrap_or_else(|| case.existing[0].as_str());
                 db.execute(
                     "INSERT INTO council_memberships VALUES(?,?)",
-                    params![id, case.existing[0]],
+                    params![id, project],
                 )
                 .unwrap();
             }
@@ -61,6 +64,7 @@ fn evaluate(case: Case, mode: &str) -> Value {
         }
     }
     let owned = assigned(&db).unwrap();
+    let mut samples = Sampler::read(&db).unwrap();
     let mut labels = HashMap::new();
     let mut inventory = Inventory::default();
     for (id, &index) in ids.iter().zip(&case.order) {
@@ -70,7 +74,7 @@ fn evaluate(case: Case, mode: &str) -> Value {
             .map(|s| history::clean_turn(s))
             .filter(|s| !s.is_empty())
             .collect();
-        if turns.is_empty() || owned.contains(id) {
+        if turns.is_empty() {
             continue;
         }
         let row = history::Read {
@@ -84,11 +88,16 @@ fn evaluate(case: Case, mode: &str) -> Value {
             version: "v".into(),
             live: String::new(),
         };
+        if owned.contains(id) {
+            samples.consider(id, &row);
+            continue;
+        }
         if let Some(name) = workspace::candidate(&row, &case.active) {
             labels.insert(id.clone(), name);
         }
         inventory.add(id, row);
     }
+    samples.finish(&mut catalog);
     let docs = &inventory.docs;
     let offline = || docs.iter().map(matching::offline).collect();
     let (plan, method) = match mode {
@@ -98,7 +107,8 @@ fn evaluate(case: Case, mode: &str) -> Value {
             (plan, "local")
         }
         "request" | "replay" => {
-            let (selected, input) = request_input(docs, &review.existing).unwrap();
+            let (selected, input) =
+                request_input(docs, &review.existing, &catalog.examples).unwrap();
             assert!(
                 !selected.is_empty()
                     && (selected.len() >= INITIAL_MINIMUM || !review.existing.is_empty())

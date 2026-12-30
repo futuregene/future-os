@@ -365,6 +365,7 @@ export function councilShot(input: CouncilRequest, host = "local"): CouncilSnaps
     if (flashScan === "1" || flashScan === "ready" || flashScan === "running") {
       state.canDismissSuggestions = true;
       state.defaultDiscovery = true;
+      state.projectHistoryDiscovery = true;
       state.addSuggestedProjects = true;
       state.decider = { enabled: true, revision: 1 };
     }

@@ -338,9 +338,7 @@ fn publish_review(
     mutate(db, |tx| {
         matching::name(tx)?;
         if let Some(global) = &publication {
-            if global::Catalog::read(tx)? != global.catalog {
-                return Err("COUNCIL_STALE".into());
-            }
+            global.catalog.validate(tx)?;
         }
         tx.execute("DELETE FROM council_suggestions", [])
             .map_err(storage)?;
@@ -522,7 +520,13 @@ fn local_plan(docs: Vec<cluster::Document>, known: &HashSet<String>) -> planner:
     }
 }
 
-async fn scan(who: &Account, generation: &str, grant: Option<i64>) -> Result<()> {
+#[derive(Clone, Copy)]
+struct Grant {
+    revision: i64,
+    history: bool,
+}
+
+async fn scan(who: &Account, generation: &str, grant: Option<Grant>) -> Result<()> {
     let model = if grant.is_none() {
         planner::Planner::configured()?
     } else {
@@ -693,7 +697,7 @@ async fn collect(
     who: &Account,
     generation: &str,
     model: Option<planner::Planner>,
-    grant: Option<i64>,
+    grant: Option<Grant>,
 ) -> Result<()> {
     // Capture the effective default before reading history. Never change the
     // recipient mid-scan, even when the user edits Settings on another device.
@@ -710,12 +714,16 @@ async fn collect(
         eligible: Some(0),
         ..Counts::default()
     };
-    let global = grant.is_some();
-    let (owned, review) = database(who, move |db| {
+    let (owned, review, mut samples) = database(who, move |db| {
         let tx = db.transaction().map_err(storage)?;
-        if global {
-            // Read the project names only after the potentially long history scan.
-            return Ok((assigned(&tx)?, None));
+        if let Some(grant) = grant {
+            // Only an explicitly disclosed scan can use existing members as
+            // evidence. A legacy names-only client has no such authority.
+            let samples = grant
+                .history
+                .then(|| global::Sampler::read(&tx))
+                .transpose()?;
+            return Ok((assigned(&tx)?, None, samples));
         }
         let target = matching::name(&tx)?;
         let existing = organize::targets(&tx, target.as_deref())?;
@@ -735,6 +743,7 @@ async fn collect(
                 revision: super::consent(&tx)?,
                 reserved,
             }),
+            None,
         ))
     })
     .await?;
@@ -767,6 +776,8 @@ async fn collect(
                         }
                         inventory.add(id, row);
                         counts.eligible = Some(inventory.docs.len());
+                    } else if let Some(pool) = &mut samples {
+                        pool.consider(id, &row);
                     }
                 }
                 Ok(Ok(_)) => counts.excluded += 1,
@@ -779,13 +790,17 @@ async fn collect(
         return Err(STORAGE.into());
     }
     let mut publication = None;
-    let (plan, versions) = if let Some(revision) = grant {
+    let (plan, versions) = if let Some(Grant { revision, .. }) = grant {
         // Someone may have filed or dismissed a chat while history was being
         // read. Recheck ownership in the same snapshot as the destinations,
         // before fingerprinting or sending any excerpts.
-        let (catalog, claimed) = database(who, |db| {
+        let (catalog, claimed) = database(who, move |db| {
             let tx = db.transaction().map_err(storage)?;
-            Ok((global::Catalog::read(&tx)?, assigned(&tx)?))
+            let mut catalog = global::Catalog::read(&tx)?;
+            if let Some(pool) = samples {
+                pool.finish(&mut catalog);
+            }
+            Ok((catalog, assigned(&tx)?))
         })
         .await?;
         inventory.docs.retain(|doc| !claimed.contains(&doc.id));
@@ -795,7 +810,7 @@ async fn collect(
         let mut fingerprint = None;
         if let Some(model) = selected.as_deref().filter(|_| counts.failed == 0) {
             let key = reuse::key(&who.scope, revision, model, &inventory, &catalog);
-            global::check(who, generation, revision).await?;
+            global::check(who, generation, revision, &catalog.examples).await?;
             let cached = reuse::lookup(who, generation, key.clone()).await?;
             fingerprint = Some(key);
             if let Some(plan) = cached {
@@ -825,6 +840,7 @@ async fn collect(
             selected.as_deref(),
             &inventory.docs,
             review,
+            &catalog.examples,
         )
         .await?;
         if method == "defaultModel" {
@@ -847,7 +863,7 @@ async fn collect(
     .await
 }
 
-async fn run(who: Account, generation: String, grant: Option<i64>) {
+async fn run(who: Account, generation: String, grant: Option<Grant>) {
     if scan(&who, &generation, grant).await.is_err() {
         let _ = database(&who, move |db| {
             db.execute(
@@ -932,18 +948,25 @@ pub(super) async fn request(who: Account, req: Value, local: bool) -> Result<Val
     if req.get("flashRevision").is_some() {
         return Err(INVALID.into());
     }
-    let grant = match (req.get("discoveryRevision"), req.get("includeProjectNames")) {
-        (None, None) => None,
-        (Some(value), Some(Value::Bool(true)))
+    let grant = match (
+        req.get("discoveryRevision"),
+        req.get("includeProjectNames"),
+        req.get("includeProjectHistory"),
+    ) {
+        (None, None, None) => None,
+        (Some(value), Some(Value::Bool(true)), history @ (None | Some(Value::Bool(true))))
             if matches!(action.as_str(), "start" | "restart") && target.is_none() && index == 0 =>
         {
-            Some(value.as_i64().filter(|r| *r > 0).ok_or(INVALID)?)
+            Some(Grant {
+                revision: value.as_i64().filter(|r| *r > 0).ok_or(INVALID)?,
+                history: history.is_some(),
+            })
         }
         _ => return Err(INVALID.into()),
     };
     if action != "poll" {
         if let Some(generation) = database(&who, move |db| {
-            begin_scan(db, &action, &expected, target, grant)
+            begin_scan(db, &action, &expected, target, grant.map(|g| g.revision))
         })
         .await?
         {

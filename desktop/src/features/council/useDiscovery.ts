@@ -48,6 +48,7 @@ export function useDiscovery(council: Council, visible: boolean, projects: boole
 
   const decider = !!snapshot?.decider?.enabled;
   const discoveryRevision = snapshot?.defaultDiscovery === true && snapshot.decider?.enabled === true ? snapshot.decider.revision : undefined;
+  const includeHistory = snapshot?.projectHistoryDiscovery === true;
   const consent = decider && data?.state === "new" && !pendingTarget && !paidPending;
   const generating = !dismissed && (paidPending || !!pendingTarget || command?.action === "restart" || (data?.state !== "ready" && data?.state !== "skipped"));
   const needsPage = projects && data?.state === "ready" && loaded !== snapshot;
@@ -57,7 +58,7 @@ export function useDiscovery(council: Council, visible: boolean, projects: boole
   const verifying = needsPage || !!command || paidPending || !!council.problem;
   const loading = !!command || paidPending || (needsPage && loaded === undefined) || !!council.problem;
   const waiting = generating && !consent && (!!pendingTarget || data?.state !== "error");
-  async function execute(request: Command | { action: "start" | "restart"; discoveryRevision: number; includeProjectNames: true }) {
+  async function execute(request: Command | { action: "start" | "restart"; discoveryRevision: number; includeProjectNames: true; includeProjectHistory?: true }) {
     if (flightRef.current)
       return;
     flightRef.current = true;
@@ -184,10 +185,11 @@ export function useDiscovery(council: Council, visible: boolean, projects: boole
     ? undefined
     : {
         revision: discoveryRevision,
+        notice: includeHistory ? "scan.historyNotice" as const : "scan.paidNotice" as const,
         disabled: paidDisabled,
         confirm(action: "start" | "restart") {
           if (!paidDisabled)
-            void execute({ action, discoveryRevision, includeProjectNames: true });
+            void execute({ action, discoveryRevision, includeProjectNames: true, ...(includeHistory && { includeProjectHistory: true as const }) });
         },
       };
   return {

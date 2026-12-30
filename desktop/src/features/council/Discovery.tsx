@@ -41,7 +41,7 @@ export function Generating({ discovery, host }: { discovery: Discovery; host: st
         <small>{[host, !paidPending && discovery.target?.name].filter(Boolean).join(" · ")}</small>
         <h1 aria-live="polite">{t(error ? "scan.error" : consent ? "scan.ask" : grouping ? "scan.grouping" : "scan.title")}</h1>
         {offer || consent
-          ? <p>{t(offer ? "scan.paidNotice" : "scan.notice")}</p>
+          ? <p>{t(offer ? paidScan.notice : "scan.notice")}</p>
           : error
             ? discovery.decider && data.state === "error" && <p>{t("scan.notice")}</p>
             : (
@@ -81,10 +81,10 @@ function DiscoverySummary({ discovery, children }: { discovery: Discovery; child
         {discovery.decider || targetId
           ? (
               <Confirm
-                key={JSON.stringify([data.generation, discovery.decider, paidScan?.revision, disabled])}
+                key={JSON.stringify([data.generation, discovery.decider, paidScan?.revision, paidScan?.notice, disabled])}
                 label={t("scan.restart")}
                 disabled={paidScan?.disabled ?? disabled}
-                detail={t(paidScan ? "scan.paidNotice" : discovery.decider ? "scan.notice" : "manual.replace")}
+                detail={t(paidScan?.notice ?? (discovery.decider ? "scan.notice" : "manual.replace"))}
                 onConfirm={() => paidScan ? paidScan.confirm("restart") : run({ action: "restart" })}
               />
             )

@@ -27,6 +27,7 @@ export function useDiscovery({ desktopId, board, visible, projects, synced, requ
   const [skipping, skip] = useState(false);
   const [pending, setPending] = useState<{ board?: CouncilSnapshot; project: CouncilProject }>();
   const decider = !!board?.decider?.enabled;
+  const includeHistory = board?.projectHistoryDiscovery === true;
   const fence = useRef(0);
   const inFlight = useRef(false);
   const enabled = active && visible;
@@ -68,7 +69,8 @@ export function useDiscovery({ desktopId, board, visible, projects, synced, requ
     try {
       const reply = await request(desktopId, { op: "discoverProjects", action, scopeId: board.scopeId, generation: status.generation, page: 0,
         ...(project && { projectId: project.id, projectRevision: project.revision }),
-        ...(discoveryRevision !== undefined && { discoveryRevision, includeProjectNames: true as const }) });
+        ...(discoveryRevision !== undefined && { discoveryRevision, includeProjectNames: true as const }),
+        ...(discoveryRevision !== undefined && includeHistory && { includeProjectHistory: true as const }) });
       if (!valid()) return;
       const first = checked(reply);
       if (first.state === "ready" && action !== "skip") {
@@ -108,7 +110,7 @@ export function useDiscovery({ desktopId, board, visible, projects, synced, requ
       setBusy(false);
       if (action === "skip") skip(false);
     }
-  }, [synced, board, desktopId, enabled, generating, live, refresh, request, setTab, status]);
+  }, [synced, board, desktopId, enabled, generating, includeHistory, live, refresh, request, setTab, status]);
 
   useEffect(() => {
     // Wait for navigation out of detail before starting. A new snapshot or
@@ -136,7 +138,7 @@ export function useDiscovery({ desktopId, board, visible, projects, synced, requ
   const globalScan = (action: "start" | "restart") => {
     if (!busy && !skipping) void run(action, undefined, revision);
   };
-  return { status, generating, landing, busy, failed, enabled, skipping, decider, target, globalScan, usesDefault: revision !== undefined, run, skip: () => skip(true),
+  return { status, generating, landing, busy, failed, enabled, skipping, decider, target, globalScan, usesDefault: revision !== undefined, includeHistory, run, skip: () => skip(true),
     canFind: active && !busy && !!status && status.state !== "running",
     find: (project: CouncilProject) => setPending({ project, board }),
     leave: () => { follow(false); setTab("today"); },
@@ -183,7 +185,7 @@ export function Generating({ scan }: { scan: Scan }) {
       <Text accessibilityRole="header" style={s.title}>{error ? w("整理未完成", "Scan incomplete") : prompt ? w("整理历史会话？", "Organize past conversations?") : w("正在整理历史会话", "Organizing past conversations")}</Text>
       {scan.target && <Text style={s.title}>{scan.target.name}</Text>}
       {scan.failed && <Text accessibilityRole="alert" style={s.warn}>{w("暂时无法获取进度。", "Could not check progress.")}</Text>}
-      {prompt && <Text style={s.warn}>{scanNotice(w, !targetId && scan.usesDefault)}</Text>}
+      {prompt && <Text style={s.warn}>{scanNotice(w, !targetId && scan.usesDefault, scan.includeHistory)}</Text>}
       {prompt || error ? <Action primary testID="council-discovery-start"
         label={prompt && state === "new" ? w("开始整理", "Start scan") : state === "error" && !targetId ? w("重新整理", "Rescan") : w("重试", "Retry")}
         disabled={scan.busy || scan.skipping || !scan.enabled || cannotRetry} onPress={proceed} /> : <ScanProgress status={scan.status!} />}
@@ -202,7 +204,7 @@ export function Suggestions({ c, scan }: { c: Controller; scan: Scan }) {
   const ask = useCouncilConfirm(c, busy || !enabled, scan.status);
   function restart() {
     if (!scan.decider && !scoped) { scan.globalScan("restart"); return; }
-    const detail = scan.decider ? scanNotice(w, scan.usesDefault) : w("将重新整理所有项目，替换上次建议。", "Rescan all projects and replace previous suggestions?");
+    const detail = scan.decider ? scanNotice(w, scan.usesDefault, scan.includeHistory) : w("将重新整理所有项目，替换上次建议。", "Rescan all projects and replace previous suggestions?");
     ask(rescan, detail, () => scan.globalScan("restart"), rescan);
   }
   const toolbar = <>

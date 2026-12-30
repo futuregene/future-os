@@ -433,6 +433,142 @@ async fn a_global_append_cannot_follow_a_same_name_replacement() {
 }
 
 #[tokio::test]
+async fn confirmed_members_are_examples_only_on_the_disclosed_scan() {
+    let _home = TestHome::new("project-history-on-wire");
+    let (server, mock, scope, who, p) = setup().await;
+    allow(&scope).await;
+    let db = open(&who.path).unwrap();
+    db.execute(
+        "INSERT INTO council_memberships VALUES('old-member',?)",
+        [p["id"].as_str().unwrap()],
+    )
+    .unwrap();
+    let sessions = ["s", "old-member"].map(|id| json!({
+        "id":id,"cwd":".","model":"future/test","queryCount":1,"isStreaming":false,"updatedAtMs":123
+    }));
+    mock.default_data("list_sessions", json!({"sessions":sessions}));
+    mock.default_data(
+        "get_session_entries",
+        entries("Check the spring maps 密码：omit-this"),
+    );
+    let endpoint = "/api/v1/chat/completions";
+    let reply = json!({"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":json!({"projects":[],"by_id":{"1":-1}}).to_string()}}]});
+    let mut generation = json!("");
+    for (round, disclosed) in [false, true, true, false].into_iter().enumerate() {
+        let mut old = idle();
+        old["sessionId"] = json!("old-member");
+        old["sessionName"] = json!("Earlier atlas proof");
+        for _ in 0..2 {
+            mock.push_state_for_session("old-member", Reply::Data(old.to_string()));
+        }
+        // The two history reads run concurrently; return the requested ID,
+        // not an assumed interleaving of the before/after presence probes.
+        let start = mock.requests_of("get_session_presence").len();
+        let mut probes = Vec::new();
+        for _ in 0..4 {
+            let (entered, received) = tokio::sync::oneshot::channel();
+            let (answer, data) = tokio::sync::oneshot::channel();
+            mock.push("get_session_presence", Reply::Deferred { entered, data });
+            probes.push((received, answer));
+        }
+        let mut req = json!({"op":"discoverProjects","action":if round==0 {"start"}else{"restart"},
+            "generation":generation,"discoveryRevision":2,"includeProjectNames":true});
+        if disclosed {
+            req["includeProjectHistory"] = json!(true);
+        }
+        if round != 2 {
+            server.push(endpoint, 200, reply.clone());
+        }
+        send(&scope, req).await.unwrap();
+        for (i, (entered, answer)) in probes.into_iter().enumerate() {
+            tokio::time::timeout(std::time::Duration::from_secs(5), entered)
+                .await
+                .unwrap()
+                .unwrap();
+            let id = mock.requests_of("get_session_presence")[start + i].session_ids[0].clone();
+            answer
+                .send(
+                    json!({"databaseId":"test-agent-database","restoreGeneration":"test-generation",
+                "sessions":[{"sessionId":id,"status":"present","revision":7}]}),
+                )
+                .unwrap();
+        }
+        let result = wait(&scope).await;
+        assert_eq!(result["eligible"], 1, "{result}");
+        assert_eq!(
+            result["method"],
+            if round == 2 { "reused" } else { "defaultModel" }
+        );
+        assert_eq!(result["groups"][0]["sessions"][0]["id"], "s");
+        generation = result["generation"].clone();
+    }
+    let posts = server
+        .requests()
+        .into_iter()
+        .filter(|(_, p, _)| p == endpoint)
+        .collect::<Vec<_>>();
+    assert_eq!(posts.len(), 3);
+    for (i, (_, _, raw)) in posts.iter().enumerate() {
+        let body: Value = serde_json::from_str(raw).unwrap();
+        let input: Value =
+            serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+        assert_eq!(input["sessions"].as_array().unwrap().len(), 1);
+        if i == 1 {
+            assert_eq!(
+                input["project_context"],
+                json!({"-1":{"history":[{"title":"Earlier atlas proof","user_excerpt":"Check the spring maps"}]}})
+            );
+        } else {
+            assert!(input.get("project_context").is_none());
+        }
+        for hidden in [
+            "old-member",
+            "private brief",
+            "Regional magazines",
+            "Publish spring maps",
+            "omit-this",
+        ] {
+            assert!(!raw.contains(hidden));
+        }
+    }
+    assert_eq!(
+        ledger::membership(&db).unwrap()["projects"][0]["sessionIds"],
+        json!(["old-member"])
+    );
+    sign_out().await;
+}
+
+#[tokio::test]
+async fn project_history_requires_explicit_per_scan_permission() {
+    let _home = TestHome::new("project-sample-grant");
+    let (server, _mock, scope, _, _) = setup().await;
+    allow(&scope).await;
+    for fields in [
+        json!({"includeProjectHistory":true}),
+        json!({"discoveryRevision":2,"includeProjectHistory":true}),
+        json!({"discoveryRevision":2,"includeProjectNames":true,"includeProjectHistory":false}),
+        json!({"discoveryRevision":2,"includeProjectNames":true,"includeProjectHistory":null}),
+        json!({"discoveryRevision":2,"includeProjectNames":true,"includeProjectHistory":"true"}),
+        json!({"action":"poll","includeProjectHistory":true}),
+    ] {
+        let mut req = json!({"op":"discoverProjects","action":"start","generation":""});
+        req.as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        assert_eq!(send(&scope, req).await.unwrap_err(), INVALID);
+    }
+    assert_eq!(
+        send(&scope, json!({"op":"snapshot"})).await.unwrap()["projectHistoryDiscovery"],
+        true
+    );
+    assert!(server
+        .requests()
+        .iter()
+        .all(|(_, path, _)| !path.starts_with("/api/")));
+    sign_out().await;
+}
+
+#[tokio::test]
 async fn an_old_summaries_only_grant_cannot_send_project_names() {
     let _home = TestHome::new("catalog-grant");
     let (server, _, scope, _, _) = setup().await;

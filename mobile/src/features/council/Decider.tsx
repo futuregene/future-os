@@ -22,7 +22,9 @@ export function useCouncilConfirm(c: Controller, disabled: boolean, review?: unk
   };
 }
 
-export function scanNotice(w: Words, global = false) {
+export function scanNotice(w: Words, global = false, history = false) {
+  if (global && history) return w("将向默认模型的服务商发送待整理会话摘要、已有项目名称，以及每个项目最多两段会话的标题和需求摘录。可能含私密内容，使用模型可能产生费用。只更新建议。",
+    "Conversation summaries and existing project names go to your default model’s provider, along with titles and request excerpts from up to two conversations per project. This may include private information. Charges may apply. Only suggestions change.");
   return global
     ? w("将把会话摘要（可能含私密内容）和已有项目名称发给默认模型的服务商。可能产生费用，只更新建议。", "Conversation summaries and existing project names go to your default model’s provider and may include private information. Charges may apply. Only suggestions change.")
     : w("将把会话和项目摘要发给服务商，可能产生费用。只更新建议。", "Conversation and project summaries go to the provider. Charges may apply. Only suggestions change.");
