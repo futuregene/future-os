@@ -4,7 +4,7 @@ import { ActivityIndicator, BackHandler, Keyboard, KeyboardAvoidingView, Platfor
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Activity, MessagesSquare, PackageOpen, ArrowUp, ChevronDown, ChevronLeft, Ellipsis, Folder, Plus, RefreshCw, ListTodo, X } from "lucide-react-native";
 import { DesktopScope, useRemoteControls } from "../../remote/RemoteContext";
-import { computerLabel } from "../../remote/deviceName";
+import { ComputerPicker } from "./ComputerPicker";
 import { useKeyboardHeight } from "../../lib/useKeyboardHeight";
 import { SelectionSheet } from "../../components/SelectionSheet";
 import { Fleet } from "./CouncilFleet";
@@ -55,7 +55,7 @@ function Unified(props: Props) {
     if (!desktops.some(d => d.desktopId === props.desktopId && d.pairId === props.startup!.pairId)) return <Unavailable onBack={props.onBack} />;
     return <DesktopScope desktopId={props.desktopId}><CheckLaunch {...props} enter={enter} /></DesktopScope>;
   }
-  return <Fleet onBack={props.onBack} settings={device => props.onSettings(device.desktopId, device.pairId)}
+  return <Fleet desktopId={props.desktopId} startCombined={!!props.startup} onBack={props.onBack} settings={device => props.onSettings(device.desktopId, device.pairId)}
     detail={({ owner, route }, back, feed, step) => <CouncilScreen key={JSON.stringify([ownerKey(owner), step?.index])}
       desktopId={owner.desktopId} startup={owner} initial={route} step={step} label={feed.name} base={feed.data}
       onBack={back} onSwitch={props.onSwitch} onSettings={() => props.onSettings(owner.desktopId, owner.pairId)}
@@ -193,7 +193,6 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
   const common = c && { c, push, back };
   const resumeChat = () => { setStack([]); setTab("chat"); };
   const menuItems = {
-    devices: remote.desktops.map(x => ({ value: x.desktopId, label: computerLabel(remote.desktops, x.desktopId) })),
     more: [
       ...(chat ? [{ value: "activity", label: w("运行中", "Running") }] : []),
       { value: "refresh", label: w("重新核对", "Refresh") }, { value: "drafts", label: w("本机草稿", "Local drafts") },
@@ -207,7 +206,6 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
   const draft = c?.journal.drafts[key];
   const refresh = () => { void gate.refresh(); void state.refresh(); };
   function select(value: string) {
-    if (menu === "devices") { if (value !== desktopId) onSwitch(value); return; }
     if (menu === "intent") {
       if (value !== "idea" && value !== "explore" && value !== "delegate") return;
       c?.edit(key, { intent: value, autoIntent: false });
@@ -243,8 +241,9 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
         </Pressable>}
         {!initial && !scan.generating && <Pressable disabled={!!opening} ref={more} onLayout={measure} accessibilityRole="button" accessibilityLabel={w("更多", "More")} style={s.touch} onPress={() => setMenu("more")}><Ellipsis size={21} color={ink.ink} /></Pressable>}
       </View>
-      {menu && <SelectionSheet visible title={menu === "devices" ? w("工作电脑", "Work computer") : menu === "intent" ? w("想做点什么？", "What would you like to do?") : w("更多", "More")}
-        options={menuItems[menu]} selectedValue={menu === "devices" ? desktopId : null} onSelect={select} onClose={() => setMenu(undefined)} closeLabel={w("关闭", "Close")} emptyLabel={w("暂无可用设备", "No devices")} />}
+      {menu === "devices" ? <ComputerPicker desktopId={desktopId} currentReady={gate.verified && gate.readable && gate.desktopOnline && gate.allowed}
+        onSwitch={onSwitch} onClose={() => setMenu(undefined)} /> : menu && <SelectionSheet visible title={menu === "intent" ? w("想做点什么？", "What would you like to do?") : w("更多", "More")}
+        options={menuItems[menu]} selectedValue={null} onSelect={select} onClose={() => setMenu(undefined)} closeLabel={w("关闭", "Close")} emptyLabel={w("暂无可用设备", "No devices")} />}
       {source.warning}
       {state.storageError && <View style={s.note}><Text style={s.warn}>{w("无法读写草稿或发送记录，已停止发送。", "Cannot read or save drafts and receipts. Sending is disabled.")}</Text><Action label={w("重试存储", "Retry storage")} onPress={() => void state.restore()} /></View>}
       {legacyPartial && !readWarning && <Text style={[s.inset, s.hint]}>{w("记录按页显示，部分会话可能未载入。", "History is shown in pages. Some conversations may be missing.")}</Text>}

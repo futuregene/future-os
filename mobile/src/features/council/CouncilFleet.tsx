@@ -3,11 +3,11 @@ import { BackHandler, Keyboard, Pressable, StyleSheet, Text, View } from "react-
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Activity, MessagesSquare, PackageOpen, ChevronDown, ChevronLeft, Ellipsis, Folder, Plus, ListTodo } from "lucide-react-native";
 import { DesktopScope, useRemoteControls } from "../../remote/RemoteContext";
-import { computerLabel } from "../../remote/deviceName";
 import { SelectionSheet } from "../../components/SelectionSheet";
-import { Action, Brand, Content, useCompactHeader, useFleetOutline, useInk, useStyles, useWords } from "./ui";
+import { Action, Brand, Content, useFleetOutline, useInk, useStyles, useWords } from "./ui";
 import { ownerKey, type Origin, type Feed, type Progress, type Step, type Ticket, type Visit } from "./fleet";
-import { FleetFeed, deviceKey, type Device, type Reading } from "./FleetFeed";
+import { FleetFeed, councilDevices, deviceKey, type Device, type Reading } from "./FleetFeed";
+import { readLastComputer, rememberComputer } from "./reader";
 import { ReviewSummary } from "./ReviewSummary";
 import { Running } from "./Running";
 import { FleetBoard } from "./FleetBoard";
@@ -20,7 +20,9 @@ interface Target { owner: Origin; key: string; run?: string }
 interface Batch { targets: Target[]; results: Progress[] }
 const origin = ({ desktopId, pairId, scopeId }: Feed): Origin => ({ desktopId, pairId, scopeId });
 type Menu = "filter" | "more" | "settings" | "work" | "computer";
-export function Fleet({ onBack, settings, detail }: {
+export function Fleet({ onBack, settings, detail, desktopId, startCombined }: {
+  startCombined: boolean;
+  desktopId: string;
   onBack(): void;
   settings(device: Device): void;
   detail(visit: Visit, back: () => void, feed: Feed, step?: Step): ReactNode;
@@ -28,11 +30,21 @@ export function Fleet({ onBack, settings, detail }: {
   const w = useWords(); const s = useStyles(); const ink = useInk(); const safe = useSafeAreaInsets();
   const outline = useFleetOutline();
   const { desktops } = useRemoteControls();
-  const devices: Device[] = desktops.filter(d => d.desktopId && d.pairId && desktops.filter(x => x.desktopId === d.desktopId).length === 1)
-    .map(d => ({ desktopId: d.desktopId, pairId: d.pairId, name: computerLabel(desktops, d.desktopId) }));
+  const devices = councilDevices(desktops);
   const [readings, setReadings] = useState<Map<string, Reading>>(new Map());
   const [revision, bump] = useState(0);
-  const [filter, choose] = useState("");
+  // Undefined while restoring, null only for an explicitly combined view. Never
+  // redirect an open composer to a different machine when its owner disconnects.
+  const [filter, choose] = useState<string | null | undefined>(startCombined ? null : undefined);
+  const [saved, restore] = useState<string | null>();
+  const [waited, setWaited] = useState(false);
+  useEffect(() => {
+    if (filter !== undefined) return;
+    void readLastComputer().then(restore);
+    // A sleeping preferred host must not block a working one indefinitely.
+    const timer = setTimeout(() => setWaited(true), 1200);
+    return () => clearTimeout(timer);
+  }, [filter]);
   const [chosen, selectTab] = useState<Tab>();
   const [sentTo, setSentTo] = useState<Record<string, number>>({});
   const chatBack = useRef<(() => boolean) | undefined>(undefined);
@@ -53,8 +65,13 @@ export function Fleet({ onBack, settings, detail }: {
     return { device, key, reading: readings.get(key) ?? { state: "loading" as const } };
   });
   const feeds = machines.flatMap(m => m.reading.state === "ready" ? [m.reading.feed] : []);
-  const focused = machines.find(m => m.key === filter);
-  const visible = focused ? feeds.filter(f => deviceKey(f) === filter) : feeds;
+  const preferred = machines.find(m => m.key === saved) ?? machines.find(m => m.device.desktopId === desktopId);
+  if (filter === undefined && feeds.length && (waited || (saved !== undefined && preferred?.reading.state !== "loading"))) {
+    choose(preferred?.reading.state === "ready" ? preferred.key : deviceKey(feeds[0]!));
+  }
+  const combined = filter === null;
+  const focused = feeds.find(f => deviceKey(f) === filter);
+  const visible = combined ? feeds : focused ? [focused] : [];
   const chats = visible.filter(hasThread);
   const hasChat = chats.length > 0;
   const tab = !chosen || (chosen === "chat" && !hasChat) ? (hasChat ? "chat" : "today") : chosen;
@@ -95,36 +112,36 @@ export function Fleet({ onBack, settings, detail }: {
     const sub = BackHandler.addEventListener("hardwareBackPress", () => { if (covered) back(); else leave(); return true; });
     return () => sub.remove();
   });
-  const all = w("全部电脑", "All computers");
-  const titles = { filter: w("筛选电脑", "Filter computers"), work: w("在哪台电脑上开始？", "Where should work start?"),
+  const merged = w("合并查看", "Combined view");
+  const name = combined ? merged : focused?.name ?? w("选择电脑", "Choose computer");
+  const titles = { filter: w("选择电脑", "Choose computer"), work: w("在哪台电脑上开始？", "Where should work start?"),
     computer: w("打开单台电脑", "Open one computer"), more: w("更多", "More"), settings: w("设置哪台电脑？", "Which computer’s settings?") };
-  const status = { ready: w("已连接", "Connected"), offline: w("离线", "Offline"), blocked: w("暂时无法查看", "No control"), failed: w("没能获取最新消息", "Couldn’t refresh"),
-    loading: w("正在连接", "Connecting"), disabled: w("未登录或未启用", "Signed out or off"), unsupported: w("需要更新", "Update needed") };
-  const compact = useCompactHeader();
-  const synced = `${feeds.length}/${machines.length}`;
-  const connection = focused ? status[focused.reading.state] : w(`已连接 ${synced} 台电脑`, `${synced} computers synced`);
-  const indicator = compact && !focused ? w(`${synced} 已连接`, `${synced} synced`) : connection;
   const options = menu === "more" ? [
+    ...(!combined && feeds.length > 1 ? [{ value: "combined", label: merged }] : []),
     ...(hasChat ? [{ value: "activity", label: w("运行中", "Running") }] : []),
     { value: "refresh", label: w("刷新", "Refresh") }, { value: "computer", label: titles.computer },
     { value: "settings", label: w("每台电脑的设置", "Computer settings") },
-  ] : [
-    ...(menu === "filter" ? [{ value: "", label: all }] : []),
-    ...machines.filter(m => (menu !== "work" && menu !== "computer") || m.reading.state === "ready").map(({ device, key, reading }) => ({ value: key, label: device.name, description: status[reading.state] })),
-  ];
+  ] : (menu === "settings" ? devices : feeds).map(device => ({ value: deviceKey(device), label: device.name }));
   const select = (value: string) => {
     if (menu === "more") {
+      if (value === "combined" && feeds.length > 1) choose(null);
       if (value === "refresh") bump(n => n + 1);
       if (value === "activity") selectTab("activity");
       if (value === "computer" || value === "settings") setMenu(value);
       return;
     }
     const machine = machines.find(m => m.key === value);
-    if (menu === "filter") choose(value);
-    else if (machine && menu === "settings") settings(machine.device);
-    else if (machine?.reading.state === "ready") open(machine.reading.feed, menu === "work" ? { page: "compose", target: {} } : undefined);
+    if (menu === "filter") {
+      if (machine?.reading.state !== "ready") return;
+      choose(value);
+      rememberComputer(value);
+    } else if (machine && menu === "settings") settings(machine.device);
+    else if (machine?.reading.state === "ready") {
+      if (menu === "computer") rememberComputer(value);
+      open(machine.reading.feed, menu === "work" ? { page: "compose", target: {} } : undefined);
+    }
   };
-  const unavailable = focused ? focused.reading.state !== "ready" : feeds.length !== machines.length;
+  const unavailable = combined && feeds.length !== machines.length;
   const board = { feeds: visible, unavailable, open, review, browse: (feed: Feed) => open(feed) };
   const tabs = [
     ...(hasChat ? [["chat", w("对话", "Chat"), MessagesSquare] as const] : []),
@@ -140,11 +157,8 @@ export function Fleet({ onBack, settings, detail }: {
       {!covered && <View style={[s.head, outline]}>
         <Pressable accessibilityLabel={w("返回", "Back")} accessibilityRole="button" style={s.touch} onPress={leave}><ChevronLeft color={ink.ink} size={22} /></Pressable>
         <Brand heading="unfold" />
-        <Pressable accessibilityLabel={titles.filter} accessibilityValue={{ text: `${focused?.device.name ?? all} · ${connection}` }} testID="fleet-filter" accessibilityRole="button" style={[s.row, s.fill, s.device]} onPress={() => setMenu("filter")}>
-          <View style={{ flexShrink: 1 }}>
-            <Text style={s.deviceName} numberOfLines={1} ellipsizeMode="middle">{focused?.device.name ?? w("全部电脑", "All")}</Text>
-            <Text style={s.hint} numberOfLines={1}>{indicator}</Text>
-          </View>
+        <Pressable accessibilityLabel={titles.filter} accessibilityValue={{ text: name }} testID="fleet-filter" accessibilityRole="button" style={[s.row, s.fill, s.device]} onPress={() => setMenu("filter")}>
+          <Text style={s.deviceName} numberOfLines={1} ellipsizeMode="middle">{name}</Text>
           <ChevronDown size={15} color={ink.accent} />
         </Pressable>
         {tab !== "chat" && <Pressable testID="fleet-new-work" accessibilityRole="button" accessibilityLabel={w("交代工作", "New work")} accessibilityState={{ disabled: !visible.length }}
@@ -154,7 +168,7 @@ export function Fleet({ onBack, settings, detail }: {
         </Pressable>}
         <Pressable accessibilityLabel={titles.more} accessibilityRole="button" style={s.touch} onPress={() => setMenu("more")}><Ellipsis color={ink.ink} size={21} /></Pressable>
       </View>}
-      {menu && <SelectionSheet key={menu} visible title={titles[menu]} options={options} selectedValue={menu === "filter" ? filter : null}
+      {menu && <SelectionSheet key={menu} visible title={titles[menu]} options={options} selectedValue={menu === "filter" && focused ? deviceKey(focused) : null}
         onClose={() => setMenu(undefined)} onSelect={select} closeLabel={w("关闭", "Close")} emptyLabel={w("没有可用电脑", "No computers available")} />}
       {recipient && <View style={[s.note, s.row, outline]}>
         <Text style={[s.accent, s.fill]} accessibilityLiveRegion="polite">{notice.kind === "idea"
@@ -162,10 +176,7 @@ export function Fleet({ onBack, settings, detail }: {
           : w(`「${recipient.name}」已收到。交付后可在「成果」查看。`, `${recipient.name} received your request. Deliveries will appear in Results.`)}</Text>
         <Action compact label={w("知道了", "Dismiss")} onPress={() => notify(undefined)} />
       </View>}
-      {unavailable && <Pressable accessibilityLabel={w("查看连接状态", "Check connections")} style={[s.control, s.note, outline]} accessibilityRole="button" onPress={() => setMenu("filter")}>
-        <Text style={s.hint} numberOfLines={2}>{(focused ? [focused] : machines).filter(m => m.reading.state !== "ready").map(m => `${m.device.name} · ${status[m.reading.state]}`).join("　")}</Text>
-      </Pressable>}
-      {tab === "chat" ? <FleetChat key={filter} feeds={chats} single={!!focused || machines.length === 1} covered={covered} back={chatBack} open={open}
+      {tab === "chat" ? <FleetChat key={focused?.reader ?? "combined"} feeds={chats} single={!combined} covered={covered} back={chatBack} open={open}
         approvals={visible.reduce((total, f) => total + f.data.sessions.filter(x => x.status === "approval").length, 0)}
         refresh={feed => { const key = deviceKey(feed); setSentTo(old => ({ ...old, [key]: (old[key] ?? 0) + 1 })); }} /> : visible.length ? <>
         {tab === "activity" && <FleetBoard key={filter} {...board} tab="activity" covered={covered || !!menu} />}
@@ -173,6 +184,9 @@ export function Fleet({ onBack, settings, detail }: {
           <FleetBoard key={filter} {...board} tab={tab === "activity" ? "today" : tab} covered={covered || !!menu || tab === "activity"} />
         </View>
       </> : <Content>
+        <Text style={s.hint}>{feeds.length ? w("请选择工作电脑", "Choose a work computer")
+          : machines.some(m => m.reading.state === "loading") ? w("正在连接…", "Connecting…")
+          : w("暂无可用电脑", "No computers available")}</Text>
         {tab === "activity" && <Running sources={[]} partial covered={covered || !!menu} />}
         <Action label={w("刷新", "Refresh")} onPress={() => bump(n => n + 1)} />
       </Content>}

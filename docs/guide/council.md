@@ -50,7 +50,7 @@ Document previews require Python 3 and Poppler on the working computer, plus Lib
 
 ## Review several computers on your phone
 
-In the conversation list, choose **All desktops → Council**. With multiple pairings, see chat, to-dos, projects and results together. Tap **All computers** to filter or check connections. Projects with the same name stay separate. Open a card for details on its own computer.
+In the conversation list, choose **All desktops**, then **⋯ → Council**. Your phone opens the last computer you chose if it’s available. Tap its name at the top right to switch. Only connected computers with Council enabled and accessible appear. To see chat, to-dos, projects and results together, choose **More → Combined view**. Projects with the same name stay separate. Open a card for details on its own computer.
 
 - **2+ waiting** means at least two questions. Not every computer has returned a count. Offline or inaccessible does not mean empty, and other computers remain usable. The briefing counts loaded records only.
 - Tap **Review →** to answer questions from different computers. Check the question and computer before submitting, snoozing or skipping. Use **Open conversation → Back to question** to keep your place and selection. If a question has changed, return to the overview and refresh. Unconfirmed replies are not resent automatically.

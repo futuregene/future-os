@@ -108,10 +108,12 @@ export function FleetChat({ feeds, single, covered, approvals, back, open, refre
   return <KeyboardAvoidingView enabled={!covered} behavior={Platform.OS === "ios" ? "padding" : undefined} style={s.fill}>
     <View style={[s.fill, { paddingBottom: covered ? 0 : keyboard }]}>
       <View style={[s.row, { paddingHorizontal: 12 }]}>
-        <Pressable testID="fleet-chat-target" accessibilityRole="button" accessibilityLabel={header} accessibilityValue={{ text: target?.name ?? header }}
-          style={[s.row, s.fill, { minHeight: 44 }]} onPress={() => pick("chat")}>
-          <Text style={target ? s.accent : s.title} numberOfLines={1}>{target ? w(`发给 ${target.name}`, `To ${target.name}`) : w("对话", "Chat")}</Text><ChevronDown size={16} color={ink.accent} />
-        </Pressable>
+        {single ? <Text style={[s.title, s.fill]}>{w("对话", "Chat")}</Text> : (
+          <Pressable testID="fleet-chat-target" accessibilityRole="button" accessibilityLabel={header} accessibilityValue={{ text: target?.name ?? header }}
+            style={[s.row, s.fill, { minHeight: 44 }]} onPress={() => pick("chat")}>
+            <Text style={target ? s.accent : s.title} numberOfLines={1}>{target ? w(`发给 ${target.name}`, `To ${target.name}`) : w("对话", "Chat")}</Text><ChevronDown size={16} color={ink.accent} />
+          </Pressable>
+        )}
         {source || search.visible ? <Action compact label={source ? w("返回原处", "Return") : w("返回对话", "Back to chat")} onPress={() => back.current?.()} />
           : <Pressable testID="chat-search" accessibilityRole="button" accessibilityLabel={w("搜索消息", "Search messages")} style={s.touch} onPress={() => target ? search.start() : pick("search")}><Search size={19} color={ink.accent} /></Pressable>}
       </View>

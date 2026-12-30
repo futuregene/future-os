@@ -9,6 +9,16 @@ export function readerKey(desktopId: string, pairId: string, scopeId: string) {
 }
 
 const enqueue = createAsyncOperationQueue();
+
+// A navigation hint only. The picker still has to verify the live pairing.
+const lastComputer = "futureos.council.lastComputer";
+export function readLastComputer() {
+  return enqueue(() => AsyncStorage.getItem(lastComputer)).catch(() => null);
+}
+export function rememberComputer(key: string) {
+  void enqueue(() => AsyncStorage.setItem(lastComputer, key)).catch(() => {});
+}
+
 // Existing opt-ins are for one computer. Only a deliberate choice from the
 // all-desktops shortcut may widen this reader's normal launch.
 export type StartupMode = "off" | "single" | "all";

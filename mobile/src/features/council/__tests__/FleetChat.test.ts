@@ -15,7 +15,10 @@ const initial = Object.getOwnPropertyDescriptor(AppState, "currentState")!;
 const devices = ["A", "B"].map(desktopId => ({ desktopId, name: `Desk ${desktopId}`, pairId: `pair-${desktopId}` }));
 const screen = () => createElement(CouncilScreen, { ...props, all: true, desktopId: "A" });
 const load = async () => { await flush(); await flush(); await flush(); };
-const enter = async () => { await mount(screen()); await load(); };
+const enter = async () => {
+  await mount(screen()); await load();
+  await press("More"); await pick("combined");
+};
 const rerender = async () => { await act(async () => tree.update(screen())); await load(); };
 const click = async (label: string) => { await press(label); await load(); };
 const pick = async (value: string) => {
@@ -55,6 +58,21 @@ beforeEach(() => {
   jest.spyOn(remote, "useRemoteControls").mockImplementation(function useScoped() { return host(useContext(context)) as unknown as ReturnType<typeof remote.useRemoteControls>; });
 });
 afterEach(() => Object.defineProperty(AppState, "currentState", initial));
+
+test("by default the header, chat and send target use the same computer, even after changing it", async () => {
+  await mount(screen()); await load();
+  expect(rows().map(r => r.props.host)).toEqual(["Desk A", "Desk A"]);
+  expect(field("Chat message").props.placeholder).toBe("Message Desk A");
+  expect(button("Choose a computer")).toBeUndefined();
+  await input("Chat message", "Only on A");
+  const send = button("Send to Desk A").props.onPress;
+  await press("Choose computer"); await pick(JSON.stringify(["B", "pair-B"]));
+  expect(rows().map(r => r.props.host)).toEqual(["Desk B", "Desk B"]);
+  expect(field("Chat message").props.value).toBe("");
+  await act(async () => send()); expect(writes()).toEqual([]);
+  await input("Chat message", "Only on B"); await click("Send to Desk B");
+  expect(writes()).toEqual([["B", expect.objectContaining({ text: "Only on B" })]]);
+});
 
 test("the merged timeline is chronological, targets are explicit and a quote cannot cross computers", async () => {
   await enter();
@@ -119,9 +137,10 @@ test("uncertain delivery survives remount; a re-pair cannot inherit it or use ol
 
 test("a remote bound to a replacement pairing cannot supply messages or receive a write for the old pairing", async () => {
   host("B").desktops = [devices[0]!, { ...devices[1]!, pairId: "replacement" }];
-  await enter();
+  await mount(screen()); await load();
   expect(rows().map(r => r.props.host)).toEqual(["Desk A", "Desk A"]);
-  await recipient("B"); expect(field("Chat message")).toBeUndefined();
+  await press("Choose computer"); await pick(JSON.stringify(["B", "pair-B"]));
+  expect(field("Chat message").props.placeholder).toBe("Message Desk A"); expect(writes()).toEqual([]);
   expect(host("B").councilRequest.mock.calls.every(([, req]) => req.op === "status")).toBe(true);
 });
 
@@ -212,7 +231,7 @@ test("a mixed fleet keeps the old wall and Running, but a legacy machine cannot 
   await pick(readerKey("B", "pair-B", "account-B")); expect(field("Chat message")).toBeUndefined();
   await press("More"); await pick("activity"); expect(messages()).toContain("Details and receipts"); await click("Back");
   expect(rows()).toHaveLength(2);
-  await press("Filter computers"); await pick(JSON.stringify(["B", "pair-B"]));
+  await press("Choose computer"); await pick(JSON.stringify(["B", "pair-B"]));
   expect(rows()).toHaveLength(0); expect(messages()).toContain("Review →"); expect(writes()).toEqual([]);
 });
 

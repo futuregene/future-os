@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { AppState } from "react-native";
 import { councilReadPage, councilResolvePage, type CouncilSnapshot } from "@future-os/remote-protocol";
+import { computerLabel } from "../../remote/deviceName";
+import type { PairedDesktop } from "../../remote/types";
 import { useGate } from "./Gate";
 import { chatInProgress } from "./chatWork";
 import type { Feed, HistoryReader } from "./fleet";
@@ -8,6 +10,11 @@ import type { Feed, HistoryReader } from "./fleet";
 export type Device = { desktopId: string; pairId: string; name: string };
 export type Reading = { state: "loading" | "offline" | "blocked" | "disabled" | "unsupported" | "failed" } | { state: "ready"; feed: Feed };
 export const deviceKey = ({ desktopId, pairId }: Device) => JSON.stringify([desktopId, pairId]);
+
+export function councilDevices(desktops: readonly PairedDesktop[]): Device[] {
+  return desktops.filter(d => d.desktopId && d.pairId && desktops.filter(x => x.desktopId === d.desktopId).length === 1)
+    .map(d => ({ desktopId: d.desktopId, pairId: d.pairId, name: computerLabel(desktops, d.desktopId) }));
+}
 
 /** A reader never owns a journal, starts discovery or has a mutation method.
  * A focused visit reopens the existing device-specific editor. A slow or

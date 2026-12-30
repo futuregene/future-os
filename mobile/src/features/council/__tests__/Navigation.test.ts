@@ -319,7 +319,13 @@ test("device action, entry and exit name their machine; a failed reconnect does 
   await pick("Work computer · Studio", "mac"); expect(props.onSwitch).not.toHaveBeenCalled();
   mockRemote.desktops.push({ desktopId: "other", pairId: "other-pair", name: "Other" });
   try {
-    await pick("Work computer · Studio", "other"); expect(props.onSwitch).toHaveBeenCalledWith("other");
+    await press("Work computer · Studio");
+    const options = () => tree.root.findByType(SelectionSheet).props;
+    expect(options().options).toEqual([{ label: "Studio", value: "mac" }]);
+    await flush();
+    expect(options().options).toContainEqual({ label: "Other", value: "other" });
+    await act(async () => { options().onSelect("other"); options().onClose(); });
+    expect(props.onSwitch).toHaveBeenCalledWith("other");
   } finally { mockRemote.desktops.pop(); }
   mockRemote.desktopOnline = mockRemote.desktopReadable = false;
   mockRemote.reconnect.mockRejectedValueOnce(new Error("offline"));
@@ -523,7 +529,7 @@ test("Android uses the measured keyboard inset once, while large lists offer sea
     expect(StyleSheet.flatten(surface.props.children.props.style).paddingBottom).toBe(280);
     act(() => { for (const [name, fn] of keyboard.mock.calls) if (name === "keyboardDidHide") fn({} as never); });
     expect(StyleSheet.flatten(surface.props.children.props.style).paddingBottom).toBe(34);
-    await press("Work computer · Studio"); const sheet = tree.root.findByType(SelectionSheet);
+    await press("Work computer · Studio"); await flush(); const sheet = tree.root.findByType(SelectionSheet);
     expect(sheet.props.options.at(-1)).toMatchObject({ label: "tablet" }); act(() => sheet.props.onClose());
     await pick("Choose intent", "expired"); expect(action("Send")).toBeUndefined();
     await press("All to-dos"); await press("Project · All projects");
