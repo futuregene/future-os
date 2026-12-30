@@ -112,6 +112,9 @@ pub fn start_logging() -> Result<future_logging::FileGuard, crate::Error> {
             tracing::info!(event = "fd_budget", "{}", budget.line());
         }
     }
+    // The log exists now: record a startup memory sample and keep sampling so
+    // a later `allocation failed` has a trend to be read against.
+    crate::memory::start_observation();
     Ok(guard)
 }
 
@@ -407,6 +410,12 @@ mod tests {
         assert!(
             log.contains("fd budget:"),
             "the launch must record its descriptor budget: {log}"
+        );
+        // A long-running desktop needs a memory trend to read a later
+        // allocation failure against; the startup sample is the first point.
+        assert!(
+            log.contains("\"event\":\"process_memory\""),
+            "the launch must record its process memory sample: {log}"
         );
         // The remote stack reports through its own sink because a windowless
         // launch has no stderr to print to: those lines used to panic the task

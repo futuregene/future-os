@@ -219,14 +219,16 @@ fn install_alloc_reporting() {
 /// A fixed stack buffer, so rendering an allocation-failure record allocates
 /// nothing in the middle of an out-of-memory condition.
 struct StackBuf {
-    bytes: [u8; 512],
+    bytes: [u8; StackBuf::CAPACITY],
     len: usize,
 }
 
 impl StackBuf {
+    const CAPACITY: usize = 1536;
+
     fn new() -> Self {
         Self {
-            bytes: [0; 512],
+            bytes: [0; Self::CAPACITY],
             len: 0,
         }
     }
@@ -278,7 +280,51 @@ fn render_alloc_failure(layout: Layout, startup: Option<crate::startup::Where>) 
         }
     }
     let _ = buf.write_str("\n");
+    write_memory_summary(&mut buf);
     buf
+}
+
+/// Append the allocation-free process/system memory sample to the record: an
+/// allocation failure without RSS or commit numbers cannot distinguish a leak
+/// in this process from a machine with no memory left.
+fn write_memory_summary(buf: &mut StackBuf) {
+    let snapshot = crate::memory::snapshot();
+    let process = snapshot.process;
+    let _ = write!(
+        buf,
+        "memory: rss={} peak_rss={}",
+        process.rss_bytes, process.peak_rss_bytes
+    );
+    if let Some(value) = process.virtual_bytes {
+        let _ = write!(buf, " virtual={value}");
+    }
+    if let Some(value) = process.commit_bytes {
+        let _ = write!(buf, " commit={value}");
+    }
+    if let Some(value) = process.private_bytes {
+        let _ = write!(buf, " private={value}");
+    }
+    if let Some(value) = process.handle_count {
+        let _ = write!(buf, " handles={value}");
+    }
+    if let Some(value) = process.thread_count {
+        let _ = write!(buf, " threads={value}");
+    }
+    if let Some(system) = snapshot.system {
+        let _ = write!(
+            buf,
+            " sys_total={} sys_available={}",
+            system.total_bytes, system.available_bytes
+        );
+        if let Some(value) = system.commit_limit_bytes {
+            let _ = write!(buf, " sys_commit_limit={value}");
+        }
+        if let Some(value) = system.commit_available_bytes {
+            let _ = write!(buf, " sys_commit_available={value}");
+        }
+        let _ = write!(buf, " sys_under_pressure={}", system.under_pressure);
+    }
+    let _ = buf.write_str("\n");
 }
 
 /// Record one allocation failure from the allocator wrapper (or any other
@@ -801,6 +847,14 @@ mod tests {
         assert!(text.contains(crate::build_info::VERSION), "{text}");
         assert!(text.contains("thread="), "{text}");
         assert!(text.contains("startup: step 'agent'"), "{text}");
+        assert!(text.contains("memory: rss="), "{text}");
+        assert!(text.contains(" peak_rss="), "{text}");
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        assert!(
+            text.contains("sys_under_pressure="),
+            "the memory line must not be truncated: {text}"
+        );
+        assert!(text.len() < StackBuf::CAPACITY, "{text}");
         assert!(text.ends_with('\n'), "{text:?}");
 
         buf = render_alloc_failure(Layout::from_size_align(64, 1).unwrap(), None);
@@ -849,6 +903,10 @@ mod tests {
         assert!(
             log.contains("state=running") || log.contains("startup:"),
             "{log}"
+        );
+        assert!(
+            log.contains("memory: rss="),
+            "the allocation record must carry the memory sample: {log}"
         );
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
