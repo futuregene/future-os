@@ -45,6 +45,7 @@ pub(super) fn project(_db: &Connection, view: &mut Value) -> Result<()> {
         view["projects"][index]["detachable"] = true.into();
     }
     view["canDismissSuggestions"] = true.into();
+    view["canDismissMultipleSuggestions"] = true.into();
     Ok(())
 }
 
@@ -133,7 +134,23 @@ pub(super) fn remove(tx: &Transaction<'_>, req: &Value) -> Result<Value> {
 }
 
 pub(super) fn dismiss(tx: &Transaction<'_>, req: &Value) -> Result<Value> {
-    validate(req, &["generation", "name"])?;
-    suggestions::dismiss(tx, field(req, "generation")?, field(req, "name")?)?;
+    let names = if req["op"] == "dismissSuggestions" {
+        validate(req, &["generation", "names"])?;
+        req["names"]
+            .as_array()
+            .filter(|a| !a.is_empty())
+            .ok_or(INVALID)?
+            .as_slice()
+    } else {
+        validate(req, &["generation", "name"])?;
+        std::slice::from_ref(&req["name"])
+    };
+    let mut subjects = HashSet::new();
+    for name in names {
+        if !subjects.insert(field_text(name)?.trim().to_lowercase()) {
+            return Err(INVALID.into());
+        }
+    }
+    suggestions::dismiss(tx, field(req, "generation")?, &subjects)?;
     Ok(json!({"requestId":req["requestId"],"status":"saved"}))
 }

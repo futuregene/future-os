@@ -364,6 +364,7 @@ export function councilShot(input: CouncilRequest, host = "local"): CouncilSnaps
     }
     if (flashScan === "1" || flashScan === "ready" || flashScan === "running") {
       state.canDismissSuggestions = true;
+      state.canDismissMultipleSuggestions = true;
       state.defaultDiscovery = true;
       state.projectHistoryDiscovery = true;
       state.addSuggestedProjects = true;
@@ -564,10 +565,11 @@ export function councilShot(input: CouncilRequest, host = "local"): CouncilSnaps
       ? { name: group.sessions[0]!.cwd, sessions: group.sessions, generation: scan.generation }
       : { ...group, generation: scan.generation, name: project.name, projectId: project.id, projectRevision: project.revision });
   }
-  if (input.op === "dismissSuggestion" && state.canDismissSuggestions && state.discovery?.generation === input.generation) {
+  if (((input.op === "dismissSuggestion" && state.canDismissSuggestions) || (input.op === "dismissSuggestions" && state.canDismissMultipleSuggestions)) && state.discovery?.generation === input.generation) {
     const scan = state.discovery;
+    const names = new Set(input.op === "dismissSuggestion" ? [input.name] : input.names);
     scan.generation = `${scan.generation}-next`;
-    scan.groups = scan.groups.filter(g => g.name !== input.name).map(g => ({ ...g, generation: scan.generation }));
+    scan.groups = scan.groups.filter(g => !names.has(g.name)).map(g => ({ ...g, generation: scan.generation }));
     scan.count = scan.groups.length;
     scan.pages = Math.ceil(scan.count / 4);
   }

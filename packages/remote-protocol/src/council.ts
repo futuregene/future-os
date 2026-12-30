@@ -375,6 +375,8 @@ export interface CouncilSnapshot {
   /** Can atomically confirm several reviewed suggestions or one large project. */
   addSuggestedProjects?: true;
   canDismissSuggestions?: true;
+  /** Can remove multiple original suggestion names in one generation-checked write. */
+  canDismissMultipleSuggestions?: true;
   /** Openable roots of live runs, deduplicated by the serving host. Empty is authoritative. */
   runningSessionIds?: string[];
   /** Independent from the inbox: a failed live probe cannot certify an idle machine. */
@@ -437,6 +439,7 @@ export interface CouncilSnapshot {
 }
 export type CouncilMutation =
   | { op: 'dismissSuggestion'; generation: string; name: string }
+  | { op: 'dismissSuggestions'; generation: string; names: string[] }
   | { op: 'removeFiledProject'; projectId: string; revision: number }
   | { op: 'chat'; automatic?: true; routing?: true; review?: CouncilReview; text: string; quotes?: CouncilChatQuote[]; projectId?: string; revision: number }
   | { op: 'setChatModel'; model: string; revision: number }

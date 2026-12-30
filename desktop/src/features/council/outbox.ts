@@ -61,6 +61,7 @@ export function lockKey(change: CouncilMutation) {
     // Adding or dismissing may change the entire reviewed list. Share the
     // reservation, without persisting any names, sessions or stamps.
     case "dismissSuggestion":
+    case "dismissSuggestions":
     case "addSuggestedProjects": return JSON.stringify(["createFromSessions"]);
     case "removeFiledProject":
     case "removeProject": return JSON.stringify(["removeProject", change.projectId]);

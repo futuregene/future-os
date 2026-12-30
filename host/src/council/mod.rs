@@ -79,7 +79,11 @@ fn storage(_: rusqlite::Error) -> String {
 }
 
 fn field<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
-    v[key]
+    field_text(&v[key])
+}
+
+fn field_text(value: &Value) -> Result<&str> {
+    value
         .as_str()
         .filter(|s| !s.trim().is_empty() && s.len() <= 512 && !s.chars().any(char::is_control))
         .ok_or_else(|| INVALID.into())
@@ -455,7 +459,7 @@ fn apply(tx: &Transaction<'_>, req: &Value, local: bool, probed: &[Value]) -> Re
             ledger::apply(tx, req)
         }
         "removeProject" | "removeFiledProject" => removal::remove(tx, req),
-        "dismissSuggestion" => removal::dismiss(tx, req),
+        "dismissSuggestion" | "dismissSuggestions" => removal::dismiss(tx, req),
         "participation" | "mark" | "feedback" => ledger::apply(tx, req),
         "forgetEntry" => {
             let receipt = ledger::apply(tx, req)?;
