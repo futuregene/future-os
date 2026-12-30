@@ -4437,6 +4437,91 @@ describe("history discovery", () => {
     expect(mutations()).toHaveLength(1);
   });
 
+  it("adds only selected suggestions with the reviewed title and checked conversations", async () => {
+    await openReadyShot();
+    expect(container.querySelector(".cc-idea input")).toBeNull();
+    await tap(".cc-idea-toggle");
+    await change(".cc-idea input", " Field notes ");
+    await tap(".cc-idea input[type=checkbox]");
+    await click(en.scan.select);
+    expect(container.querySelectorAll(".cc-idea input[type=checkbox]")).toHaveLength(5);
+    expect(container.querySelector(".cc-idea-review")).toBeNull();
+    expect(button(en.scan.addSelected).disabled).toBe(true);
+    expect(button(en.scan.dismissSelected).disabled).toBe(true);
+    await click(en.scan.selectAll);
+    expect(container.querySelectorAll(".cc-idea input:checked")).toHaveLength(5);
+    await click(en.scan.clearSelection);
+    await tap(".cc-idea label");
+    await tap(".cc-idea:nth-child(3) input");
+    await click(en.scan.addSelected);
+    expect(find(".cc-discovery").textContent).toContain("2 projects with 104 conversations");
+    expect(mutations()).toEqual([]);
+    await click(`Confirm: ${en.scan.addSelected}`);
+    expect(mutations()).toHaveLength(1);
+    const input = mutations()[0]!.input;
+    if (input.op !== "addSuggestedProjects")
+      throw new Error(input.op);
+    expect(input.groups.map(g => g.name)).toEqual(["Field notes", "Studio website"]);
+    expect(input.groups[0]!.sessions).toHaveLength(92);
+    expect(input.groups[0]!.sessions[0]!.id).toBe("FutureOS-2");
+    expect(container.querySelector(".cc-idea label.cc-idea-toggle")).toBeNull();
+  });
+
+  it("deletes selected suggestions by original name, invalidates changed confirmations and fences a lost receipt", async () => {
+    local.addSuggestedProjects = local.canDismissMultipleSuggestions = true;
+    const groups = ["FutureOS", "Guide", "Map", "Reading club"].map(name => ({ ...group(name), generation: "g1" }));
+    local.discovery = scan("ready", { groups, count: groups.length, pages: 1 });
+    await openProjects();
+    await click(en.start.ideas);
+    await tap(".cc-idea-toggle");
+    await change(".cc-idea input", "Renamed");
+    await click(en.scan.select);
+    await tap(".cc-idea input");
+    await click(en.scan.dismissSelected);
+    expect(find(".cc-discovery").textContent).toContain("Delete 1 suggestion?");
+    await tap(".cc-idea:nth-child(4) label");
+    expect(find(".cc-discovery").textContent).not.toContain("Confirm: Delete");
+    await click(en.scan.dismissSelected);
+    expect(find(".cc-discovery").textContent).toContain("Delete 2 suggestions? Existing projects and conversations won’t change.");
+    await tap(".cc-discovery .cc-row > .cc-row button:last-child");
+    expect(mutations()).toEqual([]);
+    expect(container.querySelectorAll(".cc-idea input:checked")).toHaveLength(2);
+    send = async () => {
+      throw new Error("lost");
+    };
+    await click(en.scan.dismissSelected);
+    await click(`Confirm: ${en.scan.dismissSelected}`);
+    expect(mutations()).toStrictEqual([{ target: "local", input: { op: "dismissSuggestions", names: ["FutureOS", "Reading club"], generation: "g1", scopeId: local.scopeId, requestId: expect.any(String) } }]);
+    await advance(16000);
+    expect(button(en.scan.addSelected).disabled).toBe(true);
+    expect(button(en.scan.dismissSelected).disabled).toBe(true);
+    expect(JSON.stringify(localStorage)).not.toMatch(/Renamed|Reading club/);
+    expect(mutations()).toHaveLength(1);
+  });
+
+  it("does not send bulk deletion to an older host or carry selection across scans", async () => {
+    remote.addSuggestedProjects = remote.canDismissSuggestions = true;
+    const groups = ["Lake", "Guide"].map(name => ({ ...group(name), generation: "g1" }));
+    remote.discovery = scan("ready", { groups, count: 2, pages: 1 });
+    await openProjects(remote);
+    await click(en.start.ideas);
+    await click(en.scan.select);
+    await tap(".cc-idea input");
+    expect(find(".cc-discovery").textContent).not.toContain(en.scan.dismissSelected);
+    await tap(".cc-discovery button:last-child");
+    await click(en.scan.select);
+    expect(container.querySelector(".cc-idea input:checked")).toBeNull();
+    await click(en.scan.selectAll);
+    await click(en.scan.addSelected);
+    for (const idea of groups)
+      idea.generation = "g2";
+    remote.discovery.generation = "g2";
+    await click(en.refresh);
+    expect(container.querySelector(".cc-idea input")).toBeNull();
+    expect(find(".cc-discovery").textContent).not.toContain("Confirm: Add");
+    expect(mutations()).toEqual([]);
+  });
+
   it("adds one large merged suggestion atomically without adding its siblings", async () => {
     await openReadyShot();
     await tap(".cc-idea-toggle");

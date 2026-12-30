@@ -74,7 +74,7 @@ export function Projects({ desk }: { desk: Desk }) {
   }, [expanded, resultsFirst]);
   const suggestions = (!projects.length || expanded) && (
     <div ref={panelRef}>
-      <ProjectIdeas desk={desk} ideas={ideas} />
+      <ProjectIdeas key={JSON.stringify([desk.board.binding, desk.discovery?.data.generation])} desk={desk} ideas={ideas} />
     </div>
   );
   const unassigned = sessions.filter(item => !owner(desk.board, item.id));
