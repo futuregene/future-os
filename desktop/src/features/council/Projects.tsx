@@ -56,7 +56,7 @@ function NewProject({ desk, close }: { desk: Desk; close: () => void }) {
 export function Projects({ desk }: { desk: Desk }) {
   const { t } = useTranslation("council");
   const [creating, setCreating] = useState(false);
-  const [order, setOrder] = useState<"recent" | "name" | "size">("recent");
+  const [order, setOrder] = useState<"recent" | "name" | "size">("size");
   const { sessions, decider } = desk.board.snapshot;
   const projects = councilProjectList(desk.board.snapshot, order);
   const ideas = desk.discovery?.data.groups ?? councilProjectIdeas(desk.board.snapshot);
@@ -86,7 +86,7 @@ export function Projects({ desk }: { desk: Desk }) {
           <label className="cc-project-sort">
             {t("projectList.sort")}
             <select value={order} onChange={event => setOrder(event.target.value as typeof order)}>
-              {(["recent", "name", "size"] as const).map(value => <option key={value} value={value}>{t(`projectList.${value}`)}</option>)}
+              {(["size", "recent", "name"] as const).map(value => <option key={value} value={value}>{t(`projectList.${value}`)}</option>)}
             </select>
           </label>
         )}

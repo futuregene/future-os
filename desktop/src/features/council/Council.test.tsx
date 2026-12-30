@@ -3949,8 +3949,8 @@ describe("history discovery", () => {
     await openProjects();
     const names = () => [...container.querySelectorAll(".cc-projects > button h2")].map(node => node.textContent);
     const sort = ".cc-project-sort select";
-    expect(names()).toEqual(["Zinnia", "Atlas", "Map"]);
-    expect(find<HTMLSelectElement>(sort).value).toBe("recent");
+    expect(names()).toEqual(["Atlas", "Zinnia", "Map"]);
+    expect(find<HTMLSelectElement>(sort).value).toBe("size");
     expect(find(".cc-project-sort").textContent).toContain("Sort by");
     expect(container.querySelector(".cc-ideas")).toBeNull();
     await click(en.start.ideas);
