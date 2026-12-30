@@ -86,22 +86,45 @@ impl Manager {
         self.storage()?.ids(true)
     }
 
+    pub(in crate::session) fn invalidate_summary(&self, id: &str) {
+        self.summary_cache.lock().remove(id);
+    }
+
     pub fn list_all(&self) -> Result<Vec<SessionSummary>> {
         let store = self.storage()?;
-        let (batch, legacy) =
-            super::content::reader::Snapshot::batch_summaries(store, store.ids(false)?)?;
-        let mut summaries = Vec::with_capacity(batch.len() + legacy.len());
-        for row in batch {
-            if row.needs_preview_fallback {
-                summaries.push(super::content::reader::Snapshot::summary(
-                    store,
-                    &row.summary.id,
-                )?);
+        let rows = super::content::reader::Snapshot::session_directory(store)?;
+        let mut cache = self.summary_cache.lock();
+        let mut canonical = Vec::new();
+        let mut legacy = Vec::new();
+        for row in &rows {
+            let key = SummaryKey::from_row(row);
+            if cache.get(&row.id).is_some_and(|entry| entry.key == key) {
+                continue;
+            }
+            if row.format == Some(super::content::FORMAT_VERSION) {
+                canonical.push(row.id.clone());
             } else {
-                summaries.push(row.summary);
+                legacy.push(row.id.clone());
+            }
+        }
+        let mut computed = std::collections::HashMap::new();
+        if !canonical.is_empty() {
+            let (batch, legacy_ids) =
+                super::content::reader::Snapshot::batch_summaries(store, canonical)?;
+            legacy.extend(legacy_ids);
+            for row in batch {
+                let summary = if row.needs_preview_fallback {
+                    super::content::reader::Snapshot::summary(store, &row.summary.id)?
+                } else {
+                    row.summary
+                };
+                computed.insert(summary.id.clone(), summary);
             }
         }
         for id in legacy {
+            if computed.contains_key(&id) {
+                continue;
+            }
             let (rows, timestamp, query_count) = store.summary_rows(&id)?;
             let mut entries = rows
                 .into_iter()
@@ -116,8 +139,29 @@ impl Manager {
                 &self.restore_session_times(Self::session_from_entries(&id, entries)?)?,
             );
             summary.query_count = query_count;
-            summaries.push(summary);
+            computed.insert(id, summary);
         }
+        let mut next = std::collections::HashMap::with_capacity(rows.len());
+        let mut summaries = Vec::with_capacity(rows.len());
+        for row in rows {
+            let key = SummaryKey::from_row(&row);
+            let entry = if let Some(summary) = computed.remove(&row.id) {
+                #[cfg(test)]
+                self.summary_recomputations
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                SummaryCacheEntry { key, summary }
+            } else if let Some(entry) = cache.get(&row.id).filter(|entry| entry.key == key) {
+                SummaryCacheEntry {
+                    key: entry.key.clone(),
+                    summary: entry.summary.clone(),
+                }
+            } else {
+                anyhow::bail!("session summary cache lost session {}", row.id);
+            };
+            summaries.push(entry.summary.clone());
+            next.insert(row.id, entry);
+        }
+        *cache = next;
         // ids() is id-ordered. Preserve that deterministic tie-break across
         // the separate canonical/legacy assembly paths as well as timestamps.
         summaries.sort_by(|left, right| {
@@ -128,6 +172,30 @@ impl Manager {
         });
         Ok(summaries)
     }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct SummaryKey {
+    revision: i64,
+    updated_at_ms: Option<i64>,
+    created_at_ms: Option<i64>,
+    format: Option<i64>,
+}
+
+impl SummaryKey {
+    fn from_row(row: &super::content::reader::SessionDirectoryRow) -> Self {
+        Self {
+            revision: row.revision,
+            updated_at_ms: row.updated_at_ms,
+            created_at_ms: row.created_at_ms,
+            format: row.format,
+        }
+    }
+}
+
+pub(in crate::session) struct SummaryCacheEntry {
+    key: SummaryKey,
+    summary: SessionSummary,
 }
 
 #[cfg(test)]
@@ -808,5 +876,98 @@ mod tests {
         let missing = dir.path().join("nope");
         let manager = Manager::new(missing);
         assert!(manager.list_ids().unwrap().is_empty());
+    }
+
+    #[test]
+    fn listing_reuses_unchanged_summaries_and_recomputes_only_changed_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = Manager::new(dir.path().join("sessions"));
+        let store = manager.storage().unwrap();
+        let info = |id: &str| serde_json::json!({"id":format!("{id}-info"),"type":"session_info","timestamp":"2026-10-26T00:00:00Z","content":{"cwd":"/bulk","model":"mock"}});
+        let ids: Vec<String> = (0..8).map(|index| format!("cached-{index:02}")).collect();
+        for id in &ids {
+            store.reserve_segmented(id).unwrap();
+            store
+                .replace(
+                    id,
+                    vec![
+                        info(id),
+                        serde_json::json!({"id":format!("{id}-user"),"type":"user","role":"user","timestamp":"2026-10-26T00:00:01Z","content":format!("question {id}")}),
+                    ],
+                )
+                .unwrap();
+        }
+        let first = manager.list_all().unwrap();
+        assert_eq!(first.len(), ids.len());
+        assert_eq!(
+            manager
+                .summary_recomputations
+                .load(std::sync::atomic::Ordering::Relaxed),
+            ids.len() as u64
+        );
+        assert!(first
+            .iter()
+            .any(|s| s.first_message.as_deref() == Some("question cached-03")));
+
+        manager
+            .summary_recomputations
+            .store(0, std::sync::atomic::Ordering::Relaxed);
+        let second = manager.list_all().unwrap();
+        assert_eq!(second.len(), ids.len());
+        assert_eq!(
+            manager
+                .summary_recomputations
+                .load(std::sync::atomic::Ordering::Relaxed),
+            0,
+            "unchanged sessions must reuse their cached summaries"
+        );
+        assert_eq!(
+            serde_json::to_value(&second).unwrap(),
+            serde_json::to_value(&first).unwrap()
+        );
+
+        let changed = &ids[3];
+        store
+            .replace(
+                changed,
+                vec![
+                    info(changed),
+                    serde_json::json!({"id":format!("{changed}-user"),"type":"user","role":"user","timestamp":"2026-10-26T00:00:01Z","content":format!("question {changed}")}),
+                    serde_json::json!({"id":format!("{changed}-user-2"),"type":"user","role":"user","timestamp":"2026-10-26T00:00:02Z","content":"second question"}),
+                ],
+            )
+            .unwrap();
+        manager
+            .summary_recomputations
+            .store(0, std::sync::atomic::Ordering::Relaxed);
+        let third = manager.list_all().unwrap();
+        assert_eq!(
+            manager
+                .summary_recomputations
+                .load(std::sync::atomic::Ordering::Relaxed),
+            1,
+            "only the changed session is recomputed"
+        );
+        let changed_summary = third.iter().find(|s| s.id == *changed).unwrap();
+        assert_eq!(changed_summary.query_count, 2);
+        assert_eq!(
+            changed_summary.first_message.as_deref(),
+            Some(format!("question {changed}").as_str())
+        );
+
+        store.delete(&ids[0]).unwrap();
+        manager
+            .summary_recomputations
+            .store(0, std::sync::atomic::Ordering::Relaxed);
+        let fourth = manager.list_all().unwrap();
+        assert_eq!(fourth.len(), ids.len() - 1);
+        assert!(!fourth.iter().any(|s| s.id == ids[0]));
+        assert_eq!(
+            manager
+                .summary_recomputations
+                .load(std::sync::atomic::Ordering::Relaxed),
+            0,
+            "deleting a session recomputes none of its unchanged peers"
+        );
     }
 }
