@@ -34,6 +34,8 @@ impl BusinessHost for DesktopHost {
             // transport and must not be read as desktop work.
             let kind = command.cmd_type.clone();
             let session = command.session_id.clone();
+            let pair = command.pair_id.clone();
+            let device = command.device_id.clone();
             let started = std::time::Instant::now();
             // TEMPORARY: one probe row per send (FUTURE_SEND_PROBE=1).
             let probe = matches!(kind.as_str(), "prompt" | "continue_run");
@@ -47,12 +49,28 @@ impl BusinessHost for DesktopHost {
                     Ok(page) => sink.send_binary(page.header, page.body).await,
                     Err(error) => sink.send(false, Value::Null, Some(error)).await,
                 }
-                command_diagnostics::report(&kind, &session, started, started.elapsed(), &outcome);
+                command_diagnostics::report(
+                    &kind,
+                    &session,
+                    &pair,
+                    &device,
+                    started,
+                    started.elapsed(),
+                    &outcome,
+                );
                 return;
             }
             let paged = read_pages::PagedReply::new(&command, &sink);
             business::execute(command, &paged).await;
-            command_diagnostics::report(&kind, &session, started, started.elapsed(), &outcome);
+            command_diagnostics::report(
+                &kind,
+                &session,
+                &pair,
+                &device,
+                started,
+                started.elapsed(),
+                &outcome,
+            );
             if probe {
                 crate::send_probe::finish(&kind, &session, started.elapsed());
             }

@@ -846,6 +846,31 @@ async fn handle_command_singleflight(
     }
 }
 
+/// Stamp the authenticated pairing and, when the connection's reply inbox names
+/// it, the sending physical device onto a business command.
+///
+/// Business commands omit `pairId` and `deviceId` on the wire: both are carried
+/// by the authenticated connection. The pairing is already required by the
+/// catalogue cache key, and the device lets a failed-command log name which of
+/// several paired clients made the request.
+fn stamp_command_sender(command: &mut IncomingCmd, pair_id: &str, reply: Option<&str>) {
+    command.pair_id = pair_id.to_string();
+    if let Some(device) = sender_device_id(reply, pair_id) {
+        command.device_id = device.to_string();
+    }
+}
+
+/// The physical device behind a NATS reply inbox shaped
+/// `p.<pair>.rep.<device>.<token>`.
+fn sender_device_id<'a>(reply: Option<&'a str>, pair_id: &str) -> Option<&'a str> {
+    let rest = reply?
+        .strip_prefix("p.")?
+        .strip_prefix(pair_id)?
+        .strip_prefix(".rep.")?;
+    let device = rest.split('.').next()?;
+    (!device.is_empty()).then_some(device)
+}
+
 // Business admission requires the current access generation, a committed
 // authenticated channel and the controlling device. Broker ACLs alone never
 // authorize business. The host retains session/approval ownership, sandbox and
@@ -1144,10 +1169,15 @@ async fn handle_command_inner(
             // this stamp the two keys never matched, so every pull paid for a
             // whole store read the tick had just done.
             //
+            // The sender's device id rides the same connection reply inbox
+            // (`p.<pair>.rep.<device>.<token>`), so a failed command's
+            // diagnostic names the physical device without every client
+            // repeating `deviceId` on every business command.
+            //
             // Done here and not earlier: `pair_handshake` compares this field
             // against the pairing to validate identity, so overwriting it before
             // that check would erase the very thing being checked.
-            cmd.pair_id = handshake.creds.pair_id.clone();
+            stamp_command_sender(&mut cmd, &handshake.creds.pair_id, msg.reply.as_deref());
             handshake
                 .host
                 .execute(
@@ -1888,6 +1918,36 @@ mod identity_tests {
         })
         .expect("a name was declared");
         assert_eq!(identity.device_id, None);
+    }
+
+    #[test]
+    fn a_business_command_names_the_device_from_its_reply_inbox() {
+        let mut command = IncomingCmd {
+            device_id: "dev_payload".into(),
+            ..Default::default()
+        };
+        stamp_command_sender(
+            &mut command,
+            "pair_1",
+            Some("p.pair_1.rep.dev_connection.9f2c"),
+        );
+        assert_eq!(command.pair_id, "pair_1");
+        assert_eq!(command.device_id, "dev_connection");
+
+        // A transport whose reply inbox carries no device keeps whatever the
+        // command already had instead of inventing a sender.
+        let mut command = IncomingCmd {
+            device_id: "dev_payload".into(),
+            ..Default::default()
+        };
+        stamp_command_sender(&mut command, "pair_1", Some("rep_plain"));
+        assert_eq!(command.pair_id, "pair_1");
+        assert_eq!(command.device_id, "dev_payload");
+        assert_eq!(
+            sender_device_id(Some("p.other.rep.dev_connection.9f2c"), "pair_1"),
+            None
+        );
+        assert_eq!(sender_device_id(None, "pair_1"), None);
     }
 }
 
