@@ -224,6 +224,141 @@ mod gui {
         }
     }
 
+    /// Time allowed for macOS to finish leaving a native fullscreen Space.
+    /// The animated transition normally takes well under a second; the bound
+    /// keeps a stuck transition from holding up hiding or quitting forever.
+    #[cfg(any(target_os = "macos", test))]
+    const FULLSCREEN_EXIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+    #[cfg(any(target_os = "macos", test))]
+    const FULLSCREEN_EXIT_POLL: std::time::Duration = std::time::Duration::from_millis(30);
+
+    /// Poll until the window reports it has left fullscreen, or the timeout
+    /// expires. Returns whether it left in time. Split out so the bound and the
+    /// probe loop are testable without a real fullscreen Space.
+    #[cfg(any(target_os = "macos", test))]
+    fn wait_for_fullscreen_exit(
+        timeout: std::time::Duration,
+        poll: std::time::Duration,
+        mut is_fullscreen: impl FnMut() -> bool,
+    ) -> bool {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            if !is_fullscreen() {
+                return true;
+            }
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            std::thread::sleep(poll.min(deadline.saturating_duration_since(now)));
+        }
+    }
+
+    /// Leave a macOS native fullscreen Space and wait for the transition to
+    /// finish. A hidden (`OrderOut`) or exiting window that still owns a
+    /// fullscreen Space leaves the Space behind as a black desktop with no
+    /// window or wallpaper. AppKit only reports the exit after its animation,
+    /// so callers wait for `is_fullscreen` to clear rather than just issuing
+    /// `set_fullscreen(false)`.
+    #[cfg(any(target_os = "macos", test))]
+    fn leave_native_fullscreen_blocking<R: tauri::Runtime>(
+        app: &tauri::AppHandle<R>,
+        event_name: &'static str,
+    ) {
+        use tauri::Manager;
+        let Some(window) = app.get_webview_window("main") else {
+            return;
+        };
+        if !matches!(window.is_fullscreen(), Ok(true)) {
+            return;
+        }
+        if let Err(error) = window.set_fullscreen(false) {
+            tracing::warn!(event = event_name, error = %error, "main window could not leave native fullscreen: {error}");
+            return;
+        }
+        if !wait_for_fullscreen_exit(FULLSCREEN_EXIT_TIMEOUT, FULLSCREEN_EXIT_POLL, || {
+            matches!(window.is_fullscreen(), Ok(true))
+        }) {
+            tracing::warn!(event = event_name, "main window was still in native fullscreen after {FULLSCREEN_EXIT_TIMEOUT:?}; continuing");
+        }
+    }
+
+    /// Hide the main window once macOS has left its native fullscreen Space.
+    /// Runs the wait on a worker thread because the close listener is on the
+    /// main thread and the fullscreen transition needs the event loop running.
+    #[cfg(any(target_os = "macos", test))]
+    fn hide_main_window_after_fullscreen<R: tauri::Runtime>(window: &tauri::Window<R>) {
+        use tauri::Manager;
+        let app = window.app_handle().clone();
+        let Some(main) = app.get_webview_window("main") else {
+            if let Err(error) = window.hide() {
+                tracing::warn!(event = "on_window_event", error = %error, "main window could not be hidden: {error}");
+            }
+            return;
+        };
+        if !matches!(main.is_fullscreen(), Ok(true)) {
+            if let Err(error) = main.hide() {
+                tracing::warn!(event = "on_window_event", error = %error, "main window could not be hidden: {error}");
+            }
+            return;
+        }
+        if let Err(error) = main.set_fullscreen(false) {
+            tracing::warn!(event = "on_window_event", error = %error, "main window could not leave native fullscreen before hide: {error}");
+            if let Err(error) = main.hide() {
+                tracing::warn!(event = "on_window_event", error = %error, "main window could not be hidden: {error}");
+            }
+            return;
+        }
+        let spawned = std::thread::Builder::new()
+            .name("desktop-fullscreen-hide".into())
+            .spawn(move || {
+                use tauri::Manager;
+                let Some(main) = app.get_webview_window("main") else {
+                    return;
+                };
+                if !wait_for_fullscreen_exit(
+                    FULLSCREEN_EXIT_TIMEOUT,
+                    FULLSCREEN_EXIT_POLL,
+                    || matches!(main.is_fullscreen(), Ok(true)),
+                ) {
+                    tracing::warn!(event = "on_window_event", "main window was still in native fullscreen after {FULLSCREEN_EXIT_TIMEOUT:?}; hiding anyway");
+                }
+                if let Err(error) = main.hide() {
+                    tracing::warn!(event = "on_window_event", error = %error, "main window could not be hidden: {error}");
+                }
+            });
+        if spawned.is_err() {
+            if let Err(error) = window.hide() {
+                tracing::warn!(event = "on_window_event", error = %error, "main window could not be hidden: {error}");
+            }
+        }
+    }
+
+    /// Exit the process after leaving macOS native fullscreen. Quitting inside
+    /// a fullscreen Space terminates the process while the Space is still
+    /// owned, which leaves it behind as a black desktop. The wait runs on a
+    /// worker thread so a caller on the main thread does not block the
+    /// transition it is waiting for.
+    pub(crate) fn exit_after_native_fullscreen<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
+        #[cfg(target_os = "macos")]
+        {
+            let fallback = app.clone();
+            let spawned = std::thread::Builder::new()
+                .name("desktop-fullscreen-exit".into())
+                .spawn(move || {
+                    leave_native_fullscreen_blocking(&app, "request_quit");
+                    app.exit(0);
+                });
+            if spawned.is_err() {
+                fallback.exit(0);
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            app.exit(0);
+        }
+    }
+
     /// Size the main window to most of the monitor's work area (which already
     /// excludes the taskbar/dock/menubar) and center it there — near-fullscreen but
     /// not maximized, correct on every OS. Best effort: any failure leaves the
@@ -1063,6 +1198,9 @@ mod gui {
             CloseAction::Nothing => {}
             CloseAction::Hide => {
                 api.prevent_close();
+                #[cfg(target_os = "macos")]
+                hide_main_window_after_fullscreen(window);
+                #[cfg(not(target_os = "macos"))]
                 if let Err(error) = window.hide() {
                     tracing::warn!(event = "on_window_event", error = %error, "main window could not be hidden: {error}");
                 }
@@ -2482,6 +2620,81 @@ mod gui {
                     && settings.lock().expect("the recorder's lock").is_empty(),
                 "an unknown menu id must not emit anything"
             );
+        }
+
+        /// The fullscreen exit waiter must not complete while AppKit still
+        /// reports fullscreen, and must release at the timeout if the Space
+        /// never leaves. Both halves keep hide/exit from racing the macOS
+        /// fullscreen animation, which is what left a black Space behind.
+        #[test]
+        fn fullscreen_exit_wait_waits_for_the_transition_and_is_bounded() {
+            let probes = std::cell::Cell::new(0);
+            assert!(
+                wait_for_fullscreen_exit(
+                    std::time::Duration::from_secs(1),
+                    std::time::Duration::from_millis(1),
+                    || {
+                        probes.set(probes.get() + 1);
+                        false
+                    },
+                ),
+                "a window already out of fullscreen completes immediately"
+            );
+            assert_eq!(
+                probes.get(),
+                1,
+                "an already-windowed window takes one probe"
+            );
+
+            let probes = std::cell::Cell::new(0);
+            assert!(
+                wait_for_fullscreen_exit(
+                    std::time::Duration::from_secs(1),
+                    std::time::Duration::from_millis(1),
+                    || {
+                        let next = probes.get() + 1;
+                        probes.set(next);
+                        next < 3
+                    },
+                ),
+                "a window that leaves fullscreen before the timeout completes"
+            );
+            assert_eq!(
+                probes.get(),
+                3,
+                "the wait must probe until the transition ends"
+            );
+
+            let started = std::time::Instant::now();
+            assert!(
+                !wait_for_fullscreen_exit(
+                    std::time::Duration::from_millis(20),
+                    std::time::Duration::from_millis(5),
+                    || true,
+                ),
+                "a transition that never ends must still release at the timeout"
+            );
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(1),
+                "the timeout must bound the wait"
+            );
+        }
+
+        /// The macOS fullscreen helpers tolerate a missing main window and a
+        /// window that is already windowed. The mock runtime reports windowed,
+        /// so this covers the early-return arms and compiles both helpers on a
+        /// non-macOS test host.
+        #[test]
+        fn fullscreen_helpers_handle_a_windowed_window_and_a_missing_main_window() {
+            let app = tauri::test::mock_app();
+            leave_native_fullscreen_blocking(app.handle(), "test");
+
+            let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+                .build()
+                .expect("a main window");
+            let main = window.as_ref().window();
+            hide_main_window_after_fullscreen(&main);
+            leave_native_fullscreen_blocking(app.handle(), "test");
         }
 
         /// The close policy on Windows/macOS: closing hides the window unless a
