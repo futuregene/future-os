@@ -52,22 +52,48 @@ fn shared_label(group: &Group, label: &str, docs: &Evidence<'_>) -> bool {
     before && after
 }
 
-// A directory alone isn't a boundary. Require every member to support its
-// workspace and corroborate each product with a title or independent spelling.
-fn independent_product(g: &Group, docs: &Evidence<'_>) -> bool {
+// None vetoes the split; Some(false) means the workspace is consistent
+// throughout but lacks an independent title or spelling of the product.
+fn workspace_support(g: &Group, docs: &Evidence<'_>) -> Option<bool> {
     let key = product_key(&g.name);
     let mut backed = false;
     let first = &docs[g.ids[0].as_str()].cwd;
     for id in &g.ids {
         let doc = &docs[id.as_str()];
-        if product_key(&doc.cwd) != key
-            || cluster::review_workspace(&doc.cwd, &doc.user, &doc.title).is_none()
-        {
-            return false;
+        if product_key(&doc.cwd) != key {
+            return None;
         }
+        cluster::review_workspace(&doc.cwd, &doc.user, &doc.title)?;
         backed |= product_key(&doc.title) == key || doc.cwd != *first;
     }
-    backed
+    Some(backed)
+}
+
+// If the *same* distinct tasks are requested separately for two products,
+// those tasks cannot distinguish them. Never infer this from a shared prefix,
+// a repeated template or a single similar request.
+fn parallel_tasks(a: &Group, b: &Group, docs: &Evidence<'_>) -> bool {
+    if a.ids.len() != b.ids.len() {
+        return false;
+    }
+    let (left, right) = (product_key(&a.name), product_key(&b.name));
+    for id in a.ids.iter().chain(&b.ids) {
+        let label = &docs[id.as_str()].cwd;
+        let stem = product_key(label.split([' ', '-', '_']).next().unwrap_or_default());
+        if left.starts_with(&stem) && right.starts_with(&stem) {
+            return false;
+        }
+    }
+    let tasks = |g: &Group| {
+        g.ids
+            .iter()
+            .map(|id| cluster::single_task(&docs[id.as_str()].user))
+            .collect::<Option<HashSet<_>>>()
+    };
+    let Some(first) = tasks(a) else {
+        return false;
+    };
+    first.len() == a.ids.len() && tasks(b).as_ref() == Some(&first)
 }
 
 // A common product name in the workspaces or in the requests is positive
@@ -81,15 +107,24 @@ fn separate(parts: &[&Group], proposed: &str, docs: &Evidence<'_>) -> bool {
     {
         return false;
     }
-    parts.iter().all(|part| {
-        independent_product(part, docs)
-            && (product_key(&part.name) == product_key(proposed)
-                || part.ids.iter().all(|id| {
-                    let d = &docs[id.as_str()];
-                    !cluster::mentions(&d.user.to_ascii_lowercase(), &name)
-                        && !cluster::mentions(&d.title.to_ascii_lowercase(), &name)
-                }))
-    })
+    let mut backed = 0;
+    let key = product_key(proposed);
+    for part in parts {
+        if product_key(&part.name) != key
+            && part.ids.iter().any(|id| {
+                let d = &docs[id.as_str()];
+                cluster::mentions(&d.user.to_ascii_lowercase(), &name)
+                    || cluster::mentions(&d.title.to_ascii_lowercase(), &name)
+            })
+        {
+            return false;
+        }
+        let Some(support) = workspace_support(part, docs) else {
+            return false;
+        };
+        backed += usize::from(support);
+    }
+    backed == parts.len() || matches!(parts, [a, b] if backed == 1 && parallel_tasks(a, b, docs))
 }
 
 pub(super) fn apply(

@@ -438,6 +438,19 @@ pub(super) fn review_workspace(label: &str, user: &str, title: &str) -> Option<S
     infer_topic(user, title, Some(name), std::iter::empty(), false).map(|topic| topic.name)
 }
 
+// Compare whole tasks, not individual words or overlapping Han windows. A
+// multi-topic opening cannot supply evidence for a parallel work stream.
+pub(super) fn single_task(user: &str) -> Option<String> {
+    let mut subjects = Subjects::default();
+    subjects.scan_terms(user, Source::User, false);
+    let mut phrases = subjects
+        .0
+        .into_values()
+        .filter(|t| t.phrase && !t.fragment && !t.named && review_label(&t.label));
+    let task = phrases.next()?;
+    phrases.next().is_none().then_some(task.key)
+}
+
 fn veto(user: &str, title: &str) -> bool {
     let context = format!("{user}\n{title}").to_ascii_lowercase();
     sensitive(&context)

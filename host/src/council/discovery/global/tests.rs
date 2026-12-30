@@ -416,6 +416,43 @@ fn stable_review_does_not_use_directories_as_hard_boundaries() {
 }
 
 #[test]
+fn mirrored_independent_backlogs_are_not_one_shared_product() {
+    let mut docs = two_workspaces("BrushBox", "FieldKit");
+    for doc in &mut docs {
+        doc.title.clear();
+    }
+    docs[2].workspace = Some("brush-box".into());
+    // Each product gets the same three features in different wording and order.
+    docs[3].turns[0] = "修复分页布局".into();
+    for title in ["BrushBox", "绘图应用"] {
+        let mut groups = proposed(&docs, title, &review());
+        groups.sort_by_key(|g| g.ids[0].clone());
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].ids, ["s00", "s02", "s04"]);
+        assert_eq!(groups[1].ids, ["s01", "s03", "s05"]);
+    }
+    // A single overlapping task or duplicate template is not such evidence.
+    docs[3].turns[0] = "更新快捷键".into();
+    assert_eq!(proposed(&docs, "绘图应用", &review()).len(), 1);
+    for doc in &mut docs {
+        doc.turns = vec!["检查图标颜色".into()];
+    }
+    assert_eq!(proposed(&docs, "绘图应用", &review()).len(), 1);
+}
+
+#[test]
+fn mirrored_components_stay_together_when_the_product_is_named() {
+    let mut docs = two_workspaces("RiverMap-Web", "RiverMap-Mobile");
+    for doc in &mut docs {
+        doc.title.clear();
+    }
+    docs[2].workspace = Some("river-map-web".into());
+    docs[3].turns[0] = "修复分页布局".into();
+    assert_eq!(proposed(&docs, "RiverMap", &review()).len(), 1);
+    assert_eq!(proposed(&docs, "在线地图", &review()).len(), 1);
+}
+
+#[test]
 fn stable_review_never_joins_colliding_groups_or_attaches_a_deferred_member() {
     let mut docs = two_workspaces("NorthShelf", "BlueFin");
     let mut extra = docs[1].clone();
