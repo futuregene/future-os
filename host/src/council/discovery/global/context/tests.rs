@@ -135,6 +135,30 @@ fn two_distinct_bounded_openings_survive_order_changes_and_duplicates() {
 }
 
 #[test]
+fn a_shared_template_does_not_displace_a_distinct_example() {
+    let db = db();
+    let template =
+        "请把这周的工作进度整理成一份报告，先列结论和下周要做的事情，再把需要我决定的放在后面。";
+    let mut rows = [
+        ("first", "周报", template),
+        ("second", "图例", "标出山脊"),
+        ("third", "图幅", "使用等高线"),
+        ("patient", "周报", template),
+    ];
+    let original = wire(&sample(&db, &rows));
+    let history = &original["project_context"]["-1"]["history"];
+    assert_eq!(history.as_array().unwrap().len(), 2);
+    assert!(!history.to_string().contains(template));
+    // It is still the only available hint for the other destination.
+    assert_eq!(
+        original["project_context"]["-3"]["history"][0]["user_excerpt"],
+        template
+    );
+    rows.reverse();
+    assert_eq!(wire(&sample(&db, &rows)), original);
+}
+
+#[test]
 fn changed_or_rebound_sources_invalidate_the_cache_and_pending_publication() {
     let db = db();
     let rows = [("first", "草图", "给地图增加比例尺")];

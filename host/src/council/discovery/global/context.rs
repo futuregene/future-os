@@ -117,12 +117,29 @@ impl Sampler {
         }
         best.push(member);
         best.sort_by(|a, b| a.rank().cmp(&b.rank()));
-        best.truncate(LIMIT);
+        // Keep a bounded second choice for each slot until all projects are known.
+        best.truncate(LIMIT * 2);
     }
 
     pub(in crate::council::discovery) fn finish(mut self, catalog: &mut Catalog) {
+        // A repeated request across projects (e.g. a status-report template)
+        // provides little evidence of the destination. Prefer distinct work
+        // when we have alternatives, but don't discard the only available hints.
+        let mut counts = HashMap::new();
+        for member in catalog
+            .ids
+            .values()
+            .filter_map(|id| self.selected.get(id))
+            .flatten()
+        {
+            *counts.entry(member.subject()).or_insert(0usize) += 1;
+        }
         for (name, id) in &catalog.ids {
-            if let Some(group) = self.selected.remove(id).filter(|g| !g.is_empty()) {
+            if let Some(mut group) = self.selected.remove(id).filter(|g| !g.is_empty()) {
+                if group.len() > LIMIT {
+                    group.sort_by_cached_key(|m| counts[&m.subject()]);
+                    group.truncate(LIMIT);
+                }
                 catalog.examples.0.insert(name.clone(), group);
             }
         }
