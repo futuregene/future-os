@@ -5,7 +5,12 @@ and correct deferrals. Pair P/R/F1 concern pairs placed together (two deferrals 
 NOT a pair). Macro F1 gives each case with at least one true pair equal weight.
 An all-negative case still counts for accuracy, exact and false attachments.
 Stability is the share of cases with identical member sets in ALL trials, and
-separately identical displayed names. No name alignment for existing destinations.
+separately identical displayed names. For each case max_moves counts the minimum
+edits after one-to-one project alignment for the two most different trials. We sum
+these counts across cases, not across trials; move_rate divides that sum by the
+number of eligible sessions. Confirmed destinations cannot be freely renamed.
+Unstable pairs were together in some trials but not all; two deferred sessions
+never count as a pair.
 """
 import argparse
 from collections import Counter, defaultdict
@@ -89,13 +94,29 @@ def load(path, suite):
     return predictions
 
 
+def membership_drift(trials, existing):
+    """Compare runs to each other, without referring to the answer key."""
+    choices = [groups(row) for row in trials]
+    links = [pairs(g) for g in choices]
+    possible = set.union(*links)
+    changed = possible - set.intersection(*links)
+    # Compare every pair: trial zero need not be the most divergent one.
+    worst = 0
+    for i, j in itertools.combinations(range(len(trials)), 2):
+        deferred = sum(not a and not b for a, b in zip(trials[i], trials[j], strict=True))
+        aligned = matched(choices[i], choices[j], existing)
+        worst = max(worst, len(trials[i]) - deferred - aligned)
+    return worst, len(changed), len(possible)
+
+
 def summarize(suite, predictions):
     runs = defaultdict(Counter)
     stable = named = 0
+    moves = changed = possible = 0
     macro = []
     for case in suite:
         expected = [s[0] for s in case['sessions'] if not s[4]]
-        partitions, names = set(), set()
+        trials = []
         for t, row in predictions[case['id']].items():
             actual = []
             for session, name in zip(case['sessions'], row['names'], strict=True):
@@ -103,15 +124,18 @@ def summarize(suite, predictions):
                     actual.append(name)
                 elif name:
                     raise ValueError('excluded session in a suggestion')
-            partitions.add(frozenset(groups(actual).values()))
-            names.add(tuple(actual))
+            trials.append(tuple(actual))
             c = count(expected, actual, case.get('existing', []))
             c['fallback'] = int(row['method'] == 'localFallback')
             runs[t].update(c)
             if c['tp'] + c['fn']:
                 macro.append(f1(c))
-        stable += len(partitions) == 1
-        named += len(names) == 1
+        distance, churn, union = membership_drift(trials, case.get('existing', []))
+        moves += distance
+        changed += churn
+        possible += union
+        stable += distance == 0
+        named += len(set(trials)) == 1
     total = sum(runs.values(), Counter())
     n = len(suite)
     return dict(cases=n, trials=len(runs), eligible=runs[0]['n'], targets=runs[0]['targets'],
@@ -120,6 +144,10 @@ def summarize(suite, predictions):
                 macro_f1=mean(macro) if macro else None, exact=total['exact']/(n*len(runs)),
                 literal_name_recall=ratio(total['named'],total['n']-total['deferred']),
                 stable=stable/n if len(runs)>1 else None, named_stable=named/n if len(runs)>1 else None,
+                max_moves=moves if len(runs) > 1 else None,
+                move_rate=ratio(moves, runs[0]['n']) if len(runs) > 1 else None,
+                unstable_pairs=changed if len(runs) > 1 else None,
+                ever_grouped_pairs=possible,
                 false_attach_rate=ratio(total['false_adds'],total['deferred']),
                 missing_rate=ratio(total['missing'],total['n']-total['deferred']),
                 fallback=total['fallback'], trial_f1=[f1(c) for c in runs.values()], totals=total)

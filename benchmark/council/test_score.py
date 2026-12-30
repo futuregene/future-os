@@ -25,6 +25,26 @@ class Scoring(unittest.TestCase):
         rows[2]['names'] = ['', '', '']
         self.assertEqual(summarize(suite, {'1': rows})['stable'], 0)
 
+    def test_membership_churn_aligns_names_and_counts_the_size_of_a_change(self):
+        def compare(*labels, fixed=()):
+            case = dict(id='1', existing=fixed, sessions=[['x', '', '', [], '']] * 6)
+            rows = {i: dict(names=names, method='local') for i, names in enumerate(labels)}
+            return summarize([case], {'1': rows})
+
+        base = ['Atlas'] * 3 + ['Book'] * 3
+        renamed = ['Book'] * 3 + ['Atlas'] * 3
+        lost = ['Map'] * 3 + ['Library'] * 2 + ['']
+        joined = ['App'] * 6
+        self.assertEqual(compare(base, renamed)['max_moves'], 0)
+        self.assertEqual(compare(base, renamed, fixed=['Atlas'])['max_moves'], 6)
+        self.assertEqual(compare(base, joined)['max_moves'], 3)
+        result = compare(base, renamed, lost)
+        self.assertEqual((result['max_moves'], result['move_rate']), (1, 1/6))
+        self.assertEqual(result['unstable_pairs'], 2)
+        self.assertEqual(result['ever_grouped_pairs'], 6)
+        self.assertEqual(compare([''] * 6, [''] * 6)['max_moves'], 0)
+        self.assertIsNone(compare(base)['move_rate'])
+
     def test_frozen_inventory(self):
         for case in cases('all'):
             self.assertGreaterEqual(len(case['sessions']), 3)
