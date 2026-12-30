@@ -40,10 +40,12 @@ export interface MenuSearch {
 }
 
 /** App-styled action sheet. Release the native modal before navigation or an alert. */
-export function ActionMenu({ title, visible, actions, onClose, onBack, search }: {
+export function ActionMenu({ title, visible, actions, onClose, onBack, search, children }: {
   title: string;
   visible: boolean;
   actions: MenuAction[];
+  /** Optional compound row above the standard actions. */
+  children?: ReactNode;
   onClose(): void;
   /** Pop an inner step on system back; explicit cancel still closes the sheet. */
   onBack?(): void;
@@ -125,6 +127,7 @@ export function ActionMenu({ title, visible, actions, onClose, onBack, search }:
           )}
           <ScrollView bounces={false} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.options}>
             {titleExpanded && <Text selectable={Platform.OS === "ios"} style={styles.fullTitle}>{title}</Text>}
+            {visible && children}
             {actions.map((action, index) => action.heading ? (
               <View key={`${index}:${action.label}`} accessibilityRole="header" style={styles.groupHeading}>
                 {action.icon}

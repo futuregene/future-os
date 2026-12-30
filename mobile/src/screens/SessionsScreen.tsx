@@ -33,8 +33,7 @@ import { DialogSurface } from "../components/DialogSurface";
 import { useAppDialog } from "../components/useAppDialog";
 import { RenameModal } from "../features/chat/components/RenameModal";
 import type { CouncilStartup } from "../features/council/Gate";
-import { CouncilHomeEntry } from "../features/council/HomeEntry";
-import { DesktopScope, useRemoteControls as useRemote } from "../remote/RemoteContext";
+import { useRemoteControls as useRemote } from "../remote/RemoteContext";
 import { useDesktopResource } from "../features/settings/useDesktopResource";
 import { machineStatusKey, machinesConnected, pairedMachines, type MachineSummary } from "../remote/desktopStatus";
 import { mergeSessions, type DesktopFilter } from "../remote/mergeSessions";
@@ -1203,6 +1202,13 @@ export function SessionsScreen({ onManageDesktops, onOpenApps = () => {}, onOpen
             }}
           />
           <SessionListActions
+            council={active && !settingsOpen && onOpenCouncil && councilTarget ? {
+              desktopId: councilTarget,
+              onOpen: onOpenCouncil,
+              onInteract,
+              all: scopedFilter.kind === "all" && remote.desktops.length > 1,
+              onStartup: scopedPeerId ? undefined : onCouncilStartup,
+            } : undefined}
             archivedOpen={archivedOpen}
             appsAvailable={catalogs.appsAvailable}
             canSelect={canSelect}
@@ -1222,13 +1228,6 @@ export function SessionsScreen({ onManageDesktops, onOpenApps = () => {}, onOpen
             </Pressable>
           </View>
         </View>
-        {active && !settingsOpen && onOpenCouncil && councilTarget ? (
-          <DesktopScope desktopId={councilTarget} key={councilTarget}>
-            <CouncilHomeEntry desktopId={councilTarget} onOpen={onOpenCouncil} onInteract={onInteract}
-              all={scopedFilter.kind === "all" && remote.desktops.length > 1}
-              onStartup={scopedPeerId ? undefined : onCouncilStartup} />
-          </DesktopScope>
-        ) : null}
         {remote.error && connection.level === "connected" && (
           <ErrorBanner
             message={remote.error}

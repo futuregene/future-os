@@ -62,12 +62,14 @@ export function useGate(desktopId: string) {
 }
 
 export type CouncilStartup = (desktopId: string, pairId: string, scopeId?: string, all?: boolean) => void;
-export function CouncilEntryPoint({ desktopId, onOpen, onStartup, shortcut, compact }: {
+export function CouncilEntryPoint({ desktopId, onOpen, onStartup, shortcut, compact, renderEntry = row => row }: {
   desktopId: string;
   onOpen(id: string): void;
   onStartup?: CouncilStartup;
   shortcut?(reader: string, target: string, checking: boolean): React.ReactNode;
   compact?: boolean;
+  /** Keep the gate mounted for startup while its row lives in a dismissible menu. */
+  renderEntry?(row: React.ReactNode): React.ReactNode;
 }) {
   const { reader, readable, verified, status, target, pairId, failed, checking } = useGate(desktopId);
   const s = useStyles(); const c = useInk(); const w = useWords(); const { colors } = useTheme();
@@ -94,14 +96,14 @@ export function CouncilEntryPoint({ desktopId, onOpen, onStartup, shortcut, comp
     void hasNewBriefs(reader, keys).then(value => { if (current && value) setUnread(status); }).catch(() => {});
     return () => { current = false; };
   }, [keys, reader, status, verified]);
-  if (!reader || !readable || !verified) return null;
+  if (!reader || !readable || !verified) return renderEntry(null);
   // The status hint covers Today, not the entire inbox. Seen questions can
   // still need answers; only the dot depends on this phone's reading history.
   const dot = unread === status;
   const count = keys.length;
   const pending = count ? w(`${count} 待答`, `${count} waiting`) : undefined;
   const label = [dot ? w("军机处，有新待办", "Council, new to-dos") : w("军机处", "Council"), pending, target].filter(Boolean).join(" · ");
-  return <View testID="council-home-entry" style={[s.row, { gap: 0, marginHorizontal: 16, borderRadius: 14, backgroundColor: c.wash }]}>
+  return renderEntry(<View testID="council-home-entry" style={[s.row, { gap: 0, borderRadius: 14, backgroundColor: c.wash }]}>
     <Pressable accessibilityRole="button" testID="open-council" onPress={() => onOpen(desktopId)} accessibilityLabel={label}
       style={({ pressed }) => [s.row, s.fill, { minHeight: 48, gap: 6, paddingLeft: 10, paddingRight: 5 }, pressed && s.pressed]}>
       <View style={{ flexShrink: 1 }}>
@@ -114,7 +116,7 @@ export function CouncilEntryPoint({ desktopId, onOpen, onStartup, shortcut, comp
       {!compact && <ChevronRight color={c.accent} size={16} />}
     </Pressable>
     {shortcut?.(reader, target, checking)}
-  </View>;
+  </View>);
 }
 
 function Activation({ target, disabled, bundled, follow, enable }: { follow?: true; target: string; disabled: boolean; bundled: boolean; enable(automate: boolean): void }) {

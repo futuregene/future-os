@@ -9,17 +9,18 @@ import { CouncilEntryPoint, type CouncilStartup } from "./Gate";
 import { readStartupMode, saveStartup, type StartupMode } from "./reader";
 import { useInk, useStyles, useWords } from "./ui";
 
-export function CouncilHomeEntry({ desktopId, all, onOpen, onStartup, onInteract }: {
+export function CouncilHomeEntry({ desktopId, all, onOpen, onStartup, onInteract, renderEntry }: {
   desktopId: string;
   all?: boolean;
   onOpen(id: string, all?: boolean): void;
   onStartup?: CouncilStartup;
   onInteract?(): void;
+  renderEntry?(row: React.ReactNode): React.ReactNode;
 }) {
   const { width, fontScale } = useWindowDimensions();
   const { font } = useTheme();
   const Entry = all ? FleetEntry : CouncilEntryPoint;
-  return <Entry desktopId={desktopId} onStartup={onStartup}
+  return <Entry desktopId={desktopId} onStartup={onStartup} renderEntry={renderEntry}
     compact={width < 360 * fontScale * font(16) / 16}
     onOpen={id => { onInteract?.(); if (all) onOpen(id, true); else onOpen(id); }}
     shortcut={(reader, target, checking) => <StartupShortcut key={reader} reader={reader} target={target} all={all}

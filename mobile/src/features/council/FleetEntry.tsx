@@ -60,7 +60,7 @@ function Probe({ desktopId, onStartup, report }: {
   return null;
 }
 
-export function FleetEntry({ desktopId, onOpen, onStartup, shortcut, compact }: ComponentProps<typeof CouncilEntryPoint>) {
+export function FleetEntry({ desktopId, onOpen, onStartup, shortcut, compact, renderEntry = row => row }: ComponentProps<typeof CouncilEntryPoint>) {
   const { desktops } = useRemoteControls();
   // Remounting a probe after re-pairing does not give it a second launch.
   const [offered, setOffered] = useState(false);
@@ -90,7 +90,7 @@ export function FleetEntry({ desktopId, onOpen, onStartup, shortcut, compact }: 
     {desktops.map(device => <DesktopScope key={JSON.stringify([device.desktopId, device.pairId])} desktopId={device.desktopId}>
       <Probe desktopId={device.desktopId} report={report} onStartup={device.desktopId === desktopId ? offer : undefined} />
     </DesktopScope>)}
-    {anchor && <View testID="council-home-entry" style={[s.row, { gap: 0, marginHorizontal: 16, borderRadius: 14, backgroundColor: c.wash }]}>
+    {renderEntry(anchor && <View testID="council-home-entry" style={[s.row, { gap: 0, borderRadius: 14, backgroundColor: c.wash }]}>
       <Pressable accessibilityRole="button" testID="open-council" onPress={() => onOpen(anchor.desktopId)} accessibilityLabel={label}
         style={({ pressed }) => [s.row, s.fill, { minHeight: 48, gap: 6, paddingLeft: 10, paddingRight: 5 }, pressed && s.pressed]}>
         <View style={{ flexShrink: 1 }}>
@@ -105,6 +105,6 @@ export function FleetEntry({ desktopId, onOpen, onStartup, shortcut, compact }: 
         {!compact && <ChevronRight color={c.accent} size={16} />}
       </Pressable>
       {selected && shortcut?.(selected.reader, selected.target, selected.checking)}
-    </View>}
+    </View>)}
   </>;
 }

@@ -1,8 +1,10 @@
 import { Archive, LayoutGrid, ListChecks, MoreHorizontal, Search } from "lucide-react-native";
-import { useState } from "react";
+import { useState, type ComponentProps, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Pressable, StyleSheet } from "react-native";
 import { ActionMenu } from "../components/ActionMenu";
+import { CouncilHomeEntry } from "../features/council/HomeEntry";
+import { DesktopScope } from "../remote/RemoteContext";
 import { radius } from "../theme/tokens";
 import { createThemedStyles, useTheme } from "../theme/ThemeContext";
 
@@ -21,6 +23,7 @@ import { createThemedStyles, useTheme } from "../theme/ThemeContext";
  * on screen. This is only the way in.
  */
 export function SessionListActions({
+  council,
   archivedOpen,
   appsAvailable,
   onOpenApps,
@@ -31,6 +34,7 @@ export function SessionListActions({
 }: {
   /** Whether the archived view is the one being shown (the row then closes it). */
   archivedOpen: boolean;
+  council?: Omit<ComponentProps<typeof CouncilHomeEntry>, "renderEntry">;
   /** Whether any paired desktop supports apps, even if its list is empty. */
   appsAvailable: boolean;
   /** Leave the conversation list for the paired desktops' apps. */
@@ -51,49 +55,62 @@ export function SessionListActions({
   const { colors } = useTheme();
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
+  const renderMenu = (entry?: ReactNode) => (
+    <ActionMenu
+      title={t("sessions.listActions")}
+      visible={open}
+      onClose={() => setOpen(false)}
+      actions={[
+        ...(appsAvailable
+          ? [{
+            label: t("desktopSettings.apps"),
+            icon: <LayoutGrid size={18} color={colors.inkSoft} />,
+            onPress: onOpenApps,
+          }]
+          : []),
+        {
+          label: t("sessions.search"),
+          icon: <Search size={18} color={colors.inkSoft} />,
+          onPress: onSearch,
+        },
+        {
+          label: t("sessions.select"),
+          icon: <ListChecks size={18} color={colors.inkSoft} />,
+          disabled: !canSelect,
+          onPress: onSelect,
+        },
+        {
+          // A destination, not a mode of the page: the archived view replaces
+          // the three default pages, so its own row says which way the switch
+          // goes — the same statement the desktop's archived entry makes.
+          label: archivedOpen ? t("sessions.backToActive") : t("sessions.archived"),
+          icon: <Archive size={18} color={colors.inkSoft} />,
+          onPress: onToggleArchived,
+        },
+      ]}
+    >
+      {entry}
+    </ActionMenu>
+  );
   return (
     <>
       <Pressable
         accessibilityLabel={t("sessions.listActions")}
         accessibilityRole="button"
-        onPress={() => setOpen(true)}
+        onPress={() => { council?.onInteract?.(); setOpen(true); }}
         style={({ pressed }) => [styles.trigger, pressed && styles.pressed]}
       >
         <MoreHorizontal color={colors.inkSoft} size={21} />
       </Pressable>
-      <ActionMenu
-        title={t("sessions.listActions")}
-        visible={open}
-        onClose={() => setOpen(false)}
-        actions={[
-          ...(appsAvailable
-            ? [{
-              label: t("desktopSettings.apps"),
-              icon: <LayoutGrid size={18} color={colors.inkSoft} />,
-              onPress: onOpenApps,
-            }]
-            : []),
-          {
-            label: t("sessions.search"),
-            icon: <Search size={18} color={colors.inkSoft} />,
-            onPress: onSearch,
-          },
-          {
-            label: t("sessions.select"),
-            icon: <ListChecks size={18} color={colors.inkSoft} />,
-            disabled: !canSelect,
-            onPress: onSelect,
-          },
-          {
-            // A destination, not a mode of the page: the archived view replaces
-            // the three default pages, so its own row says which way the switch
-            // goes — the same statement the desktop's archived entry makes.
-            label: archivedOpen ? t("sessions.backToActive") : t("sessions.archived"),
-            icon: <Archive size={18} color={colors.inkSoft} />,
-            onPress: onToggleArchived,
-          },
-        ]}
-      />
+      {council ? (
+        <DesktopScope desktopId={council.desktopId} key={council.desktopId}>
+          <CouncilHomeEntry
+            {...council}
+            onOpen={(...args) => { setOpen(false); council.onOpen(...args); }}
+            renderEntry={renderMenu}
+          />
+        </DesktopScope>
+      ) : renderMenu()}
     </>
   );
 }
