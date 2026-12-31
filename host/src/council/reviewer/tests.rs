@@ -322,3 +322,39 @@ fn forged_auto_flags_and_offline_feedback_never_grant_a_ticket() {
         CONFLICT
     );
 }
+
+#[test]
+fn bundled_selection_is_not_a_license_to_replace_an_explicit_reviewer() {
+    let mut db = open(Path::new(":memory:")).unwrap();
+    // Old activation succeeded without a model. A later explicit opt-in
+    // can look identical to a default (global, revision two, same cap).
+    store(&mut db,&json!({"op":"enable","enabled":true,"automationDefaults":true,"requestId":"first","nowMs":now()}),true).unwrap();
+    let mut req = global_policy("execute", 1);
+    req["learn"] = false.into();
+    req["dailyLimit"] = 5.into();
+    store(&mut db, &req, true).unwrap();
+    assert!(!managed(&db).unwrap());
+    assert_eq!(
+        snapshot(&db, now()).unwrap()["reviewPolicy"]["model"],
+        MODEL
+    );
+    let models = [
+        "future/decider",
+        "future/tts",
+        "future/video-gen",
+        "future/image-gen",
+        "future/test-cli",
+        "future/available",
+        "omlx/flash",
+        "codex-cli/gpt-6.3-astra",
+    ]
+    .map(str::to_owned);
+    for invalid in &models[..5] {
+        assert_eq!(select(&models, invalid, "future/available"), None);
+    }
+    assert_eq!(select(&models, MODEL, "future/available"), None);
+    for valid in &models[5..] {
+        assert_eq!(select(&models, "", valid), Some(valid.as_str()));
+        assert_eq!(select(&models, valid, "future/other"), Some(valid.as_str()));
+    }
+}

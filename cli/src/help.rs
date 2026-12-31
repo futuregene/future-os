@@ -1250,7 +1250,7 @@ Commands:
 Requires authentication: future auth login first."#;
 
 /// `future models --help` output (index.ts).
-pub const MODELS_HELP: &str = r#"future models — list or refresh models from the running agent
+pub const MODELS_HELP: &str = r#"future models — list, configure or serve models
 
 Usage:
   future models [--json]           List what the agent can use right now
@@ -1259,6 +1259,8 @@ Usage:
   future models codex|opencode|agy all_models [--json]            Include all current and future models
     For Antigravity CLI (agy), install agy and sign in on the host.
     Use IDs shown by status, e.g. future models opencode set_models opencode-go/foo
+  future models serve [--host IP] [--port PORT] [--key-file PATH] [--model ID]...
+                                   Serve enabled CLI models via OpenAI Chat Completions
   future models refresh [--json]   Pull the Future platform catalogue
   future models providers [--json]           Provider + model configuration
   future models provider set <id> ...        Add or edit a provider
@@ -1274,6 +1276,17 @@ Usage:
             model that declares none. For the settings commands below it is the
             provider view; for `probe`, the verdict report.
   --help    Show this help.
+
+`serve` runs in the foreground at http://127.0.0.1:8787/v1 by default. Ctrl+C
+stops it. It discovers enabled, selected Codex, OpenCode Go and Antigravity
+models at startup without running an Agent. Restart to pick up changes.
+  GET /v1/models              List exact IDs, including the CLI provider prefix
+  POST /v1/chat/completions   JSON or SSE; the caller executes function calls
+  --model ID                  Limit exposure to this exact listed ID (repeatable)
+  --key-file PATH             Require a separate Bearer token (16+ printable
+                              non-space ASCII characters). Required off loopback.
+Use a trusted network or TLS tunnel: the listener speaks plain HTTP. Requests
+use the host CLI accounts and quota. Do not use an upstream key here.
 
 `refresh` is the same fetch the desktop's Settings -> Providers -> "Update model
 list" button performs: it reads the platform catalogue, rebuilds the agent's

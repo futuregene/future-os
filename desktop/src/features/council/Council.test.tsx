@@ -3288,7 +3288,7 @@ describe("opt-in AI replies", () => {
     expect(form.textContent).not.toContain(copy.auto);
     expect(form.textContent).toContain(copy.executeData);
     expect(form.querySelector(".cc-warn")?.textContent).toBe(copy.executeWarning);
-    for (const message of ["existing workspace permissions", "acceptance criteria", "writing tests first", "One reply per assignment", "60 seconds", "external sends", "destructive actions", "tool approvals"])
+    for (const message of ["existing session permissions", "acceptance criteria", "writing tests first", "One reply per assignment", "60 seconds", "external sends", "destructive actions", "tool approvals"])
       expect(form.textContent).toContain(message);
     await click(copy.save);
     const consent = button(confirm).parentElement!.textContent;
@@ -3949,8 +3949,8 @@ describe("history discovery", () => {
     await openProjects();
     const names = () => [...container.querySelectorAll(".cc-projects > button h2")].map(node => node.textContent);
     const sort = ".cc-project-sort select";
-    expect(names()).toEqual(["Zinnia", "Atlas", "Map"]);
-    expect(find<HTMLSelectElement>(sort).value).toBe("recent");
+    expect(names()).toEqual(["Atlas", "Zinnia", "Map"]);
+    expect(find<HTMLSelectElement>(sort).value).toBe("size");
     expect(find(".cc-project-sort").textContent).toContain("Sort by");
     expect(container.querySelector(".cc-ideas")).toBeNull();
     await click(en.start.ideas);
@@ -4250,10 +4250,13 @@ describe("history discovery", () => {
       local = councilShot(request, shotHost);
       discover = async (_, input) => councilShot(input, shotHost);
       await render();
-      const notice = i18n.t("council:scan.paidNotice");
+      const notice = i18n.t("council:scan.historyNotice");
+      expect(notice).toMatch(/two conversations per project|每个项目最多两段会话/);
       expect(find(".cc-generating").textContent).toContain(notice);
       expect(find(".cc-generating").textContent).not.toMatch(/DeepSeek|Flash|Future|Decider|\d/);
       expect(notice).toMatch(/Charges|费用/);
+      expect(notice).toMatch(/existing project names|已有项目名/);
+      expect(notice).toMatch(/private information|私密内容/);
       expect(scans()).toHaveLength(0);
       await tap(".cc-generating .cc-primary");
       expect(find(".cc-discovery h2").textContent).toContain("5");
@@ -4274,7 +4277,7 @@ describe("history discovery", () => {
       expect(find(".cc-scroll").scrollTop).toBe(0);
       expect(find(".cc-ideas-toggle").getAttribute("aria-expanded")).toBe("true");
       expect(find(".cc-ideas").compareDocumentPosition(find(".cc-projects")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-      expect(scans().map(r => r.input)).toMatchObject([{ action: "start", discoveryRevision: 1 }, { action: "poll", page: 1 }, { action: "restart", discoveryRevision: 1 }, { action: "poll", page: 1 }]);
+      expect(scans().map(r => r.input)).toMatchObject([{ action: "start", discoveryRevision: 1, includeProjectNames: true, includeProjectHistory: true }, { action: "poll", page: 1 }, { action: "restart", discoveryRevision: 1, includeProjectNames: true, includeProjectHistory: true }, { action: "poll", page: 1 }]);
     }
     finally {
       window.history.replaceState({}, "", original);
@@ -4434,6 +4437,91 @@ describe("history discovery", () => {
     expect(mutations()).toHaveLength(1);
   });
 
+  it("adds only selected suggestions with the reviewed title and checked conversations", async () => {
+    await openReadyShot();
+    expect(container.querySelector(".cc-idea input")).toBeNull();
+    await tap(".cc-idea-toggle");
+    await change(".cc-idea input", " Field notes ");
+    await tap(".cc-idea input[type=checkbox]");
+    await click(en.scan.select);
+    expect(container.querySelectorAll(".cc-idea input[type=checkbox]")).toHaveLength(5);
+    expect(container.querySelector(".cc-idea-review")).toBeNull();
+    expect(button(en.scan.addSelected).disabled).toBe(true);
+    expect(button(en.scan.dismissSelected).disabled).toBe(true);
+    await click(en.scan.selectAll);
+    expect(container.querySelectorAll(".cc-idea input:checked")).toHaveLength(5);
+    await click(en.scan.clearSelection);
+    await tap(".cc-idea label");
+    await tap(".cc-idea:nth-child(3) input");
+    await click(en.scan.addSelected);
+    expect(find(".cc-discovery").textContent).toContain("2 projects with 104 conversations");
+    expect(mutations()).toEqual([]);
+    await click(`Confirm: ${en.scan.addSelected}`);
+    expect(mutations()).toHaveLength(1);
+    const input = mutations()[0]!.input;
+    if (input.op !== "addSuggestedProjects")
+      throw new Error(input.op);
+    expect(input.groups.map(g => g.name)).toEqual(["Field notes", "Studio website"]);
+    expect(input.groups[0]!.sessions).toHaveLength(92);
+    expect(input.groups[0]!.sessions[0]!.id).toBe("FutureOS-2");
+    expect(container.querySelector(".cc-idea label.cc-idea-toggle")).toBeNull();
+  });
+
+  it("deletes selected suggestions by original name, invalidates changed confirmations and fences a lost receipt", async () => {
+    local.addSuggestedProjects = local.canDismissMultipleSuggestions = true;
+    const groups = ["FutureOS", "Guide", "Map", "Reading club"].map(name => ({ ...group(name), generation: "g1" }));
+    local.discovery = scan("ready", { groups, count: groups.length, pages: 1 });
+    await openProjects();
+    await click(en.start.ideas);
+    await tap(".cc-idea-toggle");
+    await change(".cc-idea input", "Renamed");
+    await click(en.scan.select);
+    await tap(".cc-idea input");
+    await click(en.scan.dismissSelected);
+    expect(find(".cc-discovery").textContent).toContain("Delete 1 suggestion?");
+    await tap(".cc-idea:nth-child(4) label");
+    expect(find(".cc-discovery").textContent).not.toContain("Confirm: Delete");
+    await click(en.scan.dismissSelected);
+    expect(find(".cc-discovery").textContent).toContain("Delete 2 suggestions? Existing projects and conversations won’t change.");
+    await tap(".cc-discovery .cc-row > .cc-row button:last-child");
+    expect(mutations()).toEqual([]);
+    expect(container.querySelectorAll(".cc-idea input:checked")).toHaveLength(2);
+    send = async () => {
+      throw new Error("lost");
+    };
+    await click(en.scan.dismissSelected);
+    await click(`Confirm: ${en.scan.dismissSelected}`);
+    expect(mutations()).toStrictEqual([{ target: "local", input: { op: "dismissSuggestions", names: ["FutureOS", "Reading club"], generation: "g1", scopeId: local.scopeId, requestId: expect.any(String) } }]);
+    await advance(16000);
+    expect(button(en.scan.addSelected).disabled).toBe(true);
+    expect(button(en.scan.dismissSelected).disabled).toBe(true);
+    expect(JSON.stringify(localStorage)).not.toMatch(/Renamed|Reading club/);
+    expect(mutations()).toHaveLength(1);
+  });
+
+  it("does not send bulk deletion to an older host or carry selection across scans", async () => {
+    remote.addSuggestedProjects = remote.canDismissSuggestions = true;
+    const groups = ["Lake", "Guide"].map(name => ({ ...group(name), generation: "g1" }));
+    remote.discovery = scan("ready", { groups, count: 2, pages: 1 });
+    await openProjects(remote);
+    await click(en.start.ideas);
+    await click(en.scan.select);
+    await tap(".cc-idea input");
+    expect(find(".cc-discovery").textContent).not.toContain(en.scan.dismissSelected);
+    await tap(".cc-discovery button:last-child");
+    await click(en.scan.select);
+    expect(container.querySelector(".cc-idea input:checked")).toBeNull();
+    await click(en.scan.selectAll);
+    await click(en.scan.addSelected);
+    for (const idea of groups)
+      idea.generation = "g2";
+    remote.discovery.generation = "g2";
+    await click(en.refresh);
+    expect(container.querySelector(".cc-idea input")).toBeNull();
+    expect(find(".cc-discovery").textContent).not.toContain("Confirm: Add");
+    expect(mutations()).toEqual([]);
+  });
+
   it("adds one large merged suggestion atomically without adding its siblings", async () => {
     await openReadyShot();
     await tap(".cc-idea-toggle");
@@ -4489,7 +4577,7 @@ describe("history discovery", () => {
     await click(en.scan.start);
     await advance(4000);
     expect(scans().map(r => r.input)).toEqual([
-      { op: "discoverProjects", scopeId: local.scopeId, action: "start", generation: "", discoveryRevision: 2 },
+      { op: "discoverProjects", scopeId: local.scopeId, action: "start", generation: "", discoveryRevision: 2, includeProjectNames: true },
       { op: "discoverProjects", scopeId: local.scopeId, action: "poll", page: 1, generation: "g1" },
     ]);
     expect(container.textContent).not.toMatch(/Unverified|Add all/);
@@ -4571,7 +4659,7 @@ describe("history discovery", () => {
     discover = async view => ({ ...view, discovery: scan("ready", { method: "flash" }) });
     await click(en.scan.retry);
     expect(scans().map(r => r.input)).toStrictEqual([
-      { op: "discoverProjects", scopeId: local.scopeId, action: "start", generation: "", discoveryRevision: 4 },
+      { op: "discoverProjects", scopeId: local.scopeId, action: "start", generation: "", discoveryRevision: 4, includeProjectNames: true },
       ...[0, 1, 0].map(page => ({ op: "discoverProjects", scopeId: local.scopeId, action: "poll", generation: "g1", page })),
     ]);
     expect(mutations()).toEqual([]);
@@ -4606,7 +4694,7 @@ describe("history discovery", () => {
     expect(scans().every(({ input }) => "action" in input && input.action === "poll" && !("discoveryRevision" in input))).toBe(true);
     discover = async view => ({ ...view, discovery: scan("ready", { generation: "g2", method: "localFallback" }) });
     await click(confirm);
-    expect(scans().pop()).toStrictEqual({ target: "remote", input: { op: "discoverProjects", scopeId: remote.scopeId, action: "restart", generation: "g1", discoveryRevision: 4 } });
+    expect(scans().pop()).toStrictEqual({ target: "remote", input: { op: "discoverProjects", scopeId: remote.scopeId, action: "restart", generation: "g1", discoveryRevision: 4, includeProjectNames: true } });
     expect(find(".cc-discovery [role=status]").textContent).toBe(en.scan.localFallback);
     expect(find(".cc-discovery").textContent).not.toMatch(/Flash|fallback|model|local analysis/i);
     await advance(16000);
@@ -4640,14 +4728,14 @@ describe("history discovery", () => {
     await click(en.scan.start);
     await advance(3000);
     expect(scans()).toHaveLength(2);
-    expect(scans()[1]?.input).toMatchObject({ action: "start", discoveryRevision: 8 });
+    expect(scans()[1]?.input).toMatchObject({ action: "start", discoveryRevision: 8, includeProjectNames: true });
     expect(find(".cc-generating").textContent).toContain(en.scan.paidNotice);
     discover = async view => ({ ...view, discovery: scan("error") });
     await click(en.scan.start);
     expect(find(".cc-generating").textContent).toContain(en.scan.paidNotice);
     discover = async view => ({ ...view, discovery: scan("ready", { method: "local" }) });
     await click(en.scan.restart);
-    expect(scans()[3]?.input).toMatchObject({ action: "restart", discoveryRevision: 8 });
+    expect(scans()[3]?.input).toMatchObject({ action: "restart", discoveryRevision: 8, includeProjectNames: true });
     expect(find(".cc-discovery").textContent).not.toMatch(/Flash|fallback|model|local analysis/i);
   });
 
@@ -4669,7 +4757,7 @@ describe("history discovery", () => {
     await click(en.scan.retry);
     expect(scans().map(r => r.input)).toStrictEqual([
       { op: "discoverProjects", scopeId: local.scopeId, action: "poll", generation: "g1", page: 0 },
-      { op: "discoverProjects", scopeId: local.scopeId, action: "restart", generation: "g1", discoveryRevision: 2 },
+      { op: "discoverProjects", scopeId: local.scopeId, action: "restart", generation: "g1", discoveryRevision: 2, includeProjectNames: true },
       { op: "discoverProjects", scopeId: local.scopeId, action: "poll", generation: "g1", page: 0 },
     ]);
     expect(find(".cc-discovery").textContent).not.toMatch(/Flash|fallback|model|local analysis/i);
@@ -4901,6 +4989,80 @@ describe("history discovery", () => {
     expect(JSON.stringify(localStorage)).not.toContain("Book");
   });
 
+  it("finishes a long rescan across background board refreshes without replaying it or exposing partial results", async () => {
+    local.projects = [];
+    local.discovery = scan("ready");
+    local.defaultDiscovery = local.addSuggestedProjects = true;
+    local.decider = { enabled: true, revision: 1 };
+    await openProjects();
+    const pages = 19;
+    let finish!: () => void;
+    discover = async (view, input) => {
+      if (input.action === "restart") {
+        local.discovery = scan("ready", { generation: "g2", count: pages, pages });
+        return { ...view, discovery: scan("running", { generation: "g2" }) };
+      }
+      const page = input.page ?? 0;
+      if (page === 1 || page === pages - 1)
+        await new Promise<void>(resolve => finish = resolve);
+      return { ...view, discovery: { ...local.discovery!, page, groups: [{ ...group(`Guide ${page}`), generation: "g2" }] } };
+    };
+    await click(en.scan.restart);
+    await click(`Confirm: ${en.scan.restart}`);
+    for (const page of [1, pages - 1]) {
+      await advance(15_000);
+      expect(scans().pop()?.input).toMatchObject({ action: "poll", page });
+      expect(container.textContent).not.toMatch(/Guide 0|Add all/);
+      await act(async () => finish());
+      expect(container.textContent).not.toContain(en.scan.error);
+    }
+    await advance(1000);
+    expect(container.textContent).not.toContain(en.scan.error);
+    expect(find(".cc-discovery h2").textContent).toBe(`Suggested projects (${pages})`);
+    expect(scans().slice(1).map(r => r.input)).toMatchObject([
+      { action: "restart", discoveryRevision: 1 },
+      ...Array.from({ length: pages }, (_, page) => ({ action: "poll", page, generation: "g2" })),
+    ]);
+  });
+
+  it("rejects a late page when a background refresh reports a different scan", async () => {
+    local.projects = [];
+    local.discovery = scan("ready", { count: 2, pages: 2 });
+    let finish!: () => void;
+    discover = async (view, input) => {
+      const page = input.page ?? 0;
+      if (page === 1)
+        await new Promise<void>(resolve => finish = resolve);
+      return { ...view, discovery: scan("ready", { count: 2, pages: 2, page, groups: [group(`Old ${page}`)] }) };
+    };
+    await openProjects();
+    local.discovery = scan("ready", { generation: "g2" });
+    await advance(15_000);
+    await act(async () => finish());
+    expect(container.textContent).not.toMatch(/Old 0|Old 1|Add all/);
+    expect(find(".cc-discovery [role=alert]").textContent).toBe(en.scan.error);
+  });
+
+  it("keeps verified suggestions on screen while a newer snapshot re-checks them", async () => {
+    local.discovery = scan("ready", { count: 1, pages: 1, groups: [group("Guide")] });
+    await openProjects();
+    await click(en.start.ideas);
+    expect(find(".cc-discovery h2").textContent).toBe("Suggested projects (1)");
+    expect(find(".cc-ideas").textContent).toContain("Guide");
+    let finish!: (view: CouncilSnapshot) => void;
+    const answer = discover;
+    discover = (view, input) => input.action === "poll" ? new Promise(resolve => finish = resolve) : answer(view, input);
+    local.briefKeys = ["after-scan"];
+    await click(en.refresh);
+    expect(scans().pop()?.input).toMatchObject({ action: "poll", page: 0, generation: "g1" });
+    expect(find(".cc-discovery h2").textContent).toBe("Suggested projects (1)");
+    expect(find(".cc-discovery").textContent).not.toContain(en.checking);
+    expect(container.querySelector(".cc-ideas:not([hidden])")).not.toBeNull();
+    expect(container.querySelectorAll(".cc-idea")).toHaveLength(1);
+    await act(async () => finish({ ...local, discovery: scan("ready", { count: 1, pages: 1, groups: [group("Guide")] }) }));
+    expect(find(".cc-ideas").textContent).toContain("Guide");
+  });
+
   it("opens a returning host on Today, hides the previous page during reload and rescans with the last token", async () => {
     local.projects = [];
     local.discovery = scan("ready", { count: 5, pages: 2 });
@@ -4921,7 +5083,7 @@ describe("history discovery", () => {
     expect(scans()[0]?.input).toMatchObject({ action: "poll", generation: "g1", page: 0 });
     expect(container.textContent).not.toMatch(/Previous page|Next page/);
     expect(scans()[1]?.input).toMatchObject({ action: "poll", generation: "g2", page: 1 });
-    expect(find(".cc-discovery").textContent).toContain(en.checking);
+    expect(find(".cc-discovery [role=status]").textContent).toBe("Checking suggestions · 1 of 2 batches complete");
     expect(container.querySelector(".cc-ideas:not([hidden])")).toBeNull();
     await act(async () => finish({ ...local, discovery: scan("ready", { generation: "g2", count: 5, pages: 2, page: 1, stale: 1 }) }));
     expect(find(".cc-discovery").textContent).toContain(en.scan.stale);
@@ -5294,6 +5456,55 @@ it("shows a delivered report as one plain HTML page, with no bookkeeping around 
   expect(container.querySelector(".cc-detail pre")).toBeNull();
 });
 
+it("deletes a result from the first level of its card options and confirms it on the host", async () => {
+  const entry = local.entries[0]!;
+  const base = send;
+  send = async (snapshot, input) => {
+    if (input.op === "forgetEntry") {
+      snapshot.entries = snapshot.entries.filter(item => item.id !== input.id || item.sourceId === input.id);
+    }
+    return base(snapshot, input);
+  };
+  await render();
+  await click(en.results);
+  await tap(".cc-output");
+  await tap(".cc-result-toggle");
+  await click(en.deleteResult);
+  expect(mutations()).toEqual([]);
+  await click(`Confirm: ${en.deleteResult}`);
+  expect(mutations()).toMatchObject([{ input: { op: "forgetEntry", id: entry.id, revision: entry.revision, projectId: entry.projectId } }]);
+  expect(find(".cc-results").textContent).not.toContain(entry.title);
+  expect(container.querySelector(".cc-detail")).toBeNull();
+});
+
+it("hides only the dismissed approval until a new approval arrives, without answering or deleting its session", async () => {
+  local.sessions[0]!.status = "approval";
+  local.sessions[0]!.briefKey = "approval-key";
+  await render();
+  expect(container.querySelectorAll(".cc-approval")).toHaveLength(1);
+  await tap(".cc-approval-more");
+  await click(en.deleteApproval);
+  expect(mutations()).toEqual([]);
+  await click(`Confirm: ${en.deleteApproval}`);
+  expect(container.querySelector(".cc-approval")).toBeNull();
+  expect(find(".cc-summary").textContent).not.toContain("Permissions");
+  expect(local.sessions[0]!.status).toBe("approval");
+  await click(en.refresh);
+  expect(container.querySelector(".cc-approval")).toBeNull();
+  expect(mutations()).toEqual([]);
+  local.sessions[0]!.updatedAtMs += 60000;
+  local.sessions[0]!.runId = "next-approval";
+  await click(en.refresh);
+  expect(container.querySelector(".cc-approval")).not.toBeNull();
+  await click(en.all);
+  expect(container.querySelector(".cc-tile[data-tone=\"approval\"]")).not.toBeNull();
+  await tap(".cc-tile-item .cc-approval-more");
+  await click(en.deleteApproval);
+  await click(`Confirm: ${en.deleteApproval}`);
+  expect(container.querySelector(".cc-tile[data-tone=\"approval\"]")).toBeNull();
+  expect(local.sessions[0]!.status).toBe("approval");
+});
+
 it("opens the same-run report behind a reply card without going through the work record", async () => {
   const work = local.entries[0]!;
   const content = "<h1>Annual report</h1>";
@@ -5358,6 +5569,22 @@ describe("council chat", () => {
 
   const enter = () => act(async () => {
     find(text).dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  });
+
+  it("renders Markdown in both user and assistant chat bodies", async () => {
+    local.chat!.messages = [
+      { ...user, text: "**Compare** `both` covers" },
+      { ...reply, text: "现在时间是 **21:43**。\n\n### 小标题" },
+    ];
+    await render();
+    const userBody = find("[data-role=user] .cc-chat-body");
+    expect(userBody.querySelector("strong")?.textContent).toBe("Compare");
+    expect(userBody.querySelector("code")?.textContent).toBe("both");
+    expect(userBody.textContent).not.toContain("**");
+    const assistantBody = find("[data-role=assistant] .cc-chat-body");
+    expect(assistantBody.querySelector("strong")?.textContent).toBe("21:43");
+    expect(assistantBody.querySelector("h3")?.textContent).toBe("小标题");
+    expect(assistantBody.textContent).not.toContain("**");
   });
 
   it("refreshes queued and running work in place on the original turn, then opens the live decision", async () => {

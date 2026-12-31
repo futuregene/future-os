@@ -53,7 +53,7 @@ export function Policy({ c, children }: PropsWithChildren<PolicyProps>) {
     { text: w("取消", "Cancel"), style: "cancel" }, { text: w("确认", "Confirm"), onPress },
   ]);
   const { policy, trials, improvements, reviewPolicy, autoIntent } = c.data;
-  const review = reviewPolicy && <ReviewSettings c={c} policy={reviewPolicy} confirm={confirm} />;
+  const review = c.data.automationRevision === undefined && reviewPolicy && <ReviewSettings c={c} policy={reviewPolicy} confirm={confirm} />;
   // Observation is the host default. Historical results alone don't require an editor.
   const custom = policy.mode !== "fixed" || policy.coordinatorModel || policy.profiles.length || policy.frozen || policy.learning !== "observe"
     || trials.some(t => t.status !== "rejected" && t.status !== "revoked") || improvements?.some(i => i.state === "active");

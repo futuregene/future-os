@@ -247,9 +247,11 @@ async fn offline_search_survives_a_memory_record_and_wont_offer_an_ambiguous_des
 async fn discovery_uses_the_work_computers_default_once_after_confirmation() {
     let _home = TestHome::new("flash-discovery");
     let (server, mock, scope, who, p) = setup().await;
-    mock.default_data("get_session_entries", entries("Update the spring maps"));
-    let request =
-        json!({"op":"discoverProjects","action":"start","generation":"","discoveryRevision":2});
+    mock.default_data(
+        "get_session_entries",
+        entries("Update the confidential spring maps 密码：do-not-share"),
+    );
+    let request = json!({"op":"discoverProjects","action":"start","generation":"","discoveryRevision":2,"includeProjectNames":true});
     assert_eq!(send(&scope, request.clone()).await.unwrap_err(), CONFLICT);
     allow(&scope).await;
     for bad in [
@@ -257,6 +259,8 @@ async fn discovery_uses_the_work_computers_default_once_after_confirmation() {
         json!({"action":"skip"}),
         json!({"page":1}),
         json!({"discoveryRevision":null}),
+        json!({"includeProjectNames":false}),
+        json!({"includeProjectNames":null}),
         json!({"flashRevision":2}),
         json!({"action":"restart","projectId":p["id"],"projectRevision":1}),
     ] {
@@ -267,8 +271,24 @@ async fn discovery_uses_the_work_computers_default_once_after_confirmation() {
             .extend(bad.as_object().unwrap().clone());
         assert!(send(&scope, invalid).await.is_err());
     }
+    let db = open(&who.path).unwrap();
+    db.execute(
+        "INSERT INTO council_memory_projects VALUES(?,1,0)",
+        [p["id"].as_str().unwrap()],
+    )
+    .unwrap();
+    db.execute_batch(
+        "INSERT INTO council_projects VALUES
+        ('sleep',1,'Paused','','','','decisions',1),
+        ('gone',1,'Removed','','','','decisions',0),
+        ('no',1,'token: unsafe','','','','decisions',0),
+        ('twin',1,'North Star','','','','decisions',0),
+        ('alias',1,'north-star','','','','decisions',0);
+        INSERT INTO council_memory_projects VALUES('gone',1,1);",
+    )
+    .unwrap();
     let endpoint = "/api/v1/chat/completions";
-    let answer = json!({"projects":[["Atlas","maps"]],"by_id":{"1":1}});
+    let answer = json!({"projects":[],"by_id":{"1":-1}});
     server.push(endpoint,200,json!({"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":answer.to_string()}}]}));
     send(&scope, request.clone()).await.unwrap();
     let result = wait(&scope).await;
@@ -280,7 +300,7 @@ async fn discovery_uses_the_work_computers_default_once_after_confirmation() {
     // An explicit rescan is a new generation, unlike replay of the same
     // request. Do read history again, but don't buy a second classification.
     let reads = mock.requests_of("get_session_entries").len();
-    send(&scope, json!({"op":"discoverProjects","action":"restart","generation":result["generation"],"discoveryRevision":2})).await.unwrap();
+    send(&scope, json!({"op":"discoverProjects","action":"restart","generation":result["generation"],"discoveryRevision":2,"includeProjectNames":true})).await.unwrap();
     let repeated = wait(&scope).await;
     assert_eq!(repeated["method"], "reused", "{repeated}");
     assert_ne!(repeated["generation"], result["generation"]);
@@ -300,12 +320,273 @@ async fn discovery_uses_the_work_computers_default_once_after_confirmation() {
     assert_eq!(posts.len(), 1);
     let body: Value = serde_json::from_str(&posts[0].2).unwrap();
     assert_eq!(body["model"], "test", "Agent default is future/test");
-    assert!(!posts[0].2.contains("private brief"));
+    let input: Value =
+        serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(input["existing"], json!([[-1, "Atlas"]]));
+    assert_eq!(
+        input["sessions"][0]["u"],
+        json!(["Update the confidential spring maps"])
+    );
+    for hidden in [
+        "private brief",
+        "Publish spring maps",
+        "Regional magazines",
+        "do-not-share",
+        p["id"].as_str().unwrap(),
+    ] {
+        assert!(!posts[0].2.contains(hidden));
+    }
     assert!(mock.requests_of("prompt").is_empty());
     assert_eq!(
-        ledger::membership(&open(&who.path).unwrap()).unwrap()["projects"][0]["sessionIds"],
-        json!([])
+        db.query_row("SELECT count(*) FROM council_memberships", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
     );
+    let group = &repeated["groups"][0];
+    let join = json!({"op":"createFromSessions","requestId":"append","name":group["name"],"projectId":group["projectId"],"projectRevision":group["projectRevision"],"generation":repeated["generation"],"sessions":[{"id":"s","stamp":group["sessions"][0]["submitStamp"]}]});
+    let joined = send(&scope, join).await.unwrap();
+    let projects = joined["projects"].as_array().unwrap();
+    assert_eq!(projects.len(), 6);
+    assert_eq!(
+        projects.iter().find(|v| v["id"] == p["id"]).unwrap()["sessionIds"],
+        json!(["s"])
+    );
+    // Once confirmed, the conversation is no longer part of another scan.
+    send(
+        &scope,
+        json!({"op":"discoverProjects","action":"restart","generation":repeated["generation"],
+        "discoveryRevision":2,"includeProjectNames":true}),
+    )
+    .await
+    .unwrap();
+    let empty = wait(&scope).await;
+    assert_eq!(empty["eligible"], 0);
+    assert_eq!(empty["groups"], json!([]));
+    assert_eq!(
+        server
+            .requests()
+            .iter()
+            .filter(|(_, path, _)| path == endpoint)
+            .count(),
+        1
+    );
+    sign_out().await;
+}
+
+#[tokio::test]
+async fn a_global_append_cannot_follow_a_same_name_replacement() {
+    let _home = TestHome::new("catalog-replaced");
+    let (server, mock, scope, who, p) = setup().await;
+    allow(&scope).await;
+    mock.default_data("get_session_entries", entries("Revise the spring maps"));
+    let endpoint = "/api/v1/chat/completions";
+    let reply = json!({"choices":[{"finish_reason":"stop","message":{"role":"assistant",
+        "content":json!({"projects":[],"by_id":{"1":-1}}).to_string()}}]});
+    server.push(endpoint, 200, reply.clone());
+    let mut request = json!({"op":"discoverProjects","action":"start","generation":"",
+        "discoveryRevision":2,"includeProjectNames":true});
+    send(&scope, request.clone()).await.unwrap();
+    let first = wait(&scope).await;
+    let group = &first["groups"][0];
+    assert_eq!(group["projectId"], p["id"]);
+    let db = open(&who.path).unwrap();
+    db.execute("UPDATE council_projects SET name='Renamed'", [])
+        .unwrap();
+    db.execute_batch(
+        "INSERT INTO council_projects VALUES('replacement',1,'Atlas','','','','decisions',0)",
+    )
+    .unwrap();
+    let stale = wait(&scope).await;
+    assert_eq!(stale["groups"], json!([]));
+    assert_eq!(stale["stale"], 1);
+    let forged = json!({"op":"createFromSessions","requestId":"wrong-destination","name":"Atlas",
+        "projectId":"replacement","projectRevision":1,"generation":first["generation"],
+        "sessions":[{"id":"s","stamp":group["sessions"][0]["submitStamp"]}]});
+    assert_eq!(send(&scope, forged).await.unwrap_err(), "COUNCIL_STALE");
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM council_memberships", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    // Restore identical wire names with a different local owner. A rescan must
+    // ask again, rather than republish the original vote under a new ID.
+    db.execute("DELETE FROM council_projects WHERE name='Renamed'", [])
+        .unwrap();
+    server.push(endpoint, 200, reply);
+    request["action"] = "restart".into();
+    request["generation"] = first["generation"].clone();
+    send(&scope, request).await.unwrap();
+    let refreshed = wait(&scope).await;
+    assert_eq!(refreshed["method"], "defaultModel");
+    assert_eq!(refreshed["groups"][0]["projectId"], "replacement");
+    assert_eq!(
+        server
+            .requests()
+            .iter()
+            .filter(|(_, path, _)| path == endpoint)
+            .count(),
+        2
+    );
+    sign_out().await;
+}
+
+#[tokio::test]
+async fn confirmed_members_are_examples_only_on_the_disclosed_scan() {
+    let _home = TestHome::new("project-history-on-wire");
+    let (server, mock, scope, who, p) = setup().await;
+    allow(&scope).await;
+    let db = open(&who.path).unwrap();
+    db.execute(
+        "INSERT INTO council_memberships VALUES('old-member',?)",
+        [p["id"].as_str().unwrap()],
+    )
+    .unwrap();
+    let sessions = ["s", "old-member"].map(|id| json!({
+        "id":id,"cwd":".","model":"future/test","queryCount":1,"isStreaming":false,"updatedAtMs":123
+    }));
+    mock.default_data("list_sessions", json!({"sessions":sessions}));
+    mock.default_data(
+        "get_session_entries",
+        entries("Check the spring maps 密码：omit-this"),
+    );
+    let endpoint = "/api/v1/chat/completions";
+    let reply = json!({"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":json!({"projects":[],"by_id":{"1":-1}}).to_string()}}]});
+    let mut generation = json!("");
+    for (round, disclosed) in [false, true, true, false].into_iter().enumerate() {
+        let mut old = idle();
+        old["sessionId"] = json!("old-member");
+        old["sessionName"] = json!("Earlier atlas proof");
+        for _ in 0..2 {
+            mock.push_state_for_session("old-member", Reply::Data(old.to_string()));
+        }
+        // The two history reads run concurrently; return the requested ID,
+        // not an assumed interleaving of the before/after presence probes.
+        let start = mock.requests_of("get_session_presence").len();
+        let mut probes = Vec::new();
+        for _ in 0..4 {
+            let (entered, received) = tokio::sync::oneshot::channel();
+            let (answer, data) = tokio::sync::oneshot::channel();
+            mock.push("get_session_presence", Reply::Deferred { entered, data });
+            probes.push((received, answer));
+        }
+        let mut req = json!({"op":"discoverProjects","action":if round==0 {"start"}else{"restart"},
+            "generation":generation,"discoveryRevision":2,"includeProjectNames":true});
+        if disclosed {
+            req["includeProjectHistory"] = json!(true);
+        }
+        if round != 2 {
+            server.push(endpoint, 200, reply.clone());
+        }
+        send(&scope, req).await.unwrap();
+        for (i, (entered, answer)) in probes.into_iter().enumerate() {
+            tokio::time::timeout(std::time::Duration::from_secs(5), entered)
+                .await
+                .unwrap()
+                .unwrap();
+            let id = mock.requests_of("get_session_presence")[start + i].session_ids[0].clone();
+            answer
+                .send(
+                    json!({"databaseId":"test-agent-database","restoreGeneration":"test-generation",
+                "sessions":[{"sessionId":id,"status":"present","revision":7}]}),
+                )
+                .unwrap();
+        }
+        let result = wait(&scope).await;
+        assert_eq!(result["eligible"], 1, "{result}");
+        assert_eq!(
+            result["method"],
+            if round == 2 { "reused" } else { "defaultModel" }
+        );
+        assert_eq!(result["groups"][0]["sessions"][0]["id"], "s");
+        generation = result["generation"].clone();
+    }
+    let posts = server
+        .requests()
+        .into_iter()
+        .filter(|(_, p, _)| p == endpoint)
+        .collect::<Vec<_>>();
+    assert_eq!(posts.len(), 3);
+    for (i, (_, _, raw)) in posts.iter().enumerate() {
+        let body: Value = serde_json::from_str(raw).unwrap();
+        let input: Value =
+            serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+        assert_eq!(input["sessions"].as_array().unwrap().len(), 1);
+        if i == 1 {
+            assert_eq!(
+                input["project_context"],
+                json!({"-1":{"history":[{"title":"Earlier atlas proof","user_excerpt":"Check the spring maps"}]}})
+            );
+        } else {
+            assert!(input.get("project_context").is_none());
+        }
+        for hidden in [
+            "old-member",
+            "private brief",
+            "Regional magazines",
+            "Publish spring maps",
+            "omit-this",
+        ] {
+            assert!(!raw.contains(hidden));
+        }
+    }
+    assert_eq!(
+        ledger::membership(&db).unwrap()["projects"][0]["sessionIds"],
+        json!(["old-member"])
+    );
+    sign_out().await;
+}
+
+#[tokio::test]
+async fn project_history_requires_explicit_per_scan_permission() {
+    let _home = TestHome::new("project-sample-grant");
+    let (server, _mock, scope, _, _) = setup().await;
+    allow(&scope).await;
+    for fields in [
+        json!({"includeProjectHistory":true}),
+        json!({"discoveryRevision":2,"includeProjectHistory":true}),
+        json!({"discoveryRevision":2,"includeProjectNames":true,"includeProjectHistory":false}),
+        json!({"discoveryRevision":2,"includeProjectNames":true,"includeProjectHistory":null}),
+        json!({"discoveryRevision":2,"includeProjectNames":true,"includeProjectHistory":"true"}),
+        json!({"action":"poll","includeProjectHistory":true}),
+    ] {
+        let mut req = json!({"op":"discoverProjects","action":"start","generation":""});
+        req.as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        assert_eq!(send(&scope, req).await.unwrap_err(), INVALID);
+    }
+    assert_eq!(
+        send(&scope, json!({"op":"snapshot"})).await.unwrap()["projectHistoryDiscovery"],
+        true
+    );
+    assert!(server
+        .requests()
+        .iter()
+        .all(|(_, path, _)| !path.starts_with("/api/")));
+    sign_out().await;
+}
+
+#[tokio::test]
+async fn an_old_summaries_only_grant_cannot_send_project_names() {
+    let _home = TestHome::new("catalog-grant");
+    let (server, _, scope, _, _) = setup().await;
+    allow(&scope).await;
+    for fields in [
+        json!({"discoveryRevision":2}),
+        json!({"includeProjectNames":true}),
+    ] {
+        let mut req = json!({"op":"discoverProjects","action":"start","generation":""});
+        req.as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        assert_eq!(send(&scope, req).await.unwrap_err(), INVALID);
+    }
+    assert!(server
+        .requests()
+        .iter()
+        .all(|(_, path, _)| !path.starts_with("/api/")));
     sign_out().await;
 }
 

@@ -16,17 +16,17 @@ import { HistoryPages } from "./HistoryPages";
 import { useBriefReader } from "./useBriefReader";
 import { briefStatus, entryStatus, StatusCard } from "./StatusCard";
 
-type ProjectOrder = "recent" | "name" | "size";
+export type ProjectOrder = "recent" | "name" | "size";
 type ProjectRow = { key: string; project: CouncilProject; host?: string; open(): void };
 
 export function ProjectList({ sorted, create, empty }: {
   sorted(order: ProjectOrder): ProjectRow[]; create?: ReactNode; empty: string;
 }) {
   const s = useStyles(); const w = useWords(); const outline = useFleetOutline(); const ink = useInk();
-  const [order, sort] = useState<ProjectOrder>("recent");
+  const [order, sort] = useState<ProjectOrder>("size");
   const [limit, setLimit] = useState(10);
   const rows = sorted(order);
-  const choices = { recent: w("最近活跃", "Recent"), name: w("名称", "Name"), size: w("会话最多", "Most chats") };
+  const choices = { size: w("会话最多", "Most chats"), recent: w("最近活跃", "Recent"), name: w("名称", "Name") };
   const divider = { backgroundColor: "transparent", borderColor: ink.line, borderRadius: 0, borderWidth: 0,
     borderBottomWidth: StyleSheet.hairlineWidth, paddingHorizontal: 2, paddingVertical: 7 };
   return <View testID="council-project-list">

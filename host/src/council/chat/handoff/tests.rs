@@ -6,6 +6,28 @@ use crate::test_support::agent::{
 use tokio::sync::oneshot;
 
 #[test]
+fn confirmation_veto_distinguishes_consequential_actions_from_ordinary_topics() {
+    for instruction in [
+        "请批准这次付费订阅。",
+        "替我把同名文件全部覆盖。",
+        "Accept the subscription renewal.",
+        "Pay my invoice now",
+        "DELETE\nALL files",
+    ] {
+        assert!(needs_confirmation(instruction), "{instruction}");
+    }
+    for request in [
+        "看看官网最新发布的版本说明，做份迁移清单。",
+        "做定价简报，先让我选方案，切勿发布。",
+        "请在待办里让我选择套餐，再做预算。不要下单。",
+        "Check the latest published US CPI.",
+        "Prepare an invoice template for review.",
+    ] {
+        assert!(!needs_confirmation(request), "{request}");
+    }
+}
+
+#[test]
 fn workspace_needs_an_exact_live_registration_and_unambiguous_user_support() {
     let home = TestHome::new("council-workspace-route");
     let atlas = seed_workspace(home.path(), "Atlas");
@@ -143,7 +165,7 @@ async fn registered_create_uses_title_only_for_display_and_preserves_clarificati
     .await;
     mock.default_data(
         "set_sandbox_policy",
-        json!({"tier":"sandbox","effectiveMode":"auto","reviewer":"model","sandboxAvailable":true}),
+        json!({"tier":"off","effectiveMode":"off","reviewer":"user","sandboxAvailable":false}),
     );
     mock.push_data("new_session", json!({"sessionId":"s2"}));
     let (entered, wait) = oneshot::channel();
@@ -168,8 +190,8 @@ async fn registered_create_uses_title_only_for_display_and_preserves_clarificati
         state["createdBy"] = "council".into();
         state["sourceMeta"] = serde_json::from_str(&command.source_meta).unwrap();
         state["cwd"] = json!(command.cwd);
-        state["permissionLevel"] = "workspace".into();
-        state["sandboxTier"] = "auto".into();
+        state["permissionLevel"] = "all".into();
+        state["sandboxTier"] = "off".into();
         mock.default_data("get_state", state.clone());
         mock.default_data("list_sessions", json!({"sessions":[{"id":"s2","cwd":command.cwd,"model":"future/test","queryCount":0,"isStreaming":false,"updatedAtMs":123}]}));
         mock.default_data("get_session_presence",json!({"databaseId":"db","restoreGeneration":"gen","sessions":[{"sessionId":"s2","status":"present","revision":7}]}));

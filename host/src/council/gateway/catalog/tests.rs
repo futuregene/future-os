@@ -71,7 +71,7 @@ fn states(mock: &MockAgentGuard, numbers: Vec<usize>, gone: bool) {
 }
 
 #[tokio::test]
-async fn archived_rows_are_filtered_but_a_missing_presence_is_an_incomplete_read() {
+async fn archived_rows_remain_listed_but_a_missing_presence_is_an_incomplete_read() {
     use crate::test_support::agent::{seed_thread, seed_workspace};
     let home = TestHome::new("council-archived-presence");
     let mock = mock_agent();
@@ -79,8 +79,12 @@ async fn archived_rows_are_filtered_but_a_missing_presence_is_an_incomplete_read
     let archived = seed_thread(&workspace.id, Some(&id(0)));
     crate::store::archive_thread(&archived.id).unwrap();
     mock.default_data("list_sessions", json!({"sessions":[summaries()[0]]}));
+    states(&mock, vec![0], false);
     let (rows, read_incomplete) = discover(&[], 0).await.unwrap();
-    assert!(rows.is_empty() && !read_incomplete);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["id"], id(0));
+    assert!(!read_incomplete);
+    assert_eq!(mock.requests_of("get_state").len(), 1);
 
     mock.push_data(
         "get_session_presence",
@@ -89,7 +93,7 @@ async fn archived_rows_are_filtered_but_a_missing_presence_is_an_incomplete_read
     );
     let (rows, read_incomplete) = discover(&[], 0).await.unwrap();
     assert!(rows.is_empty() && read_incomplete);
-    assert!(mock.requests_of("get_state").is_empty());
+    assert_eq!(mock.requests_of("get_state").len(), 1);
 }
 
 #[tokio::test]

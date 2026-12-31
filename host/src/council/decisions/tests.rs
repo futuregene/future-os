@@ -34,9 +34,12 @@ fn account_and_consent_are_pinned_before_spending_and_replay_never_reenables() {
     assert!(mutate(&mut db, |tx| reserve(tx, "host", 2, 1, 3 * day)).is_err());
     assert!(mutate(&mut db, |tx| reserve(tx, "host", 2, 1, day)).is_err());
     mutate(&mut db, |tx| reserve(tx, "host", 2, 1, 4 * day)).unwrap();
-    db.execute("UPDATE council_decider SET calls=?", [MAX_CALLS])
+    let usage: (i64, i64) = db
+        .query_row("SELECT calls,questions FROM council_decider", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
         .unwrap();
-    assert!(mutate(&mut db, |tx| reserve(tx, "host", 2, 1, 4 * day)).is_err());
+    assert_eq!(usage, (1, 1));
     db.execute_batch("UPDATE council_discovery SET generation='scan',state='running';UPDATE council_organizer SET enabled=1,token='tick';").unwrap();
     let scan = Job::Discovery("scan".into());
     let tick = Job::Organize("tick".into());
@@ -53,6 +56,25 @@ fn account_and_consent_are_pinned_before_spending_and_replay_never_reenables() {
     assert!(scan.check(&db).is_err() && tick.check(&db).is_err());
     db.execute_batch("UPDATE council_decider SET enabled=1; UPDATE council_settings SET enabled=0;UPDATE council_settings SET enabled=1;").unwrap();
     assert_eq!(consent(&db).unwrap(), None);
+}
+
+#[test]
+fn calls_past_384_are_counted_but_only_questions_limit_the_daily_volume() {
+    let mut db = setup();
+    db.execute(
+        "UPDATE council_decider SET enabled=1,day=1,calls=384,questions=400",
+        [],
+    )
+    .unwrap();
+    for count in [1, 32] {
+        mutate(&mut db, |tx| reserve(tx, "host", 1, count, 86_400_000)).unwrap();
+    }
+    let usage: (i64, i64) = db
+        .query_row("SELECT calls,questions FROM council_decider", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(usage, (386, 433));
 }
 
 #[test]

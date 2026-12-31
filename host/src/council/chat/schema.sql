@@ -19,6 +19,10 @@ CREATE TABLE IF NOT EXISTS council_chat_delegations(
 CREATE TABLE IF NOT EXISTS council_chat_choices(
     work TEXT PRIMARY KEY REFERENCES council_entries(id) ON DELETE CASCADE,
     title TEXT NOT NULL, labels TEXT NOT NULL);
+-- An unscoped manual submit can create its own project. Only its original
+-- work (and accepted answers to it) belongs to the initiating global chat.
+CREATE TABLE IF NOT EXISTS council_chat_global_work(
+    work TEXT PRIMARY KEY REFERENCES council_entries(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS council_chat_supplements(
     message TEXT PRIMARY KEY REFERENCES council_chat_messages(id) ON DELETE CASCADE,
     work TEXT NOT NULL REFERENCES council_entries(id) ON DELETE CASCADE,

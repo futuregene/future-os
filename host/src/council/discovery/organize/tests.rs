@@ -177,14 +177,22 @@ fn evidence(id: &str, name: &str, strong: bool) -> Evidence {
 }
 
 #[test]
-fn a_strong_model_vote_must_not_file_a_catch_all() {
+fn a_strong_model_vote_must_not_file_a_catch_all_or_create_a_chat_prompt() {
     let mut db = setup();
     let catalog = projects(&db).unwrap();
     mutate(&mut db, |tx| {
-        file(tx, &catalog, vec![evidence("one", "其他", true)])
+        file(
+            tx,
+            &catalog,
+            vec![
+                evidence("one", "其他", true),
+                evidence("two", "只回复", true),
+            ],
+        )
     })
     .unwrap();
     assert!(untouched(&db, "one").unwrap());
+    assert!(untouched(&db, "two").unwrap());
     assert!(projects(&db).unwrap() == catalog);
 }
 

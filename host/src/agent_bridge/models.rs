@@ -81,6 +81,8 @@ impl AgentModelOption {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct AgentModelsResponse {
+    #[serde(default)]
+    default_model: String,
     models: Vec<AgentModelOption>,
 }
 
@@ -119,6 +121,11 @@ pub fn normalize_model_reference(raw: &str, models: &[AgentModelOption]) -> Stri
 }
 
 pub async fn list_agent_models() -> Result<Vec<AgentModelOption>, crate::Error> {
+    models_with_default().await.map(|(models, _)| models)
+}
+
+/// Keep the default and visible models from the same Agent response.
+pub(crate) async fn models_with_default() -> Result<(Vec<AgentModelOption>, String), crate::Error> {
     let mut client = connect_agent().await?;
     let response = client
         .execute_command(base_command("list_models", String::new()))
@@ -130,7 +137,7 @@ pub async fn list_agent_models() -> Result<Vec<AgentModelOption>, crate::Error> 
     let parsed =
         serde_json::from_value::<AgentModelsResponse>(future_rpc::decode::response_data(&response))
             .map_err(|error| format!("Future Agent returned invalid model data: {error}"))?;
-    Ok(parsed.models)
+    Ok((parsed.models, parsed.default_model))
 }
 
 /// [`normalize_model_reference`] against the Agent's live catalogue.

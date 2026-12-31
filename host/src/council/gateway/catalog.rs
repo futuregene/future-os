@@ -193,7 +193,7 @@ pub(super) async fn project_page(
     let ids = rows.iter().map(|r| r.id.clone()).collect::<Vec<_>>();
     let sources = presence(&mut agent, &ids).await?;
     // Only failures in the requested batch count here. Off-page rows and
-    // deliberately hidden sessions (e.g. archived threads) are not failures.
+    // rows hidden by visibility checks are not failures.
     let missing = sources.len() != ids.len();
     let order = match &plan {
         Some((inbox, plan)) => inbox.execution(plan, rows),

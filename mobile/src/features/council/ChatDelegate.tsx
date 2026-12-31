@@ -59,7 +59,7 @@ export function ChatDelegate({ c, draftKey, original, back }: {
       options={[{ value: "", label: w("新建项目", "New project") }, ...c.data.projects.map(p => ({ value: p.id, label: p.name }))]}
       onSelect={value => select(value || undefined)} />
     <Text style={s.hint}>{restricted ? w("按项目设置，这一步只讨论，不用工具。", "Project settings limit this stage to discussion without tools.")
-      : w("确认后会直接开始工作，可在已有权限内修改文件。需要新授权时，请在原会话中处理。", "Confirmation starts work. Files may change within existing permissions. Review new permission requests in the conversation.")}</Text>
+      : w("确认后会直接开始工作。新建执行会话默认完全访问，无需逐次授权。", "Confirmation starts work. New workers default to full access without per-tool approval.")}</Text>
     {!!quotes?.length && <Text style={s.warn}>{w("所选引用的内容会一起发送给接收项目。", "The destination project will receive the selected quotes.")}</Text>}
     {project?.paused && <Text style={s.warn}>{w("项目已暂停", "Project paused")}</Text>}
     {!!invalid && <Text style={s.warn}>{w("原消息或项目已变更，请返回核对。", "Message or project changed. Go back to check.")}</Text>}

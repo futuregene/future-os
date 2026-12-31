@@ -853,8 +853,12 @@ pub(crate) fn handle_set_sandbox_policy(
         "sandboxBackend": probe.backend,
         "fallback": if fallback { Some("manual") } else if account_fallback { Some("sandbox") } else { None },
     });
-    session.write().set_sandbox_policy(policy);
-    let sess = session.read();
+    let mut sess = session.write();
+    if let Err(e) = crate::rpc::council::save_access(&sess, &sess.permission_level, Some(&policy)) {
+        return RpcResponse::build_fail(id, "set_sandbox_policy", &e.to_string());
+    }
+    sess.set_sandbox_policy(policy);
+    let sess = parking_lot::RwLockWriteGuard::downgrade(sess);
     sess.broadcaster.broadcast(SseEvent::new(
         "sandbox_policy_changed",
         serde_json::json!({
@@ -880,8 +884,14 @@ pub(crate) fn handle_set_permission_level(
             &format!("invalid level: {}. valid: all, workspace, none", cmd.level),
         );
     }
-    session.write().set_permission_level(&cmd.level);
-    let sess = session.read();
+    let mut sess = session.write();
+    if let Err(e) =
+        crate::rpc::council::save_access(&sess, &cmd.level, sess.sandbox_policy.as_ref())
+    {
+        return RpcResponse::build_fail(id, "set_permission_level", &e.to_string());
+    }
+    sess.set_permission_level(&cmd.level);
+    let sess = parking_lot::RwLockWriteGuard::downgrade(sess);
     sess.broadcaster.broadcast(SseEvent::new(
         "permission_level_changed",
         serde_json::json!({"level": cmd.level}),

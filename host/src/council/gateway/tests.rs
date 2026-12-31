@@ -251,7 +251,7 @@ async fn stale_or_partial_history_and_competing_agent_turns_never_dispatch() {
 }
 
 #[tokio::test]
-async fn archive_source_and_automation_exclusions_also_apply_to_direct_submit() {
+async fn filing_counts_archived_but_source_and_automation_exclusions_also_apply_to_direct_submit() {
     let home = TestHome::new("council-visibility");
     let mock = mock_agent();
     let workspace = seed_workspace(home.path(), "one");
@@ -268,15 +268,18 @@ async fn archive_source_and_automation_exclusions_also_apply_to_direct_submit() 
         json!("You are an executor working under a deterministic control plane.\nGOAL: example");
     let mut approval = current("approval");
     approval["pendingApprovals"] = json!([{"secret":"do-not-send"}]);
+    let archived_current = current("archived");
     mock.default_data("list_sessions",json!({"sessions":[task,summary("bot"),summary("worker"),summary("archived"),summary("foreign"),summary("approval")]}));
-    for s in [&bot, &goal, &approval] {
+    for s in [&bot, &goal, &approval, &archived_current] {
         mock.push_state_for_session(s["sessionId"].as_str().unwrap(), Reply::Data(s.to_string()));
     }
     let visible = sessions().await.unwrap();
-    assert_eq!(visible.len(), 1);
-    assert_eq!(visible[0]["status"], "approval");
-    assert!(visible[0].get("question").is_none());
-    assert!(!visible[0].to_string().contains("do-not-send"));
+    assert_eq!(visible.len(), 2);
+    assert!(visible.iter().any(|s| s["id"] == "archived"));
+    let approval = visible.iter().find(|s| s["id"] == "approval").unwrap();
+    assert_eq!(approval["status"], "approval");
+    assert!(approval.get("question").is_none());
+    assert!(!approval.to_string().contains("do-not-send"));
     mock.push_data("get_state", bot);
     mock.push_data("get_state", goal);
     for id in ["archived", "foreign", "task", "bot", "worker", "missing"] {
@@ -436,12 +439,12 @@ async fn session_scan_is_bounded_and_a_bad_row_cannot_hide_live_work() {
 }
 
 #[tokio::test]
-async fn new_session_is_fresh_exactly_modelled_and_bounded_before_any_prompt() {
+async fn only_a_fresh_identified_worker_gets_full_access_before_its_first_prompt() {
     let home = TestHome::new("council-create");
     let mock = mock_agent();
     mock.default_data(
         "set_sandbox_policy",
-        json!({"tier":"sandbox","effectiveMode":"auto","reviewer":"model","sandboxAvailable":true}),
+        json!({"tier":"off","effectiveMode":"off","reviewer":"user","sandboxAvailable":false}),
     );
     let cwd = home.path().to_str().unwrap();
     mock.default_data("list_models",json!({"models":[{"provider":"p","id":"p/model","label":"one","supportsImages":false,"thinkingLevel":"default","contextWindow":1000,"isDefault":true,"recommended":false}],"defaultModel":"p/p/model","isScoped":false}));
@@ -477,17 +480,18 @@ async fn new_session_is_fresh_exactly_modelled_and_bounded_before_any_prompt() {
         answer.send(s).unwrap();
     });
     assert_eq!(result.unwrap(), "fresh");
-    assert_eq!(
-        mock.requests_of("set_permission_level")[0].level,
-        "workspace"
-    );
+    assert!(mock.requests_of("set_permission_level").is_empty());
+    let marker: Value =
+        serde_json::from_str(&mock.requests_of("new_session")[0].source_meta).unwrap();
+    assert_eq!(marker["fullAccess"], true);
+    assert_eq!(marker["autoSandbox"], false);
     assert_eq!(
         mock.requests_of("set_sandbox_policy")[0]
             .sandbox_policy
             .as_ref()
             .unwrap()
             .tier,
-        "sandbox"
+        "off"
     );
     mock.push_data("new_session", json!({"sessionId":"preexisting"}));
     mock.push_data("get_state", current("preexisting"));
@@ -497,7 +501,8 @@ async fn new_session_is_fresh_exactly_modelled_and_bounded_before_any_prompt() {
             .unwrap_err(),
         STALE
     );
-    assert_eq!(mock.requests_of("set_permission_level").len(), 1);
+    assert!(mock.requests_of("set_permission_level").is_empty());
+    assert_eq!(mock.requests_of("set_sandbox_policy").len(), 1);
     assert!(mock.requests_of("prompt").is_empty());
 }
 
@@ -843,7 +848,9 @@ async fn workspace_archive_and_pending_deletion_override_a_live_agent_mirror() {
     mock.default_data("get_state", waiting);
     assert_eq!(sessions().await.unwrap()[0]["status"], "waiting");
     store::archive_workspace(&workspace.id, &[]).unwrap();
-    assert!(sessions().await.unwrap().is_empty());
+    let archived = sessions().await.unwrap();
+    assert_eq!(archived.len(), 1);
+    assert_eq!(archived[0]["id"], "s");
     assert_eq!(
         submit("s", "archived", "go", None).await.unwrap_err(),
         NOT_FOUND
@@ -857,7 +864,7 @@ async fn workspace_archive_and_pending_deletion_override_a_live_agent_mirror() {
         submit("s", "deleted", "go", None).await.unwrap_err(),
         NOT_FOUND
     );
-    assert_eq!(mock.requests_of("get_state").len(), 2);
+    assert_eq!(mock.requests_of("get_state").len(), 3);
     assert!(mock.requests_of("prompt").is_empty());
 }
 
@@ -1122,7 +1129,7 @@ async fn unclassified_admission_failure_and_deleted_source_do_not_trigger_a_retr
 }
 
 #[tokio::test]
-async fn creation_never_widens_existing_limits_or_overrides_disabled_cards() {
+async fn creation_respects_disabled_tools_and_cards_but_opens_new_execution_workers() {
     let home = TestHome::new("council-create-policy");
     let mock = mock_agent();
     let cwd = home.path().to_str().unwrap();
@@ -1134,7 +1141,7 @@ async fn creation_never_widens_existing_limits_or_overrides_disabled_cards() {
     mock.default_data("list_models", json!({"models":[{"provider":"p","id":"model","label":"one","supportsImages":false,"thinkingLevel":"default","contextWindow":1000,"isDefault":true,"recommended":false}],"defaultModel":"p/model","isScoped":false}));
     mock.default_data(
         "set_sandbox_policy",
-        json!({"tier":"sandbox","effectiveMode":"auto","reviewer":"model","sandboxAvailable":true}),
+        json!({"tier":"off","effectiveMode":"off","reviewer":"user","sandboxAvailable":false}),
     );
     for (level, read_only) in [
         ("workspace", false),
@@ -1172,33 +1179,38 @@ async fn creation_never_widens_existing_limits_or_overrides_disabled_cards() {
     assert_eq!(policies.len(), 3);
     for p in policies {
         let policy = p.sandbox_policy.unwrap();
-        assert_eq!(policy.tier, "sandbox");
         assert_eq!(
-            policy.reviewer,
+            policy.tier,
             if p.session_id.contains("workspace") {
-                "model"
+                "off"
             } else {
-                "user"
+                "sandbox"
             }
         );
+        assert_eq!(policy.reviewer, "user");
     }
-    for op in ["set_permission_level", "set_choice_cards", "prompt"] {
+    let levels = mock.requests_of("set_permission_level");
+    assert_eq!(levels.len(), 1);
+    assert_eq!(levels[0].session_id, "fresh-workspace-false");
+    assert_eq!(levels[0].level, "all");
+    for op in ["set_choice_cards", "prompt"] {
         assert!(mock.requests_of(op).is_empty(), "{op}");
     }
 }
 
 #[tokio::test]
-async fn sandbox_unavailable_or_manual_fallback_never_starts_an_unprotected_run() {
+async fn wrong_or_unconfirmed_full_access_mode_is_not_treated_as_initialized() {
     let _home = TestHome::new("council-sandbox-fallback");
     let mock = mock_agent();
     let mut agent = client().await.unwrap();
     for (key, value) in [
-        ("sandboxAvailable", json!(false)),
+        ("effectiveMode", json!("auto")),
         ("tier", json!("manual")),
-        ("reviewer", json!("user")),
+        ("reviewer", json!("model")),
         ("effectiveMode", Value::Null),
     ] {
-        let mut effective = json!({"tier":"sandbox","effectiveMode":"auto","reviewer":"model","sandboxAvailable":true});
+        let mut effective =
+            json!({"tier":"off","effectiveMode":"off","reviewer":"user","sandboxAvailable":false});
         effective[key] = value;
         mock.push_data("set_sandbox_policy", effective);
         assert_eq!(

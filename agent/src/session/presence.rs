@@ -36,6 +36,7 @@ impl Manager {
             for (key,stored) in [("databaseId","database_id"),("restoreGeneration","restore_generation")] {
                 result[key] = tx.query_row("SELECT value FROM storage_meta WHERE key=?1",[stored],|row|row.get::<_,String>(0))?.into();
             }
+            result["cumulativeCost"] = crate::session::usage_ledger::cumulative_cost(&tx)?.into();
             tx.commit()?;
             Ok(result)
         })?;

@@ -29,7 +29,11 @@
 .cc .cc-idea .cc-idea-toggle { align-self: stretch; min-height: 3rem; padding-block: .65rem; gap: .65rem; }
 .cc .cc-idea-head > button + button { flex: none; width: 2rem; border-radius: .5rem; color: var(--cc-mid); }
 .cc .cc-idea-head > button + button:not(:disabled):hover { color: var(--cc-vermilion); background: var(--color-surface-subtle); }
+.cc .cc-idea label.cc-idea-toggle { flex-wrap: nowrap; }
+.cc .cc-idea label.cc-idea-toggle input { flex-shrink: 0; }
 .cc-idea-toggle strong { font-weight: 550; }
+.cc .cc-idea label.cc-idea-toggle:has(:checked) strong { color: var(--cc-jade); }
+.cc .cc-delete-ideas { color: var(--cc-vermilion); }
 .cc .cc-idea-toggle small { font-variant-numeric: tabular-nums; }
 .cc-idea-toggle[aria-expanded="true"] svg { transform: rotate(180deg); }
 .cc-idea > .cc-warn { padding-bottom: .65rem; }
