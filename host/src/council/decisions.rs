@@ -8,7 +8,6 @@ use rusqlite::params;
 mod tests;
 
 const MAX_QUESTIONS: i64 = 6000;
-const MAX_CALLS: i64 = 384;
 
 pub(super) fn init(db: &Connection) -> Result<()> {
     db.execute_batch(
@@ -33,7 +32,7 @@ pub(super) fn init(db: &Connection) -> Result<()> {
     ).map_err(storage)
 }
 
-fn settings(db: &Connection) -> Result<(bool, i64)> {
+pub(super) fn settings(db: &Connection) -> Result<(bool, i64)> {
     db.query_row(
         "SELECT enabled, revision FROM council_decider WHERE id=1",
         [],
@@ -101,17 +100,17 @@ fn reserve(
     at: i64,
 ) -> Result<()> {
     let day = at.div_euclid(86_400_000);
-    // UTC day. Reserve up front, even if the response is lost. A toggle or
-    // clock rollback cannot be used to reset the daily limit.
+    // Count calls for diagnostics, but budget questions independently of how
+    // they are batched. Reserve before sending, even if the response is lost.
     if tx
         .execute(
             "UPDATE council_decider SET
        calls=iif(day=?1,calls,0)+1, questions=iif(day=?1,questions,0)+?2, day=?1
        WHERE enabled=1 AND revision=?3 AND day<=?1 AND ?2 BETWEEN 1 AND 32
-         AND (day<?1 OR (calls<?4 AND questions+?2<=?5))
-         AND EXISTS(SELECT 1 FROM council_login WHERE scope=?6)
+         AND (day<?1 OR questions+?2<=?4)
+         AND EXISTS(SELECT 1 FROM council_login WHERE scope=?5)
          AND EXISTS(SELECT 1 FROM council_settings WHERE enabled=1)",
-            params![day, questions, revision, MAX_CALLS, MAX_QUESTIONS, scope],
+            params![day, questions, revision, MAX_QUESTIONS, scope],
         )
         .map_err(storage)?
         != 1

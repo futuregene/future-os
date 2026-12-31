@@ -2360,10 +2360,22 @@ impl Live {
     /// frame that carries the reader's line is on screen; a surface nobody
     /// drives calls it from [`Self::submit`] with nothing painted in between.
     pub async fn flush_submit(&mut self) {
-        let Some(send) = self.pending_submit.take() else {
+        let Some(pending) = self.pending_submit.as_ref() else {
             return;
         };
-        let Some(send) = self.start_session_for(send).await else {
+        // The submission stays pending until the agent answers it: the driver's
+        // test slices cancel this future at their budget boundary, and taking the
+        // submission before the round trip landed would lose it there. Retrying
+        // the next slice is the effect the loop waits for; a real driver never
+        // cancels the loop, so its behaviour is unchanged.
+        let pending = PendingSend {
+            message_id: pending.message_id.clone(),
+            typed: pending.typed.clone(),
+            prompt: pending.prompt.clone(),
+            attachments: pending.attachments.clone(),
+        };
+        let Some(send) = self.start_session_for(pending).await else {
+            self.pending_submit = None;
             return;
         };
         let message_id = send.message_id.clone();
@@ -2377,6 +2389,7 @@ impl Live {
             .await
         {
             Ok(ack) => {
+                self.pending_submit = None;
                 crate::telemetry::record_user_message();
                 // The prompt is accepted: whatever the row says from here is
                 // the run's to say, and a submission that is still the only
@@ -2426,6 +2439,7 @@ impl Live {
                 }
             }
             Err(error) => {
+                self.pending_submit = None;
                 // The request may have reached the agent before the reply was
                 // lost. Keeping the message on screen preserves what the reader
                 // said; restoring the draft as well made a retry look harmless

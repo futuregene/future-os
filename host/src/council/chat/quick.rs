@@ -2,9 +2,21 @@
 //! workspace, ledger entry, or secondary summarizer. Never run model-written shell.
 use super::*;
 use future_agent::{
-    llm::schema::ResolvedModelTarget, types::FunctionDef, AgentTool, LLMClient, Loop, ToolDef,
+    llm::schema::ResolvedModelTarget,
+    types::{ContentBlock, FunctionDef},
+    AgentMessage, AgentTool, LLMClient, Loop, ToolDef,
 };
 use std::{sync::Arc, time::Duration};
+
+/// Only self-contained, intact questions may enter the public lookup loop.
+/// Never send a truncated question, review, quote or pending clarification.
+pub(super) fn available(turn: &Turn) -> bool {
+    let text = turn.input["text"].as_str().unwrap_or_default();
+    turn.refs == json!([])
+        && turn.input.get("review").is_none()
+        && turn.input.get("clarification").is_none()
+        && scheduler::eligible_text(text)
+}
 
 fn query(args: &Value) -> anyhow::Result<&str> {
     let q = args["query"].as_str().unwrap_or_default().trim();
@@ -39,6 +51,7 @@ async fn search(args: Value) -> anyhow::Result<String> {
                 query,
                 "--count",
                 "5",
+                "--raw",
             ])
             .stdin(std::process::Stdio::null())
             .kill_on_drop(true)
@@ -49,7 +62,27 @@ async fn search(args: Value) -> anyhow::Result<String> {
         output.status.success() && !output.stdout.is_empty() && output.stdout.len() <= 65536,
         "Search unavailable"
     );
-    Ok(String::from_utf8(output.stdout)?)
+    let results: Value = serde_json::from_slice(&output.stdout)?;
+    anyhow::ensure!(has_sources(&results), "No public search results");
+    Ok(results.to_string())
+}
+
+fn has_sources(result: &Value) -> bool {
+    result["results"].as_array().is_some_and(|items| {
+        items.iter().any(|item| {
+            item["link"]
+                .as_str()
+                .is_some_and(|link| link.starts_with("https://") || link.starts_with("http://"))
+        })
+    })
+}
+
+fn searched(messages: &[AgentMessage]) -> bool {
+    messages.iter().any(|message| {
+        message.role == "tool" && message.name == "web_search" && message.content.iter().any(|block| {
+            matches!(block, ContentBlock::ToolResult { is_error: false, content, .. } if !content.trim().is_empty())
+        })
+    })
 }
 
 fn tools() -> Vec<AgentTool> {
@@ -117,12 +150,35 @@ pub(super) async fn answer(who: &Account, turn: Arc<Turn>) -> Result<bot::Outcom
         .await
         .map_err(|_| MODEL)?;
     let agent = session(target, &skill);
-    let input = json!({"question":turn.input["text"],"quotes":turn.input["quotes"],"recent":turn.input["recent"]});
+    let routed = turn.input["routing"] == true;
+    let input = if routed {
+        json!({"question":turn.input["text"],"localTime":chrono::Local::now().to_rfc3339()})
+    } else {
+        json!({"question":turn.input["text"],"quotes":turn.input["quotes"],"recent":turn.input["recent"]})
+    };
     guard(who, turn.clone()).await?;
-    let answer = Box::pin(agent.run_streaming(input.to_string(), |_| {}))
-        .await
-        .map_err(|_| MODEL)?;
+    let (answer, messages) = Box::pin(agent.run_streaming_with_messages(
+        vec![AgentMessage::new_user("user", input.to_string().into())],
+        &Default::default(),
+        |_| {},
+        |_| {},
+        None,
+    ))
+    .await
+    .map_err(|_| MODEL)?;
     guard(who, turn).await?;
+    // A clock read or a model's recollection is not a live public source.
+    if routed && !searched(&messages) {
+        let chinese = input["question"]
+            .as_str()
+            .is_some_and(|s| s.contains(|c: char| ('\u{3400}'..='\u{9fff}').contains(&c)));
+        let unavailable = if chinese {
+            "这次未能查到可核实的实时信息。"
+        } else {
+            "I couldn't verify this against a live source."
+        };
+        return Ok(bot::Outcome::Reply(unavailable.into(), vec![]));
+    }
     let text = answer.trim();
     if text.is_empty()
         || text.len() > 65536
@@ -138,6 +194,26 @@ pub(super) async fn answer(who: &Account, turn: Arc<Turn>) -> Result<bot::Outcom
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_lookup_needs_a_successful_search_not_an_empty_response_or_a_clock_read() {
+        assert!(!has_sources(&json!({"results":[]})));
+        assert!(!has_sources(&json!({"results":[{"title":"No results"}]})));
+        assert!(has_sources(
+            &json!({"results":[{"link":"https://example.org"}]})
+        ));
+        let result = |name: &str, error| AgentMessage {
+            role: "tool".into(),
+            name: name.into(),
+            content: vec![ContentBlock::tool_result("id", "test data", error)],
+            ..Default::default()
+        };
+        assert!(!searched(&[
+            result("local_time", false),
+            result("web_search", true)
+        ]));
+        assert!(searched(&[result("web_search", false)]));
+    }
+
     #[tokio::test]
     async fn independent_temporary_loops_only_offer_lookup_tools() {
         let make = || {

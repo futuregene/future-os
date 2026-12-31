@@ -25,6 +25,7 @@ export function useDiscovery(council: Council, visible: boolean, projects: boole
   if (!data && snapshot?.discovery)
     setData({ ...snapshot.discovery, groups: [] });
   const [loaded, setLoaded] = useState<CouncilSnapshot>();
+  const [progress, setProgress] = useState<{ completed: number; total: number }>();
   const [showResults, setShowResults] = useState(false);
   const [command, setCommand] = useState<Command>();
   const [paidPending, setPaidPending] = useState(false);
@@ -32,6 +33,12 @@ export function useDiscovery(council: Council, visible: boolean, projects: boole
   const [pendingTarget, setPendingTarget] = useState<string>();
   const [failed, setFailed] = useState(false);
   const [dismissed, setDismissed] = useState(false);
+  // Continue a verified scan with the current board's reader, not the one
+  // captured at page zero. A full pass may span several board refreshes.
+  const readerRef = useRef({ inspect, snapshot });
+  useLayoutEffect(() => {
+    readerRef.current = { inspect, snapshot };
+  }, [inspect, snapshot]);
   const flightRef = useRef(false);
   const epochRef = useRef(Symbol("discovery"));
   useLayoutEffect(() => {
@@ -48,11 +55,17 @@ export function useDiscovery(council: Council, visible: boolean, projects: boole
 
   const decider = !!snapshot?.decider?.enabled;
   const discoveryRevision = snapshot?.defaultDiscovery === true && snapshot.decider?.enabled === true ? snapshot.decider.revision : undefined;
+  const includeHistory = snapshot?.projectHistoryDiscovery === true;
   const consent = decider && data?.state === "new" && !pendingTarget && !paidPending;
   const generating = !dismissed && (paidPending || !!pendingTarget || command?.action === "restart" || (data?.state !== "ready" && data?.state !== "skipped"));
   const needsPage = projects && data?.state === "ready" && loaded !== snapshot;
+  // Once a page has been verified, a newer board only refreshes it in the
+  // background. Keep that list on screen instead of flashing the checking
+  // placeholder on every snapshot change.
+  const verifying = needsPage || !!command || paidPending || !!council.problem;
+  const loading = !!command || paidPending || (needsPage && loaded === undefined) || !!council.problem;
   const waiting = generating && !consent && (!!pendingTarget || data?.state !== "error");
-  async function execute(request: Command | { action: "start" | "restart"; discoveryRevision: number }) {
+  async function execute(request: Command | { action: "start" | "restart"; discoveryRevision: number; includeProjectNames: true; includeProjectHistory?: true }) {
     if (flightRef.current)
       return;
     flightRef.current = true;
@@ -101,16 +114,22 @@ export function useDiscovery(council: Council, visible: boolean, projects: boole
       // Never carry a start/restart grant onto a subsequent page.
       if (first.state === "ready")
         collecting = first;
+      // The collector requests the next batch only after validating the last.
+      // Count those batches without publishing partial suggestions or rerendering
+      // the existing list during a background refresh.
+      let completed = 0;
       const next = await collectCouncilDiscovery(first, async (page) => {
         if (epoch !== epochRef.current)
           return;
-        return inspect({ op: "discoverProjects", action: "poll", generation: first.generation, page }, checked);
+        if (loading)
+          setProgress({ completed: ++completed, total: first.pages });
+        return readerRef.current.inspect({ op: "discoverProjects", action: "poll", generation: first.generation, page }, checked);
       });
       if (epoch !== epochRef.current)
         return;
       setPendingTarget(undefined);
       setData(next);
-      setLoaded(snapshot);
+      setLoaded(readerRef.current.snapshot);
       if ((generating || paid) && next.state === "ready") {
         // Open the results on return from a scan, not on ordinary tab visits.
         setShowResults(true);
@@ -140,6 +159,7 @@ export function useDiscovery(council: Council, visible: boolean, projects: boole
     }
     finally {
       flightRef.current = false;
+      setProgress(undefined);
       if (paid)
         setPaidPending(false);
       setCommand(current => current === command ? undefined : current);
@@ -179,10 +199,11 @@ export function useDiscovery(council: Council, visible: boolean, projects: boole
     ? undefined
     : {
         revision: discoveryRevision,
+        notice: includeHistory ? "scan.historyNotice" as const : "scan.paidNotice" as const,
         disabled: paidDisabled,
         confirm(action: "start" | "restart") {
           if (!paidDisabled)
-            void execute({ action, discoveryRevision });
+            void execute({ action, discoveryRevision, includeProjectNames: true, ...(includeHistory && { includeProjectHistory: true as const }) });
         },
       };
   return {
@@ -197,7 +218,9 @@ export function useDiscovery(council: Council, visible: boolean, projects: boole
     paidScan,
     paidPending,
     disabled,
-    loading: !!command || paidPending || needsPage || !!council.problem,
+    verifying,
+    loading,
+    progress,
     run,
     dismiss: () => {
       epochRef.current = Symbol("discovery");

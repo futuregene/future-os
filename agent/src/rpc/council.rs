@@ -22,6 +22,10 @@ pub const READ_ONLY_V2: &str = "council_read_only_v2";
 /// A project-assignment revision carries no send authority and is valid for
 /// idle conversations whose permission boundary cannot accept new work.
 pub const ASSIGN_V1: &str = "council_assign_v1";
+/// Running conversations can still be filed into a project. Their stamp binds
+/// the durable session identity and workspace, not a revision that advances
+/// with every streamed entry.
+pub const ACTIVE_ASSIGN_V1: &str = "council_active_assign_v1";
 
 /// A separate CLI process isn't covered by the Agent's in-process tool gate.
 pub fn tool_free_model(model: &str) -> bool {
@@ -66,6 +70,69 @@ pub fn chat_cli_target(
     crate::llm::schema::ResolvedModelTarget::from_model(&model, String::new(), None, None).ok()
 }
 
+// A Council worker is identified by its creation stamp, not a client-provided
+// project, a session title, or the fact that its run happens to be on the board.
+fn worker(meta: &serde_json::Value, model: &str, cwd: &str) -> bool {
+    meta["councilCreation"].as_str().is_some_and(|s| {
+        uuid::Uuid::parse_str(s).is_ok_and(|id| id.get_version_num() == 4 && id.to_string() == s)
+    }) && meta["initialModel"] == model
+        && meta["initialCwd"].as_str().map(std::path::Path::new) == Some(std::path::Path::new(cwd))
+        && !cwd.is_empty()
+        && !model.is_empty()
+}
+
+// Persist only the session-level policy, never a one-run override, individual
+// grants, a question revision, or an approval decision. Bind the saved policy
+// to the session so a copied/forked conversation cannot inherit it.
+pub(super) fn save_access(
+    sess: &ServerSession,
+    level: &str,
+    policy: Option<&crate::sandbox::SandboxPolicy>,
+) -> Result<()> {
+    if sess.created_by == "council" && sess.parent_session_id.is_empty() {
+        sess.persistence.update_info(
+            "council_access",
+            json!({"session":sess.session_id, "level":level, "mode":policy.map(|p|p.mode())}),
+        )?;
+    }
+    Ok(())
+}
+
+pub(super) fn restore_access(sess: &mut ServerSession, saved: Option<&serde_json::Value>) {
+    if sess.created_by != "council" || !sess.parent_session_id.is_empty() {
+        return;
+    }
+    let meta = &sess.source_meta;
+    let known = worker(meta, &sess.model, &sess.cwd);
+    let (level, mode) = match saved {
+        Some(v) if known && v["session"] == sess.session_id => {
+            match (v["level"].as_str(), v["mode"].as_str()) {
+                (Some("all"), Some("off"))
+                    if meta["fullAccess"] == true && meta["autoSandbox"] == false =>
+                {
+                    ("all", "off")
+                }
+                (Some("workspace"), Some(mode @ ("auto" | "sandbox" | "manual"))) => {
+                    ("workspace", mode)
+                }
+                _ => ("none", "manual"),
+            }
+        }
+        // Before explicit persistence, the host marked tool workers with
+        // autoSandbox=true. Its read-only and unknown sessions stay tool-free.
+        None if known && meta.get("fullAccess").is_none() && meta["autoSandbox"] == true => {
+            ("workspace", "auto")
+        }
+        _ => ("none", "manual"),
+    };
+    // Hydration is a read, not a live policy change. Do not invalidate a
+    // review in another conversation sharing this process's approval gate.
+    sess.permission_level = level.into();
+    sess.apply_sandbox_policy(crate::sandbox::SandboxPolicy::from_mode(mode));
+}
+
+/// Eligible for conditional Council admission. Ordinary full-access chats are
+/// still excluded, including after a cold start with the default `all` level.
 pub fn bounded(state: &State) -> bool {
     state.permission_level == "none"
         || (state.permission_level == "workspace"
@@ -73,6 +140,13 @@ pub fn bounded(state: &State) -> bool {
                 state.sandbox_tier.as_deref(),
                 Some("manual" | "sandbox" | "auto")
             ))
+        || (state.permission_level == "all"
+            && state.sandbox_tier.as_deref() == Some("off")
+            && state.created_by == "council"
+            && state.parent_session_id.is_none()
+            && state.source_meta["fullAccess"] == true
+            && state.source_meta["autoSandbox"] == false
+            && worker(&state.source_meta, &state.model, &state.cwd))
 }
 
 pub fn reply_text(entry: &Entry) -> Option<String> {
@@ -180,14 +254,43 @@ pub fn assignment_revision(
     storage_revision: i64,
     state: &State,
 ) -> Option<String> {
-    expected(
-        ASSIGN_V1,
+    if database.is_empty()
+        || generation.is_empty()
+        || storage_revision < 0
+        || state.agent_instance_id.is_empty()
+        || state.event_journal_error.is_some()
+    {
+        return None;
+    }
+    let idle = !state.is_streaming
+        && !state.is_compacting
+        && state.active_run.is_none()
+        && state.interrupted_run.is_none()
+        && state.queued_count == 0
+        && state.queued_runs.is_empty()
+        && state.pending_approvals.is_empty();
+    if idle {
+        return expected(
+            ASSIGN_V1,
+            database,
+            generation,
+            storage_revision,
+            state,
+            serde_json::Value::Null,
+        );
+    }
+    let digest = crate::session::compaction_ops::canonical_hash(&json!([
+        ACTIVE_ASSIGN_V1,
         database,
         generation,
-        storage_revision,
-        state,
-        serde_json::Value::Null,
-    )
+        state.agent_instance_id,
+        state.session_id.as_deref()?,
+        state.parent_session_id,
+        state.created_by,
+        state.cwd
+    ]))
+    .ok()?;
+    Some(format!("q_{digest}"))
 }
 
 /// Read one bounded display row, exactly as the host did. Only an empty

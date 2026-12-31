@@ -6,6 +6,12 @@ CREATE TABLE IF NOT EXISTS council_review_policy(
     day INTEGER NOT NULL, spent INTEGER NOT NULL);
 INSERT OR IGNORE INTO council_review_policy VALUES(1,1,'off','','',5,0,0,0);
 
+-- Bind automatic model selection to this grant only, not to the account.
+CREATE TABLE IF NOT EXISTS council_review_managed(revision INTEGER PRIMARY KEY);
+CREATE TRIGGER IF NOT EXISTS council_review_unmanage AFTER UPDATE OF revision ON council_review_policy BEGIN
+    DELETE FROM council_review_managed;
+END;
+
 -- Only explicit new submissions can enroll, never an answer or old history.
 CREATE TABLE IF NOT EXISTS council_review_enrolled(
     work TEXT PRIMARY KEY REFERENCES council_entries(id) ON DELETE CASCADE,

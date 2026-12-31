@@ -19,6 +19,7 @@ struct Assessment {
 }
 
 enum Action {
+    Resolve(Vec<Card>, (String, i64)),
     Assess(Assessment),
     Send(Value, Reply),
 }
@@ -66,6 +67,16 @@ fn eligible(tx: &Connection, session: &str, question: &str, run: &str) -> Result
 // Each ticket names one exact answer target. Keep title, model and a short
 // explanation for the activity list, never full prompts or conversation text.
 fn next(tx: &Transaction<'_>, scope: &str, cards: Vec<Card>, at: i64) -> Result<Option<Action>> {
+    plan(tx, scope, cards, at, None)
+}
+
+fn plan(
+    tx: &Transaction<'_>,
+    scope: &str,
+    cards: Vec<Card>,
+    at: i64,
+    lead: Option<&str>,
+) -> Result<Option<Action>> {
     require_enabled(tx)?;
     let active:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM council_review_policy p JOIN council_login l ON l.id=p.id WHERE l.scope=? AND p.mode<>'off')",[scope],|r|r.get(0)).map_err(storage)?;
     if !active {
@@ -74,14 +85,14 @@ fn next(tx: &Transaction<'_>, scope: &str, cards: Vec<Card>, at: i64) -> Result<
     tx.execute("UPDATE council_reviews SET state='stopped' WHERE (state IN ('checking','sending') AND updated<?1) OR (state='queued' AND (updated<?2 OR updated>?3))",params![at-CHECK_TIMEOUT,at-EXPIRE,at]).map_err(storage)?;
     tx.execute("DELETE FROM council_review_enrolled WHERE work IN (SELECT work FROM council_handoffs WHERE created_ms<?)",[at-90*DAY]).map_err(storage)?;
     let mut candidate = None;
-    for (item, template) in cards {
+    for (item, template) in &cards {
         let q = &item["question"];
         if q["mode"] != "single" {
             continue;
         }
-        let sid = field(&item, "id")?;
+        let sid = field(item, "id")?;
         let key = field(q, "id")?;
-        let run = field(&item, "runId")?;
+        let run = field(item, "runId")?;
         let Some(Eligible {
             work,
             project,
@@ -121,6 +132,21 @@ fn next(tx: &Transaction<'_>, scope: &str, cards: Vec<Card>, at: i64) -> Result<
                 && category.is_some()
                 && kind.as_deref() == category
             {
+                if execute && managed(tx)? {
+                    let Some(lead) = lead else {
+                        return Ok(Some(Action::Resolve(cards, chat::settings(tx)?)));
+                    };
+                    if tx
+                        .execute(
+                            "UPDATE council_reviews SET state='stopped' WHERE id=? AND model<>?",
+                            params![id, lead],
+                        )
+                        .map_err(storage)?
+                        != 0
+                    {
+                        continue;
+                    }
+                }
                 let request = Uuid::new_v4().to_string();
                 check["requestId"] = request.clone().into();
                 check["nowMs"] = at.into();
@@ -152,6 +178,17 @@ fn next(tx: &Transaction<'_>, scope: &str, cards: Vec<Card>, at: i64) -> Result<
             continue;
         }
         if candidate.is_none() {
+            // Do not spend quota or occupy the single ticket on an absent
+            // reviewer. Fetch outside the transaction, then recheck the whole
+            // card, account and grant just as for a fresh badge pass.
+            let model = if execute && managed(tx)? {
+                let Some(selected) = lead else {
+                    return Ok(Some(Action::Resolve(cards, chat::settings(tx)?)));
+                };
+                selected.to_owned()
+            } else {
+                model
+            };
             if advice && !critic::can_advise(&model, q) {
                 continue;
             }
@@ -178,7 +215,7 @@ fn next(tx: &Transaction<'_>, scope: &str, cards: Vec<Card>, at: i64) -> Result<
                     }
                     None
                 } else {
-                    if !critic::can_assess_execution(&model, q, &preferences, &task, &accept) {
+                    if !critic::can_assess_execution(q, &preferences, &task, &accept) {
                         continue;
                     }
                     Some((task, accept))
@@ -393,12 +430,49 @@ async fn run(who: &Account, cards: Vec<Card>) -> Result<()> {
         mutate(db, |tx| next(tx, &scope, cards, now()))
     })
     .await?;
+    let mut native = None;
+    let action = if let Some(Action::Resolve(cards, settings)) = action {
+        let Some((models, default)) = catalogue().await else {
+            return Ok(());
+        };
+        let Some(lead) = select(&models, &settings.0, &default) else {
+            return Ok(());
+        };
+        if !lead.starts_with("future/") {
+            native = Some(Box::pin(chat::resolve(lead)).await?);
+        }
+        let lead = lead.to_owned();
+        let scope = who.scope.clone();
+        discovery::database(who, move |db| {
+            mutate(db, |tx| {
+                if chat::settings(tx)? != settings || !managed(tx)? {
+                    return Ok(None);
+                }
+                plan(tx, &scope, cards, now(), Some(&lead))
+            })
+        })
+        .await?
+    } else {
+        action
+    };
     match action {
+        Some(Action::Resolve(..)) => Err(STORAGE.into()),
         None => Ok(()),
         Some(Action::Assess(job)) => {
             let response = match gateway::review_model(&job.model).await {
                 Ok(()) => {
-                    if job.advice {
+                    if let Some(target) = native {
+                        let (task, accept) = job.work.as_ref().ok_or(STALE)?;
+                        Box::pin(critic::assess_native(
+                            who,
+                            &job.ticket,
+                            target,
+                            &job.question,
+                            &job.preferences,
+                            (task, accept),
+                        ))
+                        .await
+                    } else if job.advice {
                         critic::advise(who, &job.ticket, &job.model, &job.question).await
                     } else if let Some((task, accept)) = &job.work {
                         critic::assess_execution(

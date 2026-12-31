@@ -77,10 +77,12 @@ test("Projects lists existing names first, sorts locally and keeps loose session
   response.sessions.push({ ...response.sessions[1]!, id: "guest", title: "Loose draft" });
   await mount(screen()); await tab(1);
   const names = () => messages().match(/Alpine|Trail journal|Library/g);
-  expect(names()).toEqual(["Trail journal", "Alpine", "Library"]);
+  expect(names()).toEqual(["Library", "Trail journal", "Alpine"]);
+  expect(action("Most chats").props.selected).toBe(true);
   expect(messages()).not.toContain(atlas.goal); expect(messages()).not.toContain("Loose draft");
-  expect(action("Recent").props.selected).toBe(true);
   const calls = api.mock.calls.length;
+  await press("Recent"); expect(names()).toEqual(["Trail journal", "Alpine", "Library"]);
+  expect(action("Recent").props.selected).toBe(true);
   await press("Name"); expect(names()).toEqual(["Alpine", "Library", "Trail journal"]);
   await press("Most chats"); expect(names()).toEqual(["Library", "Trail journal", "Alpine"]);
   expect(messages()).toContain("3 chats"); expect(action("Most chats").props.selected).toBe(true);

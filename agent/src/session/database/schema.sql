@@ -275,6 +275,27 @@ INSERT INTO session_tombstones(session_id,deleted_at_ms)
 SELECT session_id,0 FROM legacy_imports WHERE status='deleted'
 ON CONFLICT DO NOTHING;
 
+-- Durable per-session usage ledger, kept independently of the live session rows.
+-- Every session_info write records its latest total_cost here in the same
+-- transaction; deleting a session leaves its row in place, so cumulative usage
+-- no longer falls when sessions are removed. Older databases seed their live
+-- sessions once; historical usage already deleted before this table cannot be
+-- recovered (accepted) but no usage is lost from this point on.
+CREATE TABLE IF NOT EXISTS session_usage_ledger (
+    session_id TEXT PRIMARY KEY NOT NULL,
+    total_cost REAL NOT NULL DEFAULT 0 CHECK(total_cost>=0),
+    updated_at_ms INTEGER NOT NULL
+);
+INSERT INTO session_usage_ledger(session_id,total_cost,updated_at_ms)
+SELECT id,
+       max(CAST(json_extract(current_metadata_json,'$.total_cost') AS REAL),0),
+       0
+FROM sessions
+WHERE current_metadata_json IS NOT NULL
+  AND json_valid(current_metadata_json)
+  AND json_type(current_metadata_json,'$.total_cost') IN ('integer','real')
+ON CONFLICT DO NOTHING;
+
 CREATE TABLE IF NOT EXISTS queued_run_receipts (
     session_id TEXT NOT NULL,
     run_id TEXT NOT NULL,

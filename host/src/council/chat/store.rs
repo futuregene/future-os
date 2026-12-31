@@ -84,6 +84,17 @@ pub(super) fn init(db: &Connection) -> Result<()> {
     if !installed {
         db.execute_batch(SCHEMA).map_err(storage)?;
     }
+    // A terminal observation can land after the user cleared the timeline.
+    // Keep the work ledger intact without resurrecting a detached reply or
+    // an answer to the removed work as a new chat message.
+    db.execute_batch(
+        "CREATE TRIGGER IF NOT EXISTS council_chat_skip_detached AFTER INSERT ON council_chat_timeline
+         WHEN NEW.entry_id IS NOT NULL AND EXISTS(
+             SELECT 1 FROM council_entries e WHERE e.id=NEW.entry_id
+             AND e.kind IN ('work','result') AND e.source_id IS NOT NULL
+             AND NOT EXISTS(SELECT 1 FROM council_chat_timeline WHERE entry_id=e.source_id))
+         BEGIN UPDATE council_chat_timeline SET entry_id=NULL WHERE seq=NEW.seq; END;",
+    ).map_err(storage)?;
     if let Some(tx) = guard {
         tx.commit().map_err(storage)?;
     }

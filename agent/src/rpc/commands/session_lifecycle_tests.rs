@@ -230,6 +230,62 @@ fn delete_idle_session_removes_the_live_runtime() {
         .is_err());
 }
 
+/// Usage already recorded for a session must survive its deletion: the
+/// cumulative ledger keeps the cost after the live session row is gone.
+#[test]
+fn deleted_session_usage_stays_in_the_cumulative_ledger() {
+    let _home = TestHome::new();
+    let state = make_app_state();
+    let before = state.session_manager.storage_health().unwrap()["cumulativeCost"]
+        .as_f64()
+        .unwrap();
+    state
+        .session_manager
+        .storage()
+        .unwrap()
+        .replace(
+            "spend-then-delete",
+            vec![
+                serde_json::json!({
+                    "id": "info",
+                    "type": "session_info",
+                    "timestamp": "2026-12-29T00:00:00Z",
+                    "content": {"cwd": "/tmp", "model": "mock", "total_cost": 0.25}
+                }),
+                serde_json::json!({
+                    "id": "user",
+                    "type": "user",
+                    "role": "user",
+                    "timestamp": "2026-12-29T00:00:01Z",
+                    "content": "charged"
+                }),
+            ],
+        )
+        .unwrap();
+    let charged = state.session_manager.storage_health().unwrap()["cumulativeCost"]
+        .as_f64()
+        .unwrap();
+    assert!(
+        (charged - (before + 0.25)).abs() < 1e-9,
+        "the recorded session cost enters the ledger: before={before}, charged={charged}"
+    );
+
+    let response = parse_response(&handle_command_internal(
+        &state,
+        make_cmd_for("delete_session", "spend-then-delete"),
+    ));
+    assert_eq!(response["success"], true, "{response}");
+    assert!(!state.session_manager.contains("spend-then-delete").unwrap());
+
+    let after = state.session_manager.storage_health().unwrap()["cumulativeCost"]
+        .as_f64()
+        .unwrap();
+    assert!(
+        (after - (before + 0.25)).abs() < 1e-9,
+        "cumulative usage keeps a deleted session's cost: before={before}, after={after}"
+    );
+}
+
 /// Deleting a session announces it on the global control-plane stream, so
 /// clients mirroring the session list (desktop, paired phone) drop their copy
 /// instead of showing a conversation the Agent can no longer load.

@@ -13,6 +13,7 @@ import { Overlay } from "../../components/ui/Overlay";
 import { TextInput } from "../../components/ui/TextInput";
 import { useBuildInfo } from "../../integrations/tauri/useBuildInfo";
 import { cn } from "../../lib/cn";
+import { COUNCIL_HIDDEN } from "../../lib/featureFlags";
 import { CouncilIcon } from "../council/CouncilIcon";
 import { CouncilSettings } from "../council/CouncilSettings";
 import { AboutPage } from "./AboutPage";
@@ -177,6 +178,7 @@ export function SettingsDialog({
   const build = useBuildInfo();
   const isTestBuild = build.data?.isRelease === false;
   const results = searchSettings(t, query, settingsEntriesForBuild(isTestBuild));
+  const showCouncil = isTestBuild && !COUNCIL_HIDDEN;
   const openResult = (entry: SettingsEntry) => {
     guard.api.confirm(() => {
       setTab(entry.tab);
@@ -196,12 +198,12 @@ export function SettingsDialog({
   }, [open, initialTab]);
 
   // Never strand on a hidden tab, including when opened through initialTab.
-  // Release builds hide the test-only pages: Environment and Council.
+  // Environment stays test-build only; Council is hidden on every build for now.
   useEffect(() => {
-    if (!isTestBuild && (tab === "environment" || tab === "council")) {
+    if ((!isTestBuild && tab === "environment") || (tab === "council" && !showCouncil)) {
       setTab("appearance");
     }
-  }, [isTestBuild, tab]);
+  }, [isTestBuild, showCouncil, tab]);
 
   return (
     <Overlay onClose={() => guard.api.confirm(onClose)} open={open}>
@@ -267,7 +269,7 @@ export function SettingsDialog({
                     <div key={group.labelKey} className="space-y-1">
                       <div className="px-2 pb-1 text-xs font-medium uppercase tracking-wide text-ink-muted">{t(group.labelKey)}</div>
                       {group.items
-                        .filter(item => isTestBuild || !("devOnly" in item && item.devOnly))
+                        .filter(item => item.value === "council" ? showCouncil : (isTestBuild || !("devOnly" in item && item.devOnly)))
                         .map((item) => {
                           const Icon = item.icon;
                           const showDot = item.value === "update" && hasUpdate;

@@ -14,22 +14,10 @@ pub(super) fn key(
     revision: i64,
     model: &str,
     inventory: &Inventory,
-    review: &Review,
+    catalog: &global::Catalog,
 ) -> Vec<u8> {
-    let mut reserved = review.reserved.iter().collect::<Vec<_>>();
-    reserved.sort();
     let mut digest = Sha256::new();
-    digest.update(
-        json!([
-            global::GOAL,
-            scope,
-            revision,
-            model,
-            reserved,
-            review.existing
-        ])
-        .to_string(),
-    );
+    digest.update(json!([global::GOAL, scope, revision, model, catalog]).to_string());
     // collect() orders by stable ID, not recency. Include the IDs and version
     // fences locally even though neither is sent to the model.
     for doc in &inventory.docs {
@@ -98,12 +86,7 @@ mod tests {
         let generation = begin_scan(&mut db, "start", "", None, Some(2))
             .unwrap()
             .unwrap();
-        let review = Review {
-            existing: vec![],
-            reserved: HashSet::new(),
-            revision: Some(2),
-            target: None,
-        };
+        let catalog = global::Catalog::read(&db).unwrap();
         let mut inv = Inventory::default();
         for i in 0..67 {
             let id = format!("s{i:02}");
@@ -116,7 +99,7 @@ mod tests {
                 incremental: false,
             });
         }
-        let digest = key("a", 2, "model", &inv, &review);
+        let digest = key("a", 2, "model", &inv, &catalog);
         let plan = planner::Plan {
             groups: vec![cluster::Group {
                 name: "Atlas".into(),
@@ -127,14 +110,22 @@ mod tests {
             method: Some("defaultModel".into()),
             ..Default::default()
         };
+        let published_catalog = global::Catalog::read(&db).unwrap();
         publish_review(
             &mut db,
             &generation,
             counts,
             plan,
-            inv.versions.clone(),
+            Inventory {
+                versions: inv.versions.clone(),
+                docs: inv.docs.clone(),
+                ..Default::default()
+            },
             HashMap::new(),
-            Some(digest.clone()),
+            Some(global::Publication {
+                catalog: published_catalog,
+                fingerprint: Some(digest.clone()),
+            }),
         )
         .unwrap();
         let next = begin_scan(&mut db, "restart", &generation, None, Some(2))
@@ -145,11 +136,11 @@ mod tests {
         let plan = load(&db, &next, &digest).unwrap().unwrap();
         assert_eq!(plan.groups.len(), 1);
         assert_eq!(plan.groups[0].ids.len(), 67);
-        assert_ne!(digest, key("a", 2, "other", &inv, &review));
-        assert_ne!(digest, key("a", 3, "model", &inv, &review));
-        assert_ne!(digest, key("b", 2, "model", &inv, &review));
+        assert_ne!(digest, key("a", 2, "other", &inv, &catalog));
+        assert_ne!(digest, key("a", 3, "model", &inv, &catalog));
+        assert_ne!(digest, key("b", 2, "model", &inv, &catalog));
         inv.docs[0].title.push('!');
-        assert!(load(&db, &next, &key("a", 2, "model", &inv, &review))
+        assert!(load(&db, &next, &key("a", 2, "model", &inv, &catalog))
             .unwrap()
             .is_none());
         begin_scan(&mut db, "skip", &next, None, None).unwrap();

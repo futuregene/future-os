@@ -129,6 +129,20 @@ fn prose_and_wrapped_replies_cannot_smuggle_actions_or_internal_output() {
 }
 
 #[test]
+fn fenced_markdown_answers_are_prose_not_protocol() {
+    let input = turn();
+    for raw in [
+        "```markdown\n# 标题\n\n**加粗**\n\n- 列表\n```",
+        "样例：\n\n```md\n| 列 | 值 |\n| --- | --- |\n| a | 1 |\n```\n\n以上为示例。",
+    ] {
+        assert!(
+            matches!(interpret(raw, &input), Ok(Outcome::Reply(text, _)) if text == raw),
+            "{raw}"
+        );
+    }
+}
+
+#[test]
 fn project_relationships_use_only_the_current_cards_numbering() {
     let input = turn();
     let cards = [

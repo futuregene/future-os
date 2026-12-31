@@ -212,7 +212,7 @@ pub(super) fn apply(tx: &Transaction<'_>, req: &Value, probed: &[Value]) -> Resu
             let mut row = (*rows.get(id).ok_or("COUNCIL_NOT_FOUND")?).clone();
             if !matches!(
                 row["status"].as_str(),
-                Some("idle" | "completed" | "failed")
+                Some("idle" | "completed" | "failed" | "running" | "waiting" | "approval")
             ) || !row["question"].is_null()
                 || !row["_orbitParent"].is_null()
             {

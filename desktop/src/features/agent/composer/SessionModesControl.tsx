@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { SessionModesMenu } from "../../../components/ui/SessionModesMenu";
 import { invokeCommand } from "../../../integrations/tauri/invoke";
 import { useBuildInfo } from "../../../integrations/tauri/useBuildInfo";
+import { MULTI_AGENT_HIDDEN } from "../../../lib/featureFlags";
 import { useAsyncResource } from "../../../lib/useAsyncResource";
 
 interface MultiAgentState { enabled: boolean; available: boolean }
@@ -55,14 +56,14 @@ export function SessionModesControl({
   const [computerUseBusy, setComputerUseBusy] = useState(false);
   const draftMode = !sessionId && draft !== undefined;
   const build = useBuildInfo();
-  // Collaboration still ships only on test builds (versions starting with `0`),
-  // so release packages hide its switch and never probe the session for it.
-  const isTestBuild = build.data?.isRelease === false;
+  // Collaboration is hidden every build for now; test builds keep its switch
+  // when the held-back flag is off.
+  const showMultiAgent = build.data?.isRelease === false && !MULTI_AGENT_HIDDEN;
   const [team, setTeam] = useState<MultiAgentState | null>(null);
   const [teamBusy, setTeamBusy] = useState(false);
   const [teamError, setTeamError] = useState(false);
   useEffect(() => {
-    if (!sessionId || !isTestBuild)
+    if (!sessionId || !showMultiAgent)
       return;
     let cancelled = false;
     invokeCommand<MultiAgentState>("session_multi_agent", { sessionId }).then((state) => {
@@ -72,8 +73,8 @@ export function SessionModesControl({
     return () => {
       cancelled = true;
     };
-  }, [isTestBuild, sessionId]);
-  const showTeam = isTestBuild && (sessionId ? team?.available === true : !!draft?.onMultiAgentChange);
+  }, [sessionId, showMultiAgent]);
+  const showTeam = showMultiAgent && (sessionId ? team?.available === true : !!draft?.onMultiAgentChange);
   const teamOn = (sessionId ? team?.enabled : draft?.multiAgentEnabled) === true;
   const toggleTeam = async () => {
     if (!sessionId) {
@@ -193,9 +194,9 @@ export function SessionModesControl({
       draft.onChange(false);
   }, [draft, draftMode, draftGlobalEnabled]);
   useEffect(() => {
-    if (draftMode && !isTestBuild && draft?.multiAgentEnabled)
+    if (draftMode && !showMultiAgent && draft?.multiAgentEnabled)
       draft.onMultiAgentChange?.(false);
-  }, [draft, draftMode, isTestBuild]);
+  }, [draft, draftMode, showMultiAgent]);
   if (!showComputerUse && !showTeam)
     return null;
 

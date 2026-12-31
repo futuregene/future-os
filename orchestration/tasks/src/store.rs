@@ -11,7 +11,7 @@ use anyhow::{Context, Result};
 use rusqlite::{params, Connection};
 use std::path::{Path, PathBuf};
 
-pub const STORE_SCHEMA_VERSION: i64 = 6;
+pub const STORE_SCHEMA_VERSION: i64 = 7;
 pub const STORE_FILE: &str = "tasks.db";
 pub const STORE_DIR: &str = "tasks";
 
@@ -239,6 +239,15 @@ const MIGRATIONS: &[Migration] = &[
         "tasks",
         "command_timeout_secs",
         "ALTER TABLE tasks ADD COLUMN command_timeout_secs INTEGER",
+    ),
+    // Council checks these bindings before and after reading each conversation.
+    // Command runs with neither identity need no space in the index.
+    Exec(
+        "CREATE INDEX IF NOT EXISTS task_runs_binding ON task_runs(session_id, thread_id)
+          WHERE session_id IS NOT NULL OR thread_id IS NOT NULL",
+    ),
+    Exec(
+        "CREATE INDEX IF NOT EXISTS tasks_binding ON tasks(thread_id) WHERE thread_id IS NOT NULL",
     ),
 ];
 
@@ -1142,6 +1151,31 @@ mod tests {
             created_at: 1,
             updated_at: 1,
             deleted_at: None,
+        }
+    }
+
+    #[test]
+    fn binding_indexes_are_installed_on_fresh_and_existing_ledgers_by_the_writer_only() {
+        let (dir, s) = store();
+        let indexes = |s: &Store| -> i64 {
+            s.conn.query_row(
+                "SELECT count(*) FROM sqlite_schema WHERE type='index' AND name IN ('task_runs_binding','tasks_binding')",
+                [], |r| r.get(0),
+            ).unwrap()
+        };
+        assert_eq!(indexes(&s), 2);
+        s.conn
+            .execute_batch(
+                "DROP INDEX task_runs_binding; DROP INDEX tasks_binding;
+            UPDATE meta SET value='6' WHERE key='schema_version'",
+            )
+            .unwrap();
+        drop(s);
+        let reader = Store::open_existing_read_only(dir.path()).unwrap().unwrap();
+        assert_eq!(indexes(&reader), 0);
+        drop(reader);
+        for _ in 0..2 {
+            assert_eq!(indexes(&Store::open(dir.path()).unwrap()), 2);
         }
     }
 

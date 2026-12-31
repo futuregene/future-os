@@ -52,10 +52,10 @@ async fn first_start_skips_unavailable_critics_and_respects_local_only_start() {
     session(&mock);
     let scope = login().await;
     let catalog = |ids: &[&str]| json!({"models":ids.iter().map(|id|json!({"provider":"future","id":id,"label":"Example","supportsImages":false,"thinkingLevel":"default","contextWindow":1000,"isDefault":false,"recommended":false})).collect::<Vec<_>>(),"defaultModel":"future/test","isScoped":false});
-    mock.push_data("list_models", catalog(&["other", "gpt-6.3-astra"]));
+    mock.push_data("list_models", catalog(&["other", "gpt-6.3-astra", "test"]));
     assert_eq!(
         reviewer::pick_default().await.as_deref(),
-        Some("future/gpt-6.3-astra")
+        Some("future/test")
     );
     mock.default_data(
         "list_models",
@@ -125,6 +125,65 @@ async fn filing_history_never_authorizes_a_prompt_and_rechecks_before_commit() {
     let view = send(&scope, req).await.unwrap();
     assert_eq!(view["projects"][0]["sessionIds"], json!(["s"]));
     assert!(view["sessions"][0].get("submitStamp").is_none());
+    assert!(mock.requests_of("prompt").is_empty());
+    sign_out().await;
+}
+
+#[tokio::test]
+async fn active_user_workspace_forms_a_small_project_and_can_be_filed_while_streaming() {
+    let home = TestHome::new("council-discover-active-workspace");
+    let mock = mock_agent();
+    session(&mock);
+    let workspace = crate::test_support::agent::seed_workspace(home.path(), "ferrum");
+    crate::test_support::agent::seed_thread(&workspace.id, Some("s"));
+    let mut active = idle();
+    active["cwd"] = json!(workspace.path);
+    active["isStreaming"] = json!(true);
+    active["activeRun"] = json!({"runId":"r","epoch":1,"state":"running"});
+    mock.default_data("get_state", active);
+    mock.default_data(
+        "list_sessions",
+        json!({"sessions":[{"id":"s","cwd":workspace.path,"model":"future/test",
+            "sessionName":"Build ferrum","queryCount":1,"isStreaming":true,"updatedAtMs":123}]}),
+    );
+    mock.default_data(
+        "get_session_entries",
+        json!({"entries":[{"id":"turn","kind":"user","role":"user","runId":"r",
+            "run":{"status":"running"},"createdAtMs":1,
+            "blocks":[{"kind":"text","text":"Project ferrum"}]}],
+            "total":1,"nextOffset":1,"hasMore":false}),
+    );
+    let scope = login().await;
+    enable(&scope).await;
+    send(
+        &scope,
+        json!({"op":"discoverProjects","action":"start","generation":""}),
+    )
+    .await
+    .unwrap();
+    let result = poll(&scope).await;
+    let discovery = &result["discovery"];
+    assert_eq!(discovery["state"], "ready", "{discovery}");
+    let group = discovery["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|group| group["name"] == "ferrum")
+        .expect("active workspace project");
+    assert_eq!(group["minNewSessions"], 1, "{discovery}");
+    let row = &group["sessions"][0];
+    assert_eq!(row["id"], "s");
+    let stamp = row["assignStamp"]
+        .as_str()
+        .expect("active assignment stamp");
+    let created = send(
+        &scope,
+        json!({"op":"createFromSessions","requestId":"reviewed","name":"ferrum",
+            "generation":discovery["generation"],"sessions":[{"id":"s","stamp":stamp}]}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(created["projects"][0]["sessionIds"], json!(["s"]));
     assert!(mock.requests_of("prompt").is_empty());
     sign_out().await;
 }
@@ -383,5 +442,61 @@ async fn current_project_is_offered_as_an_append_not_a_second_project() {
     let old = &legacy["discovery"]["groups"][0];
     assert!(old.get("generation").is_none() && old.get("projectId").is_none());
     assert!(old.get("workstreams").is_none());
+    sign_out().await;
+}
+
+#[tokio::test]
+async fn bundled_reactivation_requires_current_offer_and_preserves_daily_spend() {
+    let _home = TestHome::new("bundled-reactivation");
+    let mock = mock_agent();
+    session(&mock);
+    let scope = login().await;
+    enable(&scope).await;
+    let off = send(
+        &scope,
+        json!({"op":"enable","enabled":false,"requestId":"stop"}),
+    )
+    .await
+    .unwrap();
+    let status = request(json!({"op":"status"}), true).await.unwrap();
+    assert!(status["automationRevision"].is_number());
+    assert_eq!(off["automationRevision"], status["automationRevision"]);
+    let who = account::verified().await.unwrap().unwrap();
+    open(&who.path)
+        .unwrap()
+        .execute(
+            "UPDATE council_review_policy SET day=?,spent=3",
+            [now() / 86_400_000],
+        )
+        .unwrap();
+    mock.default_data(
+        "list_models",
+        json!({"models":[],"defaultModel":"","isScoped":false}),
+    );
+    let mut req = json!({"op":"enable","enabled":true,"automationDefaults":true,"automationRevision":status["automationRevision"],"requestId":"again"});
+    for _ in 0..2 {
+        let view = send(&scope, req.clone()).await.unwrap();
+        assert!(view["automationRevision"].is_number());
+        assert_eq!(view["decider"]["enabled"], true);
+        assert_eq!(view["organizeLocalOnly"], false);
+        assert_eq!(view["autoOrganize"], true);
+        assert_eq!(view["reviewPolicy"]["mode"], "execute");
+        assert_eq!(view["reviewPolicy"]["managed"], true);
+        assert_eq!(view["reviewPolicy"]["model"], "");
+        assert_eq!(view["reviewPolicy"]["today"], 3);
+        assert_eq!(view["reviewPolicy"]["dailyLimit"], 5);
+    }
+    session(&mock);
+    let recovered = send(&scope, json!({"op":"snapshot"})).await.unwrap();
+    assert_eq!(recovered["reviewPolicy"]["model"], "future/test");
+    assert_eq!(recovered["reviewPolicy"]["today"], 3);
+    send(
+        &scope,
+        json!({"op":"enable","enabled":false,"requestId":"stop-again"}),
+    )
+    .await
+    .unwrap();
+    req["requestId"] = "late".into();
+    assert_eq!(send(&scope, req).await.unwrap_err(), CONFLICT);
     sign_out().await;
 }

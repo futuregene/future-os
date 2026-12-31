@@ -1,7 +1,7 @@
 import type { CouncilPolicy, CouncilTrial } from "@future-os/remote-protocol";
 import type { Council } from "./useCouncil";
-import { councilComparison, councilPhaseModel, councilPolicyValid, councilSetPhaseModel } from "@future-os/remote-protocol";
-import { ClipboardList, Layers, ListChecks, PenLine, ShieldCheck, Sprout } from "lucide-react";
+import { councilAutomationNotice, councilComparison, councilPhaseModel, councilPolicyValid, councilSetPhaseModel } from "@future-os/remote-protocol";
+import { ChevronDown, ClipboardList, Layers, ListChecks, PenLine, ShieldCheck, Sprout } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Switch } from "../../components/ui/Switch";
@@ -373,12 +373,14 @@ function Decider({ council }: { council: Council }) {
 
 function Permissions({ council }: { council: Council }) {
   const { t } = useTranslation("council");
-  const { policy, trials, improvements, reviewPolicy, decider, autoOrganize, organizeLocalOnly, projects, models } = council.snapshot!;
+  const { policy, trials, improvements, reviewPolicy, decider, autoOrganize, organizeLocalOnly, projects, models, automationRevision } = council.snapshot!;
   const [manage, setManage] = useState(false);
   // Default policy is fixed to the host default with passive observation. Do not
   // offer new overrides, but keep existing restrictions and grants manageable.
   const custom = policy.frozen || policy.coordinatorModel || policy.profiles.length || policy.mode !== "fixed" || policy.learning !== "observe"
     || trials.some(trial => actions[trial.status].length) || improvements?.some(item => item.state === "active");
+  if (automationRevision !== undefined && !custom)
+    return null;
   const project = projects.find(p => p.id === reviewPolicy?.projectId);
   // Changes to paid consent invalidate an open confirmation, not just its text.
   // Do not reset it on ordinary polling of usage counters or review history.
@@ -386,9 +388,13 @@ function Permissions({ council }: { council: Council }) {
   const reviewKey = reviewPolicy && JSON.stringify([...authority, reviewPolicy.supportsGlobal, reviewPolicy.mode, reviewPolicy.model, reviewPolicy.global, reviewPolicy.projectId, reviewPolicy.dailyLimit, reviewPolicy.learn, reviewPolicy.semantic, models, project?.name, project?.revision, project?.paused]);
   return (
     <div className="cc-stack cc-permissions">
-      {reviewPolicy && <ReviewSettings key={reviewKey} council={council} />}
-      {decider && <Decider key={JSON.stringify(["decider", ...authority])} council={council} />}
-      {autoOrganize !== undefined && <Filing key={JSON.stringify(["filing", ...authority])} council={council} />}
+      {automationRevision === undefined && (
+        <>
+          {reviewPolicy && <ReviewSettings key={reviewKey} council={council} />}
+          {decider && <Decider key={JSON.stringify(["decider", ...authority])} council={council} />}
+          {autoOrganize !== undefined && <Filing key={JSON.stringify(["filing", ...authority])} council={council} />}
+        </>
+      )}
       {!!custom && (
         <>
           <button className="cc-sub" type="button" aria-expanded={manage} onClick={() => setManage(!manage)}>{t("manageRules")}</button>
@@ -401,17 +407,20 @@ function Permissions({ council }: { council: Council }) {
 
 function Activation({ council }: { council: Council }) {
   const { t } = useTranslation("council");
+  const { automationRevision } = council;
   const enable = { op: "enable", enabled: true } as const;
   const disabled = !council.writable || council.locked(enable);
   return (
     <section className="cc-activation cc-stack cc-panel cc-pad">
       <h3>{t("activation.title", { host: council.host })}</h3>
-      <p>{t("activation.filing")}</p>
-      <p>{t("activation.review")}</p>
-      <p>{t("activation.cost")}</p>
+      <p>{t(automationRevision === undefined ? "activation.filing" : "activation.routing")}</p>
+      <p>{t(council.reviewFollowsMain ? "activation.mainReview" : "activation.review")}</p>
+      <p>{t(council.reviewFollowsMain ? "activation.mainCost" : "activation.cost")}</p>
       <div className="cc-row">
-        <button type="button" className="cc-primary" disabled={disabled} onClick={() => void council.mutate({ ...enable, automationDefaults: true })}>{t("activation.enable")}</button>
-        <button type="button" className="cc-sub" disabled={disabled} onClick={() => void council.mutate(enable)}>{t("activation.local")}</button>
+        <button type="button" className="cc-primary" disabled={disabled} onClick={() => void council.mutate({ ...enable, automationDefaults: true, automationRevision })}>
+          {t(automationRevision === undefined ? "activation.enable" : "enable")}
+        </button>
+        {automationRevision === undefined && <button type="button" className="cc-sub" disabled={disabled} onClick={() => void council.mutate(enable)}>{t("activation.local")}</button>}
       </div>
     </section>
   );
@@ -420,6 +429,7 @@ function Activation({ council }: { council: Council }) {
 export function CouncilSettings({ council }: { council: Council }) {
   const { t } = useTranslation("council");
   const { enabled, setSettings, snapshot } = council;
+  const notice = snapshot && councilAutomationNotice(snapshot);
   const key = JSON.stringify([council.binding, council.peer?.bridgeInstanceId, snapshot?.policy.revision]);
   useEffect(() => {
     setSettings(true);
@@ -439,6 +449,7 @@ export function CouncilSettings({ council }: { council: Council }) {
                 <h3>{t("enable")}</h3>
                 {!enabled && <p>{t("intro")}</p>}
                 {enabled && <small>{t("disableHint")}</small>}
+                {notice && <small>{t(notice === "waitingForModel" && snapshot?.reviewFollowsMain ? "activation.waitingForMain" : `activation.${notice}`)}</small>}
                 {enabled && !snapshot?.autoIntent && snapshot?.autoOrganize && <small>{t(snapshot.organizeLocalOnly ? "filingLocalStatus" : "filingModelStatus")}</small>}
               </div>
               <Switch checked={enabled} label={t("enable")} disabled={!council.writable || council.locked({ op: "enable", enabled: !enabled })} onChange={value => void council.mutate({ op: "enable", enabled: value })} />
@@ -454,21 +465,25 @@ export function CouncilSettings({ council }: { council: Council }) {
         </div>
       )}
       {enabled && snapshot?.chat && (
-        <label className="cc-coordinator">
-          <span className="cc-grow">
-            <strong>{t("chat.model")}</strong>
-            <small>{t(modelHint[chatMode(snapshot.chat)], { host: council.host })}</small>
+        <label className="cc-coordinator cc-main-model">
+          <strong>{t("chat.model")}</strong>
+          <span className="cc-model-picker">
+            <select
+              aria-label={t("chat.model")}
+              value={snapshot.chat.model}
+              disabled={!council.writable || council.locked({ op: "setChatModel", model: "", revision: snapshot.chat.revision })}
+              onChange={event => void council.mutate({ op: "setChatModel", model: event.target.value, revision: snapshot.chat!.revision })}
+            >
+              <option value="">{t("defaultModel")}</option>
+              {snapshot.chat.model && !(snapshot.chat.models ?? snapshot.models).includes(snapshot.chat.model) && <option disabled value={snapshot.chat.model}>{snapshot.chat.model}</option>}
+              {(snapshot.chat.models ?? snapshot.models).map(model => <option key={model}>{model}</option>)}
+            </select>
+            <ChevronDown size={16} aria-hidden />
           </span>
-          <select
-            aria-label={t("chat.model")}
-            value={snapshot.chat.model}
-            disabled={!council.writable || council.locked({ op: "setChatModel", model: "", revision: snapshot.chat.revision })}
-            onChange={event => void council.mutate({ op: "setChatModel", model: event.target.value, revision: snapshot.chat!.revision })}
-          >
-            <option value="">{t("defaultModel")}</option>
-            {snapshot.chat.model && !(snapshot.chat.models ?? snapshot.models).includes(snapshot.chat.model) && <option disabled value={snapshot.chat.model}>{snapshot.chat.model}</option>}
-            {(snapshot.chat.models ?? snapshot.models).map(model => <option key={model}>{model}</option>)}
-          </select>
+          <span className="cc-model-description">
+            <small>{t(modelHint[chatMode(snapshot.chat)], { host: council.host })}</small>
+            {snapshot.reviewFollowsMain && <small>{t("chat.mainReviewHint")}</small>}
+          </span>
         </label>
       )}
       <Status council={council} />

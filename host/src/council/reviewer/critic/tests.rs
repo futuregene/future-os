@@ -716,3 +716,20 @@ async fn credentials_never_follow_redirects_and_stalled_or_partial_bodies_fail_c
     tokio::time::resume();
     assert_eq!(result.unwrap().unwrap_err(), ERROR);
 }
+
+#[test]
+fn native_review_requires_raw_json_and_a_numeric_index_even_with_high_confidence() {
+    let ids = ["short", "detailed"];
+    let policy = Policy::Execute("presentation");
+    let vote = r#"{"choice":0,"confidence":0.99,"category":"presentation","reason":"A concise summary fits."}"#;
+    let valid = decode_content(vote, &ids, policy).unwrap().unwrap();
+    assert_eq!(valid.selected_id, "short");
+    assert!(valid.automatic);
+    for invalid in [
+        format!("```json\n{vote}\n```"),
+        vote.replace(":0,", ":\"0\","),
+        format!("{vote}{vote}"),
+    ] {
+        assert!(decode_content(&invalid, &ids, policy).is_err(), "{invalid}");
+    }
+}

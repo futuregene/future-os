@@ -82,9 +82,9 @@ test("fleet project sorting is global but computes activity and sizes on the ori
   desk.data.projects[0]!.sessionIds.push("extra");
   phone.data.sessions[0]!.updatedAtMs += 90_000;
   await mount(board([desk, lab, phone], "projects"));
-  expect(titles()).toEqual(["Phone · Trail journal", "Lab · Aster", "Desk · Orchid"]);
+  expect(titles()).toEqual(["Desk · Orchid", "Phone · Trail journal", "Lab · Aster"]);
   await press("Name"); expect(titles()).toEqual(["Lab · Aster", "Desk · Orchid", "Phone · Trail journal"]);
-  await press("Most chats"); expect(titles()[0]).toBe("Desk · Orchid");
+  await press("Most chats"); expect(titles()).toEqual(["Desk · Orchid", "Phone · Trail journal", "Lab · Aster"]);
   await press("Lab · Aster"); expect(open).toHaveBeenCalledWith(lab, { page: "project", projectId: "atlas" });
   await press("Recent"); expect(titles()[0]).toBe("Phone · Trail journal");
 });

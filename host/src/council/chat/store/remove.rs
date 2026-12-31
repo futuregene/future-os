@@ -78,6 +78,32 @@ mod tests {
     use super::*;
     use crate::council::{chat::context, open, store};
     #[test]
+    fn terminal_observation_after_clear_stays_in_results_not_the_next_chat() {
+        let mut db = open(std::path::Path::new(":memory:")).unwrap();
+        db.execute_batch("UPDATE council_settings SET enabled=1;
+            INSERT INTO council_receipts(request_id,operation) VALUES('initial','submit');
+            INSERT INTO council_entries(id,kind,title,body,updated_at_ms,request_id,acceptance) VALUES('w','work','Estimate','Ask',1,'initial','Check');").unwrap();
+        let clear =
+            json!({"op":"clearChat","requestId":"clear","through":head(&db).unwrap(),"nowMs":2});
+        store(&mut db, &clear, true).unwrap();
+        db.execute_batch(
+            "INSERT INTO council_entries(id,kind,title,body,updated_at_ms,source_id)
+            VALUES('late','result','Estimate','Old answer',3,'w');",
+        )
+        .unwrap();
+        assert!(lookup(&db, "entry:late").unwrap().is_none());
+        assert_eq!(
+            db.query_row(
+                "SELECT body FROM council_entries WHERE id='late'",
+                [],
+                |r| r.get::<_, String>(0)
+            )
+            .unwrap(),
+            "Old answer"
+        );
+    }
+
+    #[test]
     fn erase_either_side_and_reset_across_pages_without_erasing_work() {
         let mut db = open(std::path::Path::new(":memory:")).unwrap();
         db.execute_batch("UPDATE council_settings SET enabled=1;

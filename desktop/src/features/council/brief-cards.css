@@ -7,7 +7,14 @@
 .cc-board .cc-expand { justify-self: start; margin-top: 0; }
 .cc-board .cc-invite { margin: 0; }
 .cc-permissions { gap: .45rem; }
-.cc button.cc-approval { width: 100%; padding: .7rem 1rem; text-align: left; }
+.cc .cc-approval-item, .cc .cc-tile-item { position: relative; min-width: 0; }
+.cc button.cc-approval { width: 100%; padding: .7rem 3.2rem .7rem 1rem; text-align: left; border-radius: inherit; }
+.cc-tile-item button.cc-tile { padding-right: 3.2rem; }
+.cc-approval-actions { position: absolute; z-index: 4; right: .65rem; top: 50%; transform: translateY(-50%); }
+.cc-tile-item .cc-approval-actions { top: .55rem; transform: none; }
+.cc-approval-more { border-radius: .6rem; }
+.cc-approval-options { top: calc(100% + .45rem); right: -.65rem; width: min(22rem, calc(100vw - 2rem)); }
+.cc-approval-options[hidden] { display: none; }
 .cc .cc-expand { margin-top: .7rem; }
 .cc .cc-layout { gap: .4rem; color: var(--cc-action); }
 .cc [data-tone] {

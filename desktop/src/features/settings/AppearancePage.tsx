@@ -9,6 +9,7 @@ import { Select } from "../../components/ui/Select";
 import { getLanguagePreference, LANGUAGE_LABELS, LANGUAGE_PREFERENCES, setLanguage } from "../../i18n";
 import { useBuildInfo } from "../../integrations/tauri/useBuildInfo";
 import { cn } from "../../lib/cn";
+import { COUNCIL_HIDDEN } from "../../lib/featureFlags";
 import { FONT_SIZES, setFontSize, useFontSize } from "../../lib/fontSize";
 import { setThemeMode, THEME_MODES, useThemeMode } from "../../lib/theme";
 import { SettingsList, SettingsRow, SettingsSection, Switch } from "./SettingsPrimitives";
@@ -33,9 +34,10 @@ export function AppearancePage({ bellOnComplete, onToggleBellOnComplete }: {
   const railNav = useRailNav();
   const build = useBuildInfo();
   const isTestBuild = build.data?.isRelease === false;
-  // Council still ships only on test builds, so release builds hide its row
-  // here (and its settings page) until it is announced.
-  const visibleEntries = isTestBuild ? railNav.entries : railNav.entries.filter(entry => entry.id !== "council");
+  // Council is hidden every build for now; test builds keep its row when the
+  // held-back flag is off.
+  const showCouncil = isTestBuild && !COUNCIL_HIDDEN;
+  const visibleEntries = showCouncil ? railNav.entries : railNav.entries.filter(entry => entry.id !== "council");
   const visibleIds = visibleEntries.map(entry => entry.id);
 
   const railEntryLabel = (id: RailNavEntryId) => id === "council" ? t("council:brand") : tLayout(`activityRail.${id}`);

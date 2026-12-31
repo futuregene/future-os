@@ -13,6 +13,17 @@ import { lightTheme } from "../../../theme/theme";
 import type { DesktopSettings, InstalledSkill, PairedDesktop, ProvidersView } from "../../../remote/types";
 import { peerIconId, PEER_ICONS } from "../../../remote/peerIcons";
 
+// These settings tests exercise the Council shortcut and page as if it were visible.
+jest.mock("../../council/availability", () => {
+  const actual = jest.requireActual("../../council/availability");
+  return {
+    ...actual,
+    COUNCIL_HIDDEN: false,
+    COUNCIL_VISIBLE: true,
+    councilSupported: (capabilities?: { has(feature: string): boolean } | null) => actual.councilCapable(capabilities),
+  };
+});
+
 let stored: DesktopSettings;
 let installed: InstalledSkill[];
 /** UI language the mocked `useTranslation` reports; flipped by language tests. */

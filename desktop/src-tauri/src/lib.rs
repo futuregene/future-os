@@ -76,6 +76,7 @@ mod tasks;
 mod terminal;
 #[cfg(all(feature = "gui", target_os = "windows"))]
 mod tray;
+mod webview2_log;
 #[cfg(all(feature = "gui", target_os = "windows"))]
 mod window_caption;
 #[cfg(all(feature = "gui", target_os = "windows"))]
@@ -1387,6 +1388,9 @@ mod gui {
 
     /// Start the window. Mobile enters through [`run`] as well.
     pub fn run_with() -> Result<(), AppError> {
+        // Wrap the global `log` logger before tracing is prepared, so wry's
+        // per-eval WebView2 failures are collapsed instead of flooding the log.
+        crate::webview2_log::install();
         // Arm the stall watchdog before the first thing that can block. A launch
         // wedged in the kernel cannot be interrupted, but it can be *named*: the
         // report lands in the host log (and stderr) once the budget expires,
@@ -1926,6 +1930,13 @@ mod gui {
             // window's `CloseRequested`. Guard them the same way so a running
             // conversation can't be torn down without warning.
             tauri::RunEvent::ExitRequested { api, .. } => {
+                // Rebuilding the main webview destroys the old window for a
+                // moment; prevent the resulting zero-window exit from ending
+                // the process before its replacement is created.
+                if crate::webview2_log::recovery_in_progress() {
+                    api.prevent_exit();
+                    return;
+                }
                 match quit_action(
                     agent_supervisor::on_close_requested(),
                     agent_supervisor::exit_authorized(),

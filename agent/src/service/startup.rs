@@ -1,6 +1,6 @@
 //! Shared model, engine, session-store and listener initialization.
 use super::{AgentConfig, StartupCancellation, StartupStage};
-use crate::models::{CliAdapter, CliAdapterExt};
+use crate::models::probe_adapters;
 use crate::{Engine, EngineConfig, Manager, ModelRegistry};
 use anyhow::{Context, Result};
 use chrono::Local;
@@ -36,26 +36,9 @@ pub(super) async fn initialize(
     };
 
     let control_plane = Arc::new(crate::rpc::ControlPlane::default());
-    // Independent opt-ins. Probe concurrently so a second CLI doesn't add
-    // another full timeout to startup. Keep selections even while disabled.
-    let probe = |adapter: CliAdapter, enabled: bool| async move {
-        if enabled {
-            adapter.discover().await
-        } else {
-            Default::default()
-        }
-    };
-    let (codex, opencode, agy) = tokio::join!(
-        probe(CliAdapter::Codex, settings.codex_adapter_enabled),
-        probe(CliAdapter::OpenCode, settings.opencode_adapter_enabled),
-        probe(CliAdapter::Agy, settings.agy_adapter_enabled),
-    );
+    let probes = probe_adapters(&settings).await;
     cancellation.check()?;
-    for (adapter, discovery) in [
-        (CliAdapter::Codex, codex),
-        (CliAdapter::OpenCode, opencode),
-        (CliAdapter::Agy, agy),
-    ] {
+    for (adapter, discovery) in probes {
         control_plane.restore_adapter(adapter, &settings, &mut model_registry.write(), discovery);
     }
     let all_models = model_registry.read().all_models();

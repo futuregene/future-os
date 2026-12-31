@@ -2316,6 +2316,11 @@ impl ServerSession {
                 if let Some(saved_cwd) = info.get("cwd").and_then(|v| v.as_str()) {
                     self.cwd = saved_cwd.to_string();
                 }
+                // Only a fresh control-plane handle needs policy restoration.
+                // Loading history into a live session must not reset its gate.
+                if !load_history {
+                    super::council::restore_access(self, info.get("council_access"));
+                }
                 use std::sync::atomic::Ordering;
                 let restore_i64 = |key: &str, target: &std::sync::atomic::AtomicI64| {
                     if let Some(v) = info.get(key).and_then(|v| v.as_i64()) {
@@ -2459,6 +2464,10 @@ impl ServerSession {
 
     pub fn set_sandbox_policy(&mut self, policy: crate::sandbox::SandboxPolicy) {
         self.approval_gate.invalidate();
+        self.apply_sandbox_policy(policy);
+    }
+
+    pub(super) fn apply_sandbox_policy(&mut self, policy: crate::sandbox::SandboxPolicy) {
         self.computer_use_full_access.store(
             super::session_prompt::computer_use_full_access_policy(Some(&policy)),
             std::sync::atomic::Ordering::Relaxed,

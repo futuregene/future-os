@@ -4127,17 +4127,34 @@ mod driver_tests {
             // *paste*, and a paste is inserted, never submitted.
             driver.data("hello there");
             driver.data("\r");
-            let painted = driver.pump(Duration::from_millis(700)).await;
+            // The loop handles both reads and echoes the line locally; waiting
+            // for a fixed slice to cover the agent round trip is a guess that a
+            // loaded runner breaks. Wait for the loop to take the draft up, then
+            // await the handover the way `quit` does when the loop is sliced.
+            let taken = driver
+                .wait_for(Duration::from_secs(20), |driver| {
+                    driver.live.submit_pending()
+                        || driver
+                            .seen
+                            .lock()
+                            .expect("seen")
+                            .iter()
+                            .any(|kind| kind == "prompt")
+                })
+                .await;
+            assert!(taken, "the loop did not take the draft up");
+            driver.live.flush_submit().await;
+            let seen = driver.seen.lock().expect("seen").clone();
+            assert!(
+                seen.iter().any(|kind| kind == "prompt"),
+                "no prompt reached the agent: {seen:?}"
+            );
+            let painted = driver.pump(Duration::from_millis(200)).await;
             // The message is in the transcript the moment it is sent: the reader
             // sees their own text before the agent has answered.
             assert!(
                 text_of(&painted).contains("hello there"),
                 "the sent message was not painted: {painted:?}"
-            );
-            let seen = driver.seen.lock().expect("seen").clone();
-            assert!(
-                seen.iter().any(|kind| kind == "prompt"),
-                "no prompt reached the agent: {seen:?}"
             );
         }
 

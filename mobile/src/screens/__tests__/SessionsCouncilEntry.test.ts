@@ -10,6 +10,17 @@ import { CouncilHomeEntry } from "../../features/council/HomeEntry";
 import { CouncilIcon } from "../../features/council/CouncilIcon";
 import { acknowledgeBriefs, readerKey, readStartup, readStartupMode, saveStartup } from "../../features/council/reader";
 
+// These tests cover the Council row as if the visibility flag were on.
+jest.mock("../../features/council/availability", () => {
+  const actual = jest.requireActual("../../features/council/availability");
+  return {
+    ...actual,
+    COUNCIL_HIDDEN: false,
+    COUNCIL_VISIBLE: true,
+    councilSupported: (capabilities?: { has(feature: string): boolean } | null) => actual.councilCapable(capabilities),
+  };
+});
+
 const reader = readerKey("mac", "pair", "shot");
 const entry = (onOpen = jest.fn(), onInteract = jest.fn(), onStartup?: jest.Mock) =>
   createElement(CouncilHomeEntry, { desktopId: "mac", onOpen, onInteract, onStartup });

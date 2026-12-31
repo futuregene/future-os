@@ -4,6 +4,7 @@ import { Button } from "../../components/Button";
 import { DialogSurface } from "../../components/DialogSurface";
 import { useTheme } from "../../theme/ThemeContext";
 import { SettingsSwitch, useSettingsStyles } from "../settings/SettingsPrimitives";
+import { COUNCIL_VISIBLE } from "./availability";
 import { FleetEntry } from "./FleetEntry";
 import { CouncilEntryPoint, type CouncilStartup } from "./Gate";
 import { readStartupMode, saveStartup, type StartupMode } from "./reader";
@@ -18,6 +19,7 @@ export function CouncilHomeEntry({ desktopId, all, onOpen, onStartup, onInteract
 }) {
   const { width, fontScale } = useWindowDimensions();
   const { font } = useTheme();
+  if (!COUNCIL_VISIBLE) return null;
   const Entry = all ? FleetEntry : CouncilEntryPoint;
   return <Entry desktopId={desktopId} onStartup={onStartup}
     compact={width < 360 * fontScale * font(16) / 16}

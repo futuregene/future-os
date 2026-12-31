@@ -151,6 +151,7 @@ fn startup_keeps_three_distinct_conversations_from_the_same_work_folder() {
                 stamp: (i != 4).then(|| format!("file_{i}")),
                 assign: (i != 4).then(|| format!("assign_{i}")),
                 version: format!("v{i}"),
+                live: String::new(),
             },
         );
     }
@@ -427,6 +428,7 @@ fn idle_user_sessions_only_and_no_title_or_internal_fragment_as_a_new_product() 
             stamp: None,
             assign: None,
             version: "v".into(),
+            live: String::new(),
         },
     );
     assert!(inventory.docs.is_empty() && inventory.versions.is_empty());
@@ -443,6 +445,7 @@ fn idle_user_sessions_only_and_no_title_or_internal_fragment_as_a_new_product() 
             stamp: None,
             assign: Some("assign".into()),
             version: "v2".into(),
+            live: String::new(),
         },
     );
     assert_eq!(inventory.docs.len(), 1);
@@ -545,6 +548,33 @@ fn reuse_an_existing_product_spelling_only_when_unambiguous() {
 }
 
 #[test]
+fn registered_aliases_keep_the_same_display_name_on_every_scan() {
+    let versions = HashMap::from([("a".into(), "v".into()), ("b".into(), "v".into())]);
+    for _ in 0..32 {
+        let labels = HashMap::from([
+            ("a".into(), "map-seed".into()),
+            ("b".into(), "MapSeed".into()),
+        ]);
+        let mut groups = vec![cluster::Group {
+            name: "map-seed".into(),
+            ids: vec!["a".into()],
+        }];
+        let small = workspace::recover(
+            &mut groups,
+            &[],
+            labels,
+            &versions,
+            INITIAL_MINIMUM,
+            &rank::Evidence::default(),
+        );
+        assert_eq!(small.len(), 2);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].name, "MapSeed");
+        assert_eq!(groups[0].ids, ["a", "b"]);
+    }
+}
+
+#[test]
 fn registered_projects_recover_one_two_two_without_bypassing_review_or_reopening_dismissals() {
     let mut db = setup();
     db.execute_batch("INSERT INTO council_ignored_suggestions VALUES('ignore'); INSERT INTO council_projects VALUES('p',1,'Moon Bay','','','','decisions',1)").unwrap();
@@ -562,17 +592,24 @@ fn registered_projects_recover_one_two_two_without_bypassing_review_or_reopening
         ("g", "Other"),
         ("h", "moon-bay"),
         ("i", "Unregistered"),
+        ("chat", "AnotherApp"),
         ("ignore", "trade-os"),
     ] {
         let row = history::Read {
             cwd: format!("/work/{name}"),
             title: "Review".into(),
-            turns: vec!["Update layout".into()],
+            turns: vec![if id == "chat" {
+                "你有什么技能？"
+            } else {
+                "Update layout"
+            }
+            .into()],
             messages: 1,
             partial: false,
             stamp: None,
             assign: Some("assign".into()),
             version: "revision".into(),
+            live: String::new(),
         };
         if id != "i" {
             active.insert(row.cwd.clone());
@@ -599,7 +636,10 @@ fn registered_projects_recover_one_two_two_without_bypassing_review_or_reopening
         &generation,
         Counts::default(),
         plan,
-        versions,
+        Inventory {
+            versions,
+            ..Default::default()
+        },
         labels,
         None,
     )
@@ -638,4 +678,72 @@ fn registered_projects_recover_one_two_two_without_bypassing_review_or_reopening
             .unwrap(),
         0
     );
+}
+
+#[test]
+fn review_ranks_independent_project_evidence_before_volume() {
+    let mut db = setup();
+    let generation = begin(&mut db, "start", "").unwrap().unwrap();
+    let mut inventory = Inventory::default();
+    let mut labels = HashMap::new();
+    let mut add = |cwd: &str, title: &str, text: &str| {
+        let id = format!("s{}", inventory.docs.len());
+        if !cwd.is_empty() {
+            labels.insert(id.clone(), cwd.to_owned());
+        }
+        inventory.versions.insert(id.clone(), "v".into());
+        inventory.docs.push(planner::Input {
+            id,
+            workspace: (!cwd.is_empty()).then(|| cwd.into()),
+            title: title.into(),
+            turns: vec![text.into()],
+            incremental: false,
+        });
+    };
+    for _ in 0..16 {
+        add("", "", "天气预报");
+    }
+    for task in ["修复布局", "完善导航", "优化导出", "调整字体"] {
+        add("FutureOS", "", task);
+    }
+    for task in ["场地", "灯光", "海报"] {
+        add("", "", &format!("山茶画展的{task}"));
+    }
+    add("", "", "星河项目：设计官网");
+    add("", "", "星河项目：实现注册页");
+    add("", "", "项目名称：青穗。制作首期样刊");
+    add("", "", "今天吃什么");
+    add("", "", "今天吃什么");
+    add("", "春季海报", "春季海报");
+    let plan = local_plan(
+        inventory.docs.iter().map(matching::offline).collect(),
+        &HashSet::new(),
+    );
+    publish_review(
+        &mut db,
+        &generation,
+        Counts::default(),
+        plan,
+        inventory,
+        labels,
+        None,
+    )
+    .unwrap();
+    let (_, mut groups) = page(&db, 0).unwrap();
+    groups.extend(page(&db, PAGE).unwrap().1);
+    let rows = groups
+        .iter()
+        .map(|g| (g.name.as_str(), g.members.len(), g.small_workspace))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rows,
+        [
+            ("FutureOS", 4, false),
+            ("星河", 2, true),
+            ("青穗", 1, true),
+            ("山茶画展", 3, false),
+            ("天气预报", 16, false)
+        ]
+    );
+    assert!(assigned(&db).unwrap().is_empty());
 }
