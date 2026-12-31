@@ -172,6 +172,7 @@ export function councilShotRequest(zh: boolean, search = globalThis.window?.loca
   }
   if (flash === "1" || flash === "ready" || flash === "running") {
     scene.defaultDiscovery = true;
+    scene.projectHistoryDiscovery = true;
     scene.addSuggestedProjects = true;
     scene.canDismissSuggestions = true;
   }

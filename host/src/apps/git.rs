@@ -9,6 +9,7 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::process::Command;
 
+use crate::proc::NoWindow;
 use serde::{Deserialize, Serialize};
 
 /// Files the workspace owns that must never enter its history. `data/` has no
@@ -46,6 +47,7 @@ pub fn is_repo(dir: &Path) -> bool {
 
 fn git(dir: &Path, args: &[&str]) -> Result<std::process::Output, String> {
     Command::new("git")
+        .no_window()
         .arg("-C")
         .arg(dir)
         .args(IDENTITY)

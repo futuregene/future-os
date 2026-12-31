@@ -20,6 +20,8 @@ interface Projection {
   scopeId: string;
   enabled: boolean;
   automationDefaults?: true;
+  automationRevision?: number;
+  reviewFollowsMain?: true;
   briefKeys?: string[];
   snapshot?: CouncilSnapshot;
   running?: CouncilSnapshot["sessions"];
@@ -160,7 +162,7 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
       }
       if (!enabled)
         book.clearUnsent();
-      const base = { account, target, scopeId, enabled, book, automationDefaults: status.automationDefaults, briefKeys: status.briefKeys };
+      const base = { account, target, scopeId, enabled, book, automationDefaults: status.automationDefaults, automationRevision: status.automationRevision, reviewFollowsMain: status.reviewFollowsMain, briefKeys: status.briefKeys };
       if (current?.scopeId !== scopeId || !enabled || !active)
         setProjection(base);
       if (enabled && active) {
@@ -226,11 +228,21 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
     const token = epochRef.current;
     try {
       const view = await councilRequest(target, peer, { ...request, scopeId: current.scopeId });
-      if (token !== epochRef.current || liveRef.current !== current)
-        throw new Error("COUNCIL_STALE");
+      const check = () => {
+        const live = liveRef.current;
+        // A background board refresh can land between any two suggestion
+        // pages. Only read-only polls of the same scan can outlive a projection.
+        const scan = live?.snapshot?.discovery;
+        const sameScan = request.op === "discoverProjects" && request.action === "poll"
+          && live?.enabled && live.book === current.book && scan?.state === "ready"
+          && view.discovery?.state === "ready" && view.discovery.generation === scan.generation
+          && view.discovery.targetId === scan.targetId;
+        if (token !== epochRef.current || (live !== current && !sameScan))
+          throw new Error("COUNCIL_STALE");
+      };
+      check();
       const value = await read(view);
-      if (token !== epochRef.current || liveRef.current !== current)
-        throw new Error("COUNCIL_STALE");
+      check();
       return value;
     }
     catch (error) {
@@ -276,7 +288,7 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
       book.reconcile(receipts);
       if (!result.enabled)
         book.clearUnsent();
-      setProjection({ ...current, running: result.enabled ? runningSessions(result) : undefined, enabled: result.enabled, automationDefaults: result.automationDefaults, briefKeys: result.briefKeys, snapshot: result.enabled ? result : undefined, memoryProject: undefined, at: Date.now() });
+      setProjection({ ...current, running: result.enabled ? runningSessions(result) : undefined, enabled: result.enabled, automationDefaults: result.automationDefaults, automationRevision: result.automationRevision, reviewFollowsMain: result.reviewFollowsMain, briefKeys: result.briefKeys, snapshot: result.enabled ? result : undefined, memoryProject: undefined, at: Date.now() });
       if (!receipt)
         throw new Error("COUNCIL_NO_RECEIPT");
       setNotice(receipt.status === "saved" ? undefined : message(receiptNotice(receipt)));
@@ -356,7 +368,9 @@ export function useCouncil(signedIn: boolean, identity: string | null, peers: Re
     settings,
     setSettings,
     enabled: !!current?.enabled,
-    automationDefaults: !current?.enabled && current?.automationDefaults === true,
+    automationDefaults: !current?.enabled && (current?.automationDefaults === true || current?.automationRevision !== undefined),
+    automationRevision: current?.automationRevision,
+    reviewFollowsMain: current?.reviewFollowsMain,
     snapshot,
     running: problem || peer?.agentAvailable === false ? undefined : current?.running,
     opening: open && !settings && !issue && !snapshot && current?.scopeId === opening?.scopeId ? opening : undefined,

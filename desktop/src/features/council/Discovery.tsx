@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import type { Desk } from "./navigation";
 import type { Discovery } from "./useDiscovery";
 import { councilCreateProject, councilSessionStamp } from "@future-os/remote-protocol";
-import { ChevronDown, FolderPlus, RefreshCw, Trash2 } from "lucide-react";
+import { ChevronDown, FolderPlus, ListChecks, RefreshCw, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Confirm } from "./Shared";
@@ -41,7 +41,7 @@ export function Generating({ discovery, host }: { discovery: Discovery; host: st
         <small>{[host, !paidPending && discovery.target?.name].filter(Boolean).join(" · ")}</small>
         <h1 aria-live="polite">{t(error ? "scan.error" : consent ? "scan.ask" : grouping ? "scan.grouping" : "scan.title")}</h1>
         {offer || consent
-          ? <p>{t(offer ? "scan.paidNotice" : "scan.notice")}</p>
+          ? <p>{t(offer ? paidScan.notice : "scan.notice")}</p>
           : error
             ? discovery.decider && data.state === "error" && <p>{t("scan.notice")}</p>
             : (
@@ -66,9 +66,9 @@ export function Generating({ discovery, host }: { discovery: Discovery; host: st
   );
 }
 
-function DiscoverySummary({ discovery, children }: { discovery: Discovery; children: ReactNode }) {
+function DiscoverySummary({ discovery, selecting, children }: { discovery: Discovery; selecting: boolean; children: ReactNode }) {
   const { t } = useTranslation("council");
-  const { data, run, disabled, failed, loading, paidScan } = discovery;
+  const { data, run, disabled, failed, loading, progress, paidScan } = discovery;
   const { state, count, stale, targetId } = data;
   const ready = state === "ready" && !failed && !loading;
   return (
@@ -78,13 +78,13 @@ function DiscoverySummary({ discovery, children }: { discovery: Discovery; child
           <FolderPlus size={18} />
           {targetId ? t("scan.related", { name: discovery.target?.name ?? t("project") }) : ready && count ? t("scan.suggestions", { n: count }) : t("scan.heading")}
         </h2>
-        {discovery.decider || targetId
+        {!(ready && selecting) && (discovery.decider || targetId
           ? (
               <Confirm
-                key={JSON.stringify([data.generation, discovery.decider, paidScan?.revision, disabled])}
+                key={JSON.stringify([data.generation, discovery.decider, paidScan?.revision, paidScan?.notice, disabled])}
                 label={t("scan.restart")}
                 disabled={paidScan?.disabled ?? disabled}
-                detail={t(paidScan ? "scan.paidNotice" : discovery.decider ? "scan.notice" : "manual.replace")}
+                detail={t(paidScan?.notice ?? (discovery.decider ? "scan.notice" : "manual.replace"))}
                 onConfirm={() => paidScan ? paidScan.confirm("restart") : run({ action: "restart" })}
               />
             )
@@ -93,7 +93,7 @@ function DiscoverySummary({ discovery, children }: { discovery: Discovery; child
                 <RefreshCw size={15} />
                 {t("scan.restart")}
               </button>
-            )}
+            ))}
         {ready && children}
       </div>
       {failed || state === "error"
@@ -103,7 +103,7 @@ function DiscoverySummary({ discovery, children }: { discovery: Discovery; child
               {(!discovery.decider || targetId || (state !== "new" && state !== "error")) && <Retry discovery={discovery} />}
             </div>
           )
-        : loading && <p role="status">{t("checking")}</p>}
+        : loading && <p role="status">{progress ? t("scan.checkingBatches", progress) : t("checking")}</p>}
       {ready && data.method === "localFallback" && <small role="status">{t("scan.localFallback")}</small>}
       {ready && data.method === "reused" && <small>{t("scan.reused")}</small>}
       {ready && !count && !stale && <small>{t(targetId ? "scan.none" : "scan.empty")}</small>}
@@ -120,7 +120,7 @@ interface Draft {
   omit: string[];
 }
 
-// The row and Add all share the exact same reviewed selection and validation.
+// Single, selected and all-project adds share the same drafts and validation.
 function review(desk: Desk, idea: Idea, drafts: Map<string, Draft>) {
   const { board, discovery } = desk;
   const { name, projectId, projectRevision, generation } = idea;
@@ -153,7 +153,7 @@ function review(desk: Desk, idea: Idea, drafts: Map<string, Draft>) {
 
 type Review = ReturnType<typeof review>;
 
-function ProjectIdea({ desk, row, edit, expanded, toggle }: { desk: Desk; row: Review; edit: (draft: Draft) => void; expanded: boolean; toggle: () => void }) {
+function ProjectIdea({ desk, row, edit, expanded, toggle, checked }: { desk: Desk; row: Review; edit: (draft: Draft) => void; expanded: boolean; toggle: () => void; checked?: boolean }) {
   const { t } = useTranslation("council");
   const { draft, idea, sessions, group, change, adding, minimum, stale, duplicate, unsupported, disabled } = row;
   const { title, omit } = draft;
@@ -162,12 +162,28 @@ function ProjectIdea({ desk, row, edit, expanded, toggle }: { desk: Desk; row: R
   const dismiss = board.snapshot.canDismissSuggestions === true && idea.generation && idea.generation === discovery?.data.generation
     ? { op: "dismissSuggestion", generation: idea.generation, name: idea.name } as const
     : undefined;
+  const summary = (
+    <>
+      <strong className="cc-grow" dir="auto">{adding ? t("scan.existing", { name: group.name }) : group.name || idea.name}</strong>
+      <small>{t("projectList.conversations", { count: n })}</small>
+    </>
+  );
+  if (checked !== undefined) {
+    return (
+      <article className="cc-idea">
+        <label className="cc-idea-toggle">
+          <input type="checkbox" checked={checked} disabled={board.busy} onChange={toggle} />
+          {summary}
+        </label>
+        {stale && <small className="cc-warn">{t("scan.changed")}</small>}
+      </article>
+    );
+  }
   return (
     <article className="cc-idea">
       <div className="cc-idea-head cc-row">
         <button type="button" className="cc-idea-toggle cc-grow" aria-expanded={expanded} onClick={toggle}>
-          <strong className="cc-grow" dir="auto">{adding ? t("scan.existing", { name: group.name }) : group.name || idea.name}</strong>
-          <small>{t("projectList.conversations", { count: n })}</small>
+          {summary}
           <ChevronDown size={16} />
         </button>
         {dismiss && (
@@ -176,7 +192,7 @@ function ProjectIdea({ desk, row, edit, expanded, toggle }: { desk: Desk; row: R
             icon={{ title: t("scan.dismissNamed", { name: group.name || idea.name }), glyph: <Trash2 size={16} /> }}
             label={t("scan.dismiss")}
             detail={t("scan.dismissHint", { name: idea.name })}
-            disabled={stale || !!discovery?.data.stale || !board.writable || discovery?.loading || board.locked(dismiss)}
+            disabled={stale || !!discovery?.data.stale || !board.writable || discovery?.verifying || board.locked(dismiss)}
             onConfirm={() => void board.mutate(dismiss)}
           />
         )}
@@ -217,26 +233,74 @@ function ProjectIdea({ desk, row, edit, expanded, toggle }: { desk: Desk; row: R
   );
 }
 
-function AddAll({ desk, rows }: { desk: Desk; rows: Review[] }) {
+function BulkActions({ desk, rows, selected, select }: { desk: Desk; rows: Review[]; selected?: Set<string>; select: (keys?: Set<string>) => void }) {
   const { t } = useTranslation("council");
   const { board, discovery } = desk;
+  const [ask, setAsk] = useState<"add" | "delete">();
   if (!discovery || !rows.length || !rows.every(row => row.versioned))
     return null;
-  const groups = rows.map(row => row.group);
-  const change: Bulk = { op: "addSuggestedProjects", generation: discovery.data.generation, groups };
-  const duplicate = new Set(groups.map(group => group.name.toLowerCase())).size !== groups.length;
-  const disabled = !!discovery.data.stale || duplicate || rows.some(row => row.disabled) || board.locked(change);
+  const chosen = selected ? rows.filter(row => selected.has(row.key)) : rows;
+  const count = chosen.length;
+  const { generation, stale, minNewSessions } = discovery.data;
+  const groups = chosen.map(row => row.group);
+  const add: Bulk = { op: "addSuggestedProjects", generation, groups };
+  const duplicate = new Set(groups.map(group => group.name.toLowerCase())).size !== count;
+  const disabled = !count || !!stale || duplicate || chosen.some(row => row.disabled) || board.locked(add);
   const sessions = groups.reduce((sum, group) => sum + group.sessions.length, 0);
+  const detail = t("scan.confirmAll", { count, sessions: t("projectList.conversations", { count: sessions }) });
+  const warning = duplicate && <small className="cc-warn" role="status">{t("start.taken")}</small>;
+  if (!selected) {
+    return (
+      <>
+        {warning}
+        <button type="button" className="cc-sub" onClick={() => select(new Set())}>
+          <ListChecks size={16} />
+          {t("scan.select")}
+        </button>
+        <Confirm
+          key={JSON.stringify([add, minNewSessions, disabled])}
+          label={t("scan.addAll")}
+          detail={detail}
+          disabled={disabled}
+          onConfirm={() => void board.mutate(add)}
+        />
+      </>
+    );
+  }
+  const dismiss = { op: "dismissSuggestions", generation, names: chosen.map(row => row.idea.name) } as const;
+  const canDismiss = board.snapshot.canDismissMultipleSuggestions === true;
+  const cannotDismiss = !count || !canDismiss || !!stale || chosen.some(row => row.stale) || !board.writable || board.locked(dismiss);
+  const all = count === rows.length;
+  if (ask) {
+    const deleting = ask === "delete";
+    return (
+      <div className="cc-row">
+        <span>{deleting ? t("scan.confirmDismiss", { count }) : detail}</span>
+        <button
+          type="button"
+          className={deleting ? "cc-sub cc-delete-ideas" : "cc-primary"}
+          disabled={discovery.verifying || (deleting ? cannotDismiss : disabled)}
+          onClick={async () => {
+            setAsk(undefined);
+            const receipt = await board.mutate(deleting ? dismiss : add);
+            if (receipt?.status === "saved")
+              select();
+          }}
+        >
+          {t("confirm", { label: t(deleting ? "scan.dismissSelected" : "scan.addSelected") })}
+        </button>
+        <button type="button" onClick={() => setAsk(undefined)}>{t("cancel")}</button>
+      </div>
+    );
+  }
   return (
     <>
-      {duplicate && <small className="cc-warn" role="status">{t("start.taken")}</small>}
-      <Confirm
-        key={JSON.stringify([change, discovery.data.minNewSessions, disabled])}
-        label={t("scan.addAll")}
-        detail={t("scan.confirmAll", { count: groups.length, sessions: t("projectList.conversations", { count: sessions }) })}
-        disabled={disabled}
-        onConfirm={() => void board.mutate(change)}
-      />
+      {warning}
+      <small role="status">{t("scan.selected", { count })}</small>
+      <button type="button" disabled={board.busy} onClick={() => select(new Set(all ? [] : rows.map(row => row.key)))}>{t(all ? "scan.clearSelection" : "scan.selectAll")}</button>
+      {canDismiss && <button type="button" className="cc-sub cc-delete-ideas" disabled={cannotDismiss || discovery.verifying} onClick={() => setAsk("delete")}>{t("scan.dismissSelected")}</button>}
+      <button type="button" className="cc-primary" disabled={disabled || discovery.verifying} onClick={() => setAsk("add")}>{t("scan.addSelected")}</button>
+      <button type="button" disabled={board.busy} onClick={() => select()}>{t("cancel")}</button>
     </>
   );
 }
@@ -246,10 +310,34 @@ export function ProjectIdeas({ desk, ideas }: { desk: Desk; ideas: Idea[] }) {
   const { discovery } = desk;
   const [open, setOpen] = useState("");
   const [drafts, setDrafts] = useState(() => new Map<string, Draft>());
+  const [selected, setSelected] = useState<Set<string>>();
   const rows = ideas.map(idea => review(desk, idea, drafts));
+  const selecting = !!selected && !!rows.length && rows.every(row => row.versioned);
+  function toggle(key: string) {
+    if (!selecting) {
+      setOpen(open === key ? "" : key);
+      return;
+    }
+    const next = new Set(selected);
+    if (next.has(key))
+      next.delete(key);
+    else
+      next.add(key);
+    setSelected(next);
+  }
   return (
     <>
-      {discovery && <DiscoverySummary discovery={discovery}><AddAll desk={desk} rows={rows} /></DiscoverySummary>}
+      {discovery && (
+        <DiscoverySummary discovery={discovery} selecting={selecting}>
+          <BulkActions
+            key={selecting ? JSON.stringify(rows.filter(row => selected.has(row.key)).map(row => row.key)) : "all"}
+            desk={desk}
+            rows={rows}
+            selected={selected}
+            select={setSelected}
+          />
+        </DiscoverySummary>
+      )}
       {!!rows.length && !discovery?.failed && (!discovery || discovery.data.state === "ready") && (
         <section className="cc-ideas" hidden={discovery?.loading}>
           {!discovery && (
@@ -266,7 +354,8 @@ export function ProjectIdeas({ desk, ideas }: { desk: Desk; ideas: Idea[] }) {
                 row={row}
                 edit={draft => setDrafts(new Map(drafts).set(row.key, draft))}
                 expanded={open === row.key}
-                toggle={() => setOpen(open === row.key ? "" : row.key)}
+                checked={selecting ? selected.has(row.key) : undefined}
+                toggle={() => toggle(row.key)}
               />
             ))}
           </div>

@@ -1,6 +1,6 @@
 import type { CouncilEntry, CouncilPreview, CouncilVersion } from "@future-os/remote-protocol";
 import type { Desk } from "./navigation";
-import { Ellipsis, Quote } from "lucide-react";
+import { Ellipsis, Quote, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
@@ -17,6 +17,7 @@ import { WorkControl } from "./WorkControl";
 export function ResultPage({ desk, entry, options }: { desk: Desk; entry: CouncilEntry; options: boolean }) {
   const { t } = useTranslation("council");
   const [open, setOpen] = useState(options);
+  const [confirm, setConfirm] = useState(false);
   const [editSlot, setEditSlot] = useState<HTMLDivElement | null>(null);
   const [tools, setTools] = useState<HTMLDivElement | null>(null);
   const toggleRef = useRef<HTMLButtonElement>(null);
@@ -25,12 +26,15 @@ export function ResultPage({ desk, entry, options }: { desk: Desk; entry: Counci
     if (!open)
       return;
     function dismiss(event: PointerEvent) {
-      if (event.target instanceof Node && !panelRef.current?.contains(event.target) && !toggleRef.current?.contains(event.target))
+      if (event.target instanceof Node && !panelRef.current?.contains(event.target) && !toggleRef.current?.contains(event.target)) {
+        setConfirm(false);
         setOpen(false);
+      }
     }
     function escape(event: KeyboardEvent) {
       if (event.key === "Escape" && !event.isComposing && !document.querySelector("[aria-modal=\"true\"]")) {
         event.stopPropagation();
+        setConfirm(false);
         setOpen(false);
         toggleRef.current?.focus();
       }
@@ -43,12 +47,23 @@ export function ResultPage({ desk, entry, options }: { desk: Desk; entry: Counci
     };
   }, [open]);
   const stale = !currentEntry(entry, desk.board.snapshot);
+  const removeDisabled = stale || !desk.board.writable || desk.board.busy || ["pending", "unknown"].includes(entry.status);
   return (
     <>
       <div className="cc-row cc-result-title">
         <h1 className="cc-grow" dir="auto">{entry.title}</h1>
         <div className="cc-result-edit" ref={setEditSlot} />
-        <button ref={toggleRef} type="button" className="cc-result-toggle" aria-label={t("resultOptions", { title: entry.title })} aria-expanded={open} onClick={() => setOpen(!open)}>
+        <button
+          ref={toggleRef}
+          type="button"
+          className="cc-result-toggle"
+          aria-label={t("resultOptions", { title: entry.title })}
+          aria-expanded={open}
+          onClick={() => {
+            setConfirm(false);
+            setOpen(!open);
+          }}
+        >
           <Ellipsis size={20} />
         </button>
         <div className="cc-result-options" hidden={!open} ref={panelRef}>
@@ -60,6 +75,35 @@ export function ResultPage({ desk, entry, options }: { desk: Desk; entry: Counci
               </button>
             )}
             <div className="cc-stack" ref={setTools} />
+            {confirm
+              ? (
+                  <div className="cc-stack cc-delete-confirm" role="group" aria-label={t("deleteResult")}>
+                    <small>{t("deleteResultHint", { host: desk.board.host })}</small>
+                    <div className="cc-row">
+                      <button
+                        className="cc-primary"
+                        type="button"
+                        disabled={removeDisabled}
+                        onClick={async () => {
+                          const receipt = await desk.board.mutate({ op: "forgetEntry", id: entry.id, revision: entry.revision, projectId: entry.projectId ?? "" });
+                          if (receipt?.status === "saved")
+                            desk.back();
+                          else
+                            setConfirm(false);
+                        }}
+                      >
+                        {t("confirm", { label: t("deleteResult") })}
+                      </button>
+                      <button type="button" onClick={() => setConfirm(false)}>{t("cancel")}</button>
+                    </div>
+                  </div>
+                )
+              : (
+                  <button className="cc-delete" type="button" disabled={removeDisabled} onClick={() => setConfirm(true)}>
+                    <Trash2 size={15} />
+                    {t("deleteResult")}
+                  </button>
+                )}
           </div>
         </div>
       </div>

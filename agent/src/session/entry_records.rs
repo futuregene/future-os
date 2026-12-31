@@ -218,6 +218,14 @@ pub(crate) fn insert_entry_record(
         }
         let metadata = content.as_ref().map(Value::to_string);
         db.execute(SESSION_METADATA, params![&stored_session, metadata])?;
+        if let Some(cost) = content
+            .as_ref()
+            .and_then(|value| value.get("total_cost"))
+            .and_then(Value::as_f64)
+            .filter(|cost| cost.is_finite() && *cost >= 0.0)
+        {
+            crate::session::usage_ledger::record_session_cost(db, &stored_session, cost)?;
+        }
     }
     if kind == "model_change" {
         if let Some(model) = content

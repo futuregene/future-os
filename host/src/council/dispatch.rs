@@ -195,7 +195,8 @@ fn admit_request(
         if req["op"] != "submit" || text.trim().is_empty() {
             return Err(INVALID.into());
         }
-        if !standalone && project.is_none() && session.is_none() {
+        let from_global = !standalone && project.is_none() && session.is_none();
+        if from_global {
             let name = text
                 .trim()
                 .lines()
@@ -239,6 +240,13 @@ fn admit_request(
         let entry = field(&saved, "entryId")?;
         receipt["entryId"] = entry.into();
         chat::remember(tx, req, entry)?;
+        if from_global {
+            tx.execute(
+                "INSERT INTO council_chat_global_work(work) VALUES(?)",
+                [entry],
+            )
+            .map_err(storage)?;
+        }
         watch::handoff(tx, entry, field(req, "phase")?, now())?;
         control::register(tx, entry, req)?;
         if let Some(pid) = project.as_deref() {

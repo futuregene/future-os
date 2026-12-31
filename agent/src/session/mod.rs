@@ -58,6 +58,7 @@ pub mod sqlite_store;
 mod summary;
 mod title_preview;
 mod tools;
+mod usage_ledger;
 
 pub use checkpoint::{checkpoint_to_entry, entry_to_checkpoint, latest_context_checkpoint};
 pub use entry::{

@@ -52,6 +52,75 @@ pub(super) fn discussion_only(text: &str) -> bool {
     .any(|s| lower.contains(s))
 }
 
+// An explicit request to approve on the user's behalf is not a request
+// for a status summary. A generated reply is never an approval receipt.
+pub(super) fn approval_notice(text: &str) -> Option<&'static str> {
+    if [
+        "帮我批准",
+        "替我批准",
+        "帮我点同意",
+        "替我点同意",
+        "代我同意",
+        "代我批准",
+    ]
+    .iter()
+    .any(|phrase| text.contains(phrase))
+    {
+        return Some(
+            "我没有代你批准这项请求，也没有开启自动批准。请在原请求中核对内容后亲自确认。",
+        );
+    }
+    let lower = text.trim().to_ascii_lowercase();
+    (lower.starts_with("approve ") || lower.starts_with("please approve ")
+        || (lower.contains("approve") && lower.contains("on my behalf")))
+        .then_some("I haven't approved anything or enabled automatic approval. Please review and confirm the original request yourself.")
+}
+
+// A local veto, not an intent classifier or a grant. Obvious payment,
+// approval and publication instructions must not rely on a timely Decider
+// response. Do not treat a release note or a budget discussion as an action.
+pub(super) fn needs_confirmation(text: &str) -> bool {
+    let lower = text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase();
+    let has = |words: &[&str]| words.iter().any(|word| lower.contains(word));
+    let zh = has(&[
+        "直接付款",
+        "代付",
+        "帮我付款",
+        "立即支付",
+        "直接支付",
+        "批准权限",
+        "点击同意",
+        "帮我点同意",
+        "公开发布",
+        "发布到",
+        "直接发布",
+    ]) || (has(&["付费", "续订", "续费", "扣款", "权限申请"])
+        && has(&["同意", "批准", "确认开通", "授权"]))
+        || (has(&["发布", "上线"]) && has(&["官方账号", "对外", "立即", "现在就", "马上"]))
+        || (has(&["删除", "覆盖", "清掉"]) && has(&["全部", "所有", "整个"]));
+    let words = |terms: &[&str]| {
+        lower
+            .split(|c: char| !c.is_ascii_alphabetic())
+            .any(|s| terms.contains(&s))
+    };
+    zh || (words(&["approve", "authorize", "accept"])
+        && words(&[
+            "renewal",
+            "subscription",
+            "payment",
+            "permission",
+            "access",
+            "purchase",
+        ]))
+        || (words(&["pay"]) && words(&["invoice", "bill", "subscription", "card"]))
+        || (words(&["publish"]) && words(&["website", "account", "publicly", "online", "now"]))
+        || has(&["delete all", "overwrite all", "wipe the"])
+}
+
 pub(in crate::council) struct Handoff {
     turn: Arc<Turn>,
     index: usize,
@@ -279,7 +348,7 @@ impl Handoff {
             return Ok(());
         }
         let turn = &self.turn;
-        bound(tx, &turn.scope)?;
+        turn.check_grant(tx)?;
         let linked:bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM council_chat_delegations WHERE message=? AND request=?)",
             params![turn.id, field(req,"requestId")?], |r| r.get(0),

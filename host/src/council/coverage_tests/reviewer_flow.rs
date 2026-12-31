@@ -3,6 +3,7 @@ use super::*;
 use future_agent::rpc::council::READ_ONLY_V2;
 use tokio::sync::oneshot;
 
+mod lead;
 const SHORT:&str="```futureos-choice\ntitle: 报告要写多详细？\ncontext: 只调整详略程度。\nmode: single\noption: short | 简短\noption: detailed | 详细\n```";
 const PATH: &str = "/api/v1/chat/completions";
 
@@ -40,20 +41,32 @@ impl Case {
         let scope = field(&status, "scopeId").unwrap().to_string();
         let mock = mock_agent();
         session(&mock);
-        let on = enable(&scope).await;
-        assert_eq!(on["reviewPolicy"]["mode"], "off");
+        let bundled = mode == "bundled";
+        if bundled {
+            send(
+                &scope,
+                json!({"op":"enable","enabled":true,"requestId":"on","automationDefaults":true}),
+            )
+            .await
+            .unwrap();
+        } else {
+            let on = enable(&scope).await;
+            assert_eq!(on["reviewPolicy"]["mode"], "off");
+        }
         let pid = project(&scope).await;
         send(&scope,json!({"op":"phaseParticipation","phase":"plan","projectId":pid,"revision":0,"participation":participation,"requestId":"pref"})).await.unwrap();
-        let mut policy = json!({"op":"setReviewPolicy","requestId":"on-review","mode":mode,"revision":1,"model":"future/test","projectId":pid,"dailyLimit":3,"learn":learn});
-        if global {
-            policy["global"] = true.into();
-            policy["projectId"] = "".into();
+        if !bundled {
+            let mut policy = json!({"op":"setReviewPolicy","requestId":"on-review","mode":mode,"revision":1,"model":"future/test","projectId":pid,"dailyLimit":3,"learn":learn});
+            if global {
+                policy["global"] = true.into();
+                policy["projectId"] = "".into();
+            }
+            let saved = send(&scope, policy.clone()).await.unwrap();
+            assert_eq!(saved["reviewPolicy"]["mode"], mode);
+            assert_eq!(saved["reviewPolicy"]["supportsGlobal"], true);
+            assert_eq!(saved["reviewPolicy"]["global"], global);
+            assert_eq!(saved["reviewPolicy"]["projectId"], policy["projectId"]);
         }
-        let saved = send(&scope, policy.clone()).await.unwrap();
-        assert_eq!(saved["reviewPolicy"]["mode"], mode);
-        assert_eq!(saved["reviewPolicy"]["supportsGlobal"], true);
-        assert_eq!(saved["reviewPolicy"]["global"], global);
-        assert_eq!(saved["reviewPolicy"]["projectId"], policy["projectId"]);
         assert_eq!(server.requests().len(), 1);
         let mut req = seen(&scope, submit("begin")).await;
         req["intent"] = "delegate".into();
@@ -763,4 +776,55 @@ async fn optional_semantic_advice_compares_real_choices_but_never_acts_on_a_reph
     let decided = accept(&c.mock, &c.scope, answer).await;
     assert_eq!(decided["briefReviews"][0]["shadow"], "different");
     assert_eq!(decided["reviewPolicy"]["examples"], 0);
+}
+
+#[tokio::test]
+async fn bundled_reviewer_recovers_before_spending_without_reenrolling_work() {
+    let _home = TestHome::new("review-bundle-recovery");
+    let c = Case::new("bundled", "delegate").await;
+    c.offer(ORDER);
+    // Simulate a pre-marker grant with a now-retired host-picked model.
+    c.db()
+        .execute_batch(
+            "DELETE FROM council_review_managed;
+        UPDATE council_review_policy SET model='future/gpt-6.3-astra';",
+        )
+        .unwrap();
+    c.mock.default_data(
+        "list_models",
+        json!({"models":[],"defaultModel":"future/test","isScoped":false}),
+    );
+    c.tick().await.unwrap();
+    assert_eq!(c.view()["reviewPolicy"]["today"], 0);
+    assert_eq!(c.server.requests().len(), 1);
+    let models = ["decider", "image-generator", "deepseek-flash"].map(|id| {
+        json!({
+            "provider":"future", "id":id, "label":"Example", "supportsImages":false,
+            "thinkingLevel":"default", "contextWindow":1000, "isDefault":false, "recommended":false
+        })
+    });
+    c.mock.default_data(
+        "list_models",
+        json!({"models":models,"defaultModel":"future/decider","isScoped":false}),
+    );
+    let unavailable = send(&c.scope, json!({"op":"snapshot"})).await.unwrap();
+    assert_eq!(unavailable["reviewPolicy"]["model"], "");
+    c.tick().await.unwrap();
+    assert_eq!(c.view()["reviewPolicy"]["today"], 0);
+    c.mock.default_data(
+        "list_models",
+        json!({"models":models,"defaultModel":"future/deepseek-flash","isScoped":false}),
+    );
+    let view = send(&c.scope, json!({"op":"snapshot"})).await.unwrap();
+    assert_eq!(view["reviewPolicy"]["model"], "future/deepseek-flash");
+    c.execution(0.99);
+    c.tick().await.unwrap();
+    let view = c.view();
+    assert_eq!(view["reviewPolicy"]["revision"], 2);
+    assert_eq!(view["reviewPolicy"]["today"], 1);
+    assert_eq!(view["briefReviews"][0]["status"], "queued");
+    assert_eq!(view["briefReviews"][0]["model"], "future/deepseek-flash");
+    assert_eq!(c.server.requests().len(), 2);
+    assert!(c.server.requests()[1].2.contains("deepseek-flash"));
+    sign_out().await;
 }

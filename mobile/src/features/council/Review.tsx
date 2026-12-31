@@ -16,8 +16,8 @@ const modes = (w: Words) => ({
   off: w("关闭", "Off"), draft: w("只建议", "Suggest only"), auto: w("有限代答", "Limited auto-reply"),
   execute: w("自动批复并执行", "Auto-reply and execute"),
 });
-const toolUse = (w: Words) => w("批复后，原会话自动接着做。它能用工具、改文件，但只用工作区已有权限，不提升权限。",
-  "The original conversation will resume the task automatically. It can use tools and edit files with existing workspace permissions only, with no extra permissions.");
+const toolUse = (w: Words) => w("批复后，原会话自动接着做。它能用工具、改文件，沿用原会话已有权限（新建执行会话默认完全访问），不提升权限。",
+  "The original conversation will resume the task automatically. It can use tools and edit files with existing session permissions (full access by default for new workers), with no extra permissions.");
 const learning = (w: Words, learn: boolean) => learn ? w("学习偏好：开", "Learn preferences: on") : w("学习偏好：关", "Learn preferences: off");
 const projectName = (c: Controls, id: string) => c.data.projects.find(p => p.id === id)?.name ?? id;
 const clearCounts = (w: Words) => w("关闭学习或审阅会清除已记录的偏好。", "Turning off learning or review clears saved preferences.");

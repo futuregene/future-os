@@ -6,6 +6,7 @@ use rusqlite::{params, OptionalExtension};
 use uuid::Uuid;
 
 mod bot;
+pub(super) use bot::{future_body, resolve, tool_free_completion};
 mod context;
 mod handoff;
 mod quick;
@@ -59,7 +60,7 @@ pub(super) async fn history(who: &Account, req: Value, local: bool) -> Result<Va
     Ok(result)
 }
 
-fn settings(db: &Connection) -> Result<(String, i64)> {
+pub(super) fn settings(db: &Connection) -> Result<(String, i64)> {
     db.query_row(
         "SELECT model,revision FROM council_chat_settings WHERE singleton=1",
         [],
@@ -82,6 +83,8 @@ pub(super) fn configure(tx: &Transaction<'_>, req: &Value) -> Result<Value> {
     if tx.execute("UPDATE council_chat_settings SET model=?,revision=revision+1 WHERE singleton=1 AND revision=?",params![model,revision]).map_err(storage)? != 1 {
         return Err(CONFLICT.into());
     }
+    // Fence in-flight and queued managed votes, including A -> B -> A.
+    reviewer::stop_managed(tx)?;
     Ok(json!({"status":"saved","requestId":req["requestId"]}))
 }
 
@@ -99,6 +102,7 @@ pub(super) struct Turn {
     input: Value,
     refs: Value,
     prior: Option<String>,
+    decider_revision: Option<i64>,
 }
 
 pub(super) enum Route {
@@ -223,24 +227,52 @@ pub(super) async fn send(who: &Account, req: Value) -> Result<(Value, Option<Tur
            VALUES(?1,'user',?2,?3,?4,1,?5,'[]','pending',?6)",params![id,text,at,project,refs.to_string(),request]).map_err(storage)?;
         let receipt=json!({"status":"saved","entryId":id,"requestId":request});
         ledger::settle(tx,&receipt)?;
-        let automatic = req["automatic"] == true && !handoff::discussion_only(&text)
-            && !review.as_ref().is_some_and(|r| r["mode"] == "ask");
+        let clarification = if req["routing"] == true && review.is_none() {
+            scheduler::clarification(tx, &id)?
+        } else { None };
+        let actionable = req["automatic"] == true && !handoff::discussion_only(&text);
+        let notice = if actionable && review.is_none() {
+            handoff::approval_notice(&text)
+        } else { None };
+        let automatic = actionable && notice.is_none() && !handoff::needs_confirmation(&text)
+            && !clarification.as_deref().is_some_and(handoff::needs_confirmation)
+            && !review.as_ref().is_some_and(|r| r["mode"] == "ask" || r["notes"].as_array().is_some_and(|notes| {
+                notes.iter().any(|note| note["comment"].as_str().is_some_and(handoff::needs_confirmation))
+            }));
         let mut input=json!({"id":id,"text":text,"quotes":quotes,"recent":recent,"automatic":automatic,"fixedProject":project.is_some()});
+        if let Some(notice) = notice {
+            input["approvalNotice"] = notice.into();
+        }
         if req["routing"] == true {
             input["routing"] = true.into();
             if let Some(review) = review {
                 input["review"] = review;
-            } else if let Some(old) = scheduler::clarification(tx, &id)? {
+            } else if let Some(old) = clarification {
                 input["clarification"] = old.into();
             }
         }
-        Ok((receipt,Some(Turn { id, model, revision, follow_default, epoch:page_epoch(tx)?, project, scope, input, refs, prior:None })))
+        // Pin the opt-in at submission. A later snapshot must not opt an old
+        // draft, a local provider or an explicit read-only turn into a paid call.
+        let decider_revision = if input["routing"] == true && automatic && reviewer::allowed_model(&model)
+            && refs == json!([]) && input.get("review").is_none() && input.get("clarification").is_none()
+            && scheduler::eligible_text(&text) {
+            consent(tx)?
+        } else { None };
+        Ok((receipt,Some(Turn { id, model, revision, follow_default, epoch:page_epoch(tx)?, project, scope, input, refs, prior:None, decider_revision })))
     })).await
 }
 
 impl Turn {
-    fn check(&self, db: &Connection) -> Result<()> {
+    fn check_grant(&self, db: &Connection) -> Result<()> {
         bound(db, &self.scope)?;
+        if self.decider_revision.is_some() && self.decider_revision != consent(db)? {
+            return Err(EXPIRED.into());
+        }
+        Ok(())
+    }
+
+    fn check(&self, db: &Connection) -> Result<()> {
+        self.check_grant(db)?;
         if settings(db)?.1 != self.revision || page_epoch(db)? != self.epoch {
             return Err(EXPIRED.into());
         }
@@ -295,7 +327,9 @@ pub(super) fn launch(who: Account, mut turn: Turn, view: Option<&Value>) {
         let started = std::time::Instant::now();
         let mut stage = "model";
         let mut clarifying = false;
-        let mut result = if routing {
+        let mut result = if let Some(notice) = turn.input["approvalNotice"].as_str() {
+            Ok(Ok(bot::Outcome::Reply(notice.to_owned(), vec![])))
+        } else if routing {
             use scheduler::Decision;
             let decision = tokio::time::timeout(
                 Duration::from_secs(120),
@@ -308,6 +342,9 @@ pub(super) fn launch(who: Account, mut turn: Turn, view: Option<&Value>) {
                 Ok(Ok(Decision::Answer(text, clarify))) => {
                     clarifying = clarify;
                     Ok(Ok(bot::Outcome::Reply(text, vec![])))
+                }
+                Ok(Ok(Decision::QuickLookup)) => {
+                    Ok(Ok(bot::Outcome::Start(0, bot::Mode::Quick, None)))
                 }
                 Ok(Ok(Decision::Dispatch(route, resume))) => {
                     stage = "handoff";

@@ -172,14 +172,14 @@ export function Card({ children, onPress, label, value, surface }: PropsWithChil
   return onPress ? <Pressable accessibilityLabel={label} accessibilityValue={value ? { text: value } : undefined} accessibilityRole="button" onPress={onPress} style={({ pressed }) => [s.panel, surface, pressed && s.pressed]}>{children}</Pressable>
     : <View style={s.panel}>{children}</View>;
 }
-export function Pick({ title, value, options, onSelect, disabled, onOpenChange }: {
-  title: string; value: string; options: SelectionSheetOption[]; onSelect(value: string): void; disabled?: boolean; onOpenChange?(open: boolean): void;
+export function Pick({ title, value, options, onSelect, disabled, onOpenChange, spaced }: {
+  title: string; value: string; options: SelectionSheetOption[]; onSelect(value: string): void; disabled?: boolean; onOpenChange?(open: boolean): void; spaced?: boolean;
 }) {
   const w = useWords(); const s = useStyles(); const c = useInk();
   const [open, setOpen] = useState(false);
   const setVisible = (next: boolean) => { setOpen(next); onOpenChange?.(next); };
   const label = options.find(o => o.value === value)?.label ?? (value || w("请选择", "Choose"));
-  return <View><Text style={s.hint}>{title}</Text>
+  return <View style={spaced && s.group}><Text style={s.hint}>{title}</Text>
     <Pressable accessibilityRole="button" accessibilityLabel={`${title} · ${label}`} disabled={disabled} onPress={() => setVisible(true)} style={[s.field, s.row, disabled && s.disabled]}>
       <Text style={[s.text, s.fill]}>{label}</Text><ChevronDown size={18} color={c.accent} />
     </Pressable>

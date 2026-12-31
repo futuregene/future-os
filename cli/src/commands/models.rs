@@ -129,6 +129,9 @@ const FUTURE_PROVIDER: &str = "future";
 
 /// `models(args)`.
 pub async fn models(args: &[String], out: &Output) -> Result<(), String> {
+    if args.first().is_some_and(|arg| arg == "serve") {
+        return super::model_api::serve(&args[1..], out).await;
+    }
     // `const jsonFlag = args.includes("--json");`
     let json_flag = args.iter().any(|a| a == "--json");
     // `const nonFlags = args.filter(a => !a.startsWith("--"));`

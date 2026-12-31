@@ -4,7 +4,11 @@ use super::*;
 
 const STALE: &str = "COUNCIL_STALE";
 
-pub(super) fn dismiss(tx: &Transaction<'_>, generation: &str, name: &str) -> Result<()> {
+pub(super) fn dismiss(
+    tx: &Transaction<'_>,
+    generation: &str,
+    subjects: &HashSet<String>,
+) -> Result<()> {
     let ready: bool = tx
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM council_discovery WHERE state='ready' AND generation=?)",
@@ -12,7 +16,8 @@ pub(super) fn dismiss(tx: &Transaction<'_>, generation: &str, name: &str) -> Res
             |r| r.get(0),
         )
         .map_err(storage)?;
-    if !ready || !prune(tx, Some(name), &HashSet::new())? {
+    // A missing subject rejects the transaction, including any earlier matches.
+    if !ready || prune(tx, subjects, &HashSet::new())? != subjects.len() {
         return Err(STALE.into());
     }
     Ok(())
@@ -44,13 +49,20 @@ pub(super) fn unlink(
         })
         .map_err(storage)?;
     if ready {
-        prune(tx, subject, members)?;
+        let subjects = subject
+            .into_iter()
+            .map(|s| s.trim().to_lowercase())
+            .collect();
+        prune(tx, &subjects, members)?;
     }
     Ok(())
 }
 
-fn prune(tx: &Transaction<'_>, subject: Option<&str>, unlinked: &HashSet<&str>) -> Result<bool> {
-    let key = subject.map(|s| s.trim().to_lowercase());
+fn prune(
+    tx: &Transaction<'_>,
+    subjects: &HashSet<String>,
+    unlinked: &HashSet<&str>,
+) -> Result<usize> {
     let mut select = tx
         .prepare("SELECT position,name,members FROM council_suggestions ORDER BY position")
         .map_err(storage)?;
@@ -71,20 +83,17 @@ fn prune(tx: &Transaction<'_>, subject: Option<&str>, unlinked: &HashSet<&str>) 
          SELECT ?1 WHERE NOT EXISTS(SELECT 1 FROM council_memberships WHERE session_id=?1)",
         )
         .map_err(storage)?;
-    let mut matched = false;
+    let mut matched = HashSet::new();
     let mut changed = false;
     let mut count = 0i64;
     for (pos, name, raw) in rows {
         let mut members: Vec<(String, String)> = serde_json::from_str(&raw).map_err(|_| STORAGE)?;
-        if key
-            .as_ref()
-            .is_some_and(|k| *k == name.trim().to_lowercase())
-        {
+        if let Some(key) = subjects.get(&name.trim().to_lowercase()) {
             for (id, _) in &members {
                 ignore.execute([id]).map_err(storage)?;
             }
             members.clear();
-            matched = true;
+            matched.insert(key);
         } else {
             // A group may have been renamed on confirmation. Keep unrelated
             // members, but remove even the old confirmation index for each ID.
@@ -135,7 +144,7 @@ fn prune(tx: &Transaction<'_>, subject: Option<&str>, unlinked: &HashSet<&str>) 
     if changed {
         replace_generation(tx, count)?;
     }
-    Ok(matched)
+    Ok(matched.len())
 }
 
 fn replace_generation(tx: &Transaction<'_>, count: i64) -> Result<()> {

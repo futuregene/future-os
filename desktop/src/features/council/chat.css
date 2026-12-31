@@ -14,11 +14,11 @@
 .cc .cc-chat-meta { gap: .65rem; font-size: .75rem; color: var(--cc-mid); margin-bottom: .28rem; }
 .cc .cc-chat-meta b { color: var(--cc-ink); font-weight: 600; font-size: .82rem; }
 .cc .cc-chat-meta button { min-height: 1.35rem; gap: .22rem; }
-.cc .cc-chat-message > p { color: var(--cc-ink); font-size: .96rem; line-height: 1.72; }
+.cc .cc-chat-message > .cc-chat-body { color: var(--cc-ink); font-size: .96rem; line-height: 1.72; }
 .cc-chat-message[data-role="user"] { margin-left: auto; }
 .cc-chat-message[data-role="user"] .cc-chat-meta { justify-content: end; }
 .cc-chat-message[data-role="user"] > small { text-align: right; margin-top: .22rem; }
-.cc .cc-chat-message[data-role="user"] > p { width: fit-content; max-width: 100%; margin-left: auto; background: var(--color-surface-selected); padding: .6rem 1rem; border-radius: 1rem .2rem 1rem 1rem; }
+.cc .cc-chat-message[data-role="user"] > .cc-chat-body { width: fit-content; max-width: 100%; margin-left: auto; background: var(--color-surface-selected); padding: .6rem 1rem; border-radius: 1rem .2rem 1rem 1rem; }
 .cc .cc-chat-message .cc-chat-reply, .cc .cc-chat-ref { justify-content: start; color: var(--cc-mid); font-size: .8rem; max-width: min(100%, 30rem); min-height: 1.65rem; margin-bottom: .28rem; }
 .cc .cc-chat-ref { display: flex; padding: .3rem .6rem; background: var(--cc-paper); border-left: 2px solid var(--cc-jade); border-radius: 0 .55rem .55rem 0; }
 .cc .cc-chat-message :is(.cc-chat-reply, .cc-chat-ref):hover { color: var(--cc-jade); }
