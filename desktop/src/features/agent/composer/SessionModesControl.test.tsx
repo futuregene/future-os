@@ -73,17 +73,18 @@ async function openMenu() {
   await act(async () => trigger().click());
 }
 
-it("offers collaboration before Computer Use and no Persistent Mode entry", async () => {
+it("offers Computer Use without collaboration or a Persistent Mode entry on a test build", async () => {
   await render();
   const group = container.querySelector("[data-testid='session-modes']")!;
   expect(group.querySelectorAll("button[aria-haspopup='menu']")).toHaveLength(1);
   expect(group.querySelector("button[role='switch']")).toBeNull();
   await openMenu();
   expect(container.textContent).toContain("会话模式");
-  expect(container.querySelectorAll("button[role='switch']")).toHaveLength(2);
-  expect(container.querySelector("[role=switch]")?.textContent).toContain("多智能体协作");
-  expect(container.textContent).toContain("Computer Use");
+  expect(container.querySelectorAll("button[role='switch']")).toHaveLength(1);
+  expect(container.querySelector("[role=switch]")?.textContent).toContain("Computer Use");
+  expect(container.textContent).not.toContain("多智能体协作");
   expect(container.textContent).not.toContain("持续执行");
+  expect(invoke.mock.calls.filter(([command]) => command === "session_multi_agent")).toHaveLength(0);
   expect(invoke.mock.calls.filter(([command]) => command === "persistent_get")).toHaveLength(0);
   expect(invoke.mock.calls.filter(([command]) => command === "persistent_control")).toHaveLength(0);
 });
@@ -123,22 +124,18 @@ it("turns Computer Use on explicitly from the menu and keeps it open", async () 
   expect(setCua).toHaveBeenCalledWith("set_session_computer_use", { sessionId: "s1", enabled: true });
   expect(toggle.getAttribute("aria-checked")).toBe("true");
   expect(container.textContent).toContain("已开启");
-  expect(container.querySelectorAll("button[role='switch']")).toHaveLength(2);
+  expect(container.querySelectorAll("button[role='switch']")).toHaveLength(1);
 });
 
 it("hides the Computer Use switch while the global Computer Use setting is off", async () => {
   await render({ cua: { enabled: true, globalEnabled: false, effective: false } });
-  await openMenu();
-  expect(container.textContent).not.toContain("Computer Use");
-  expect(container.textContent).toContain("多智能体协作");
+  expect(container.querySelector("[data-testid='session-modes']")).toBeNull();
   expect(invoke.mock.calls.filter(([command]) => command === "get_session_computer_use")).toHaveLength(1);
 });
 
 it("hides the Computer Use switch when the model does not accept images", async () => {
   await render({ cua: { enabled: true, globalEnabled: true, effective: true, modelSupportsImages: false } });
-  await openMenu();
-  expect(container.textContent).not.toContain("Computer Use");
-  expect(container.textContent).toContain("多智能体协作");
+  expect(container.querySelector("[data-testid='session-modes']")).toBeNull();
 });
 
 it("updates Computer Use from events without polling", async () => {
@@ -236,7 +233,7 @@ describe("new conversation draft mode", () => {
   it("toggles the draft opt-in instead of a session", async () => {
     const { onChange } = await renderDraft();
     await openMenu();
-    expect(container.querySelectorAll("button[role='switch']")).toHaveLength(2);
+    expect(container.querySelectorAll("button[role='switch']")).toHaveLength(1);
     const toggle = container.querySelector<HTMLButtonElement>("button[role='switch'][aria-label*='Computer Use']")!;
     expect(toggle.getAttribute("aria-checked")).toBe("false");
     await act(async () => toggle.click());
@@ -251,16 +248,14 @@ describe("new conversation draft mode", () => {
 
   it("hides the draft switch while the master switch is off", async () => {
     await renderDraft({ globalEnabled: false });
-    await openMenu();
-    expect(container.textContent).not.toContain("Computer Use");
-    expect(container.textContent).toContain("多智能体协作");
+    expect(container.querySelector("[data-testid='session-modes']")).toBeNull();
   });
 
   it("withdraws the first-send opt-in when switching to a text-only model", async () => {
     const { onChange, rerender } = await renderDraft({ enabled: true });
     expect(onChange).not.toHaveBeenCalled();
     await rerender({ modelSupportsImages: false });
-    expect(trigger().getAttribute("aria-label")).not.toContain("Computer Use");
+    expect(container.querySelector("[data-testid='session-modes']")).toBeNull();
     expect(onChange).toHaveBeenCalledWith(false);
   });
 
@@ -276,17 +271,15 @@ describe("new conversation draft mode", () => {
     await act(async () => {
       window.dispatchEvent(new CustomEvent("future:computer-use-changed", { detail: { enabled: false } }));
     });
-    expect(trigger().getAttribute("aria-label")).not.toContain("Computer Use");
+    expect(container.querySelector("[data-testid='session-modes']")).toBeNull();
     await act(async () => release({ enabled: true }));
-    expect(trigger().getAttribute("aria-label")).not.toContain("Computer Use");
+    expect(container.querySelector("[data-testid='session-modes']")).toBeNull();
     expect(onChange).toHaveBeenCalledWith(false);
   });
 
   it("hides the draft switch when the chosen model cannot see images", async () => {
     await renderDraft({ modelSupportsImages: false });
-    await openMenu();
-    expect(container.textContent).not.toContain("Computer Use");
-    expect(container.textContent).toContain("多智能体协作");
+    expect(container.querySelector("[data-testid='session-modes']")).toBeNull();
   });
 
   it("hides collaboration on a release build and withdraws a hidden draft opt-in", async () => {
@@ -315,14 +308,26 @@ describe("new conversation draft mode", () => {
   });
 });
 
-it("toggles collaboration without enabling Computer Use", async () => {
+it("never probes or withdraws collaboration on a test build", async () => {
   await render();
   await openMenu();
-  const [team, computer] = container.querySelectorAll<HTMLButtonElement>("[role=switch]");
-  for (const enabled of [true, false]) {
-    await act(async () => team!.click());
-    expect(invoke).toHaveBeenCalledWith("session_multi_agent", { sessionId: "s1", enabled });
-    expect(team!.getAttribute("aria-checked")).toBe(String(enabled));
-    expect(computer!.getAttribute("aria-checked")).toBe("false");
-  }
+  expect(container.textContent).not.toContain("多智能体协作");
+  expect(container.querySelectorAll("button[role='switch']")).toHaveLength(1);
+  expect(invoke.mock.calls.filter(([command]) => command === "session_multi_agent")).toHaveLength(0);
+
+  const onClear = vi.fn();
+  invoke.mockImplementation(async (command: string) => {
+    if (command === "get_computer_use_setting")
+      return { enabled: true };
+    throw new Error(`unexpected command ${command}`);
+  });
+  await act(async () => {
+    root.render(
+      <SessionModesControl
+        draft={{ enabled: false, modelSupportsImages: true, multiAgentEnabled: true, onChange: vi.fn(), onMultiAgentChange: onClear }}
+      />,
+    );
+    await Promise.resolve();
+  });
+  expect(onClear).toHaveBeenCalledWith(false);
 });

@@ -414,23 +414,24 @@ describe("settingsDialog dev-only environment tab", () => {
     ]);
   });
 
-  it("shows the Council page on a test build and hides it on a release build", () => {
+  it("hides the Council page on test and release builds", () => {
     const test = mount();
-    expect(navLabels(test.container)).toContain("Council");
-    act(() => navButton(test.container, "Council").click());
-    expect(header(test.container)).toBe("Council");
+    expect(navLabels(test.container)).not.toContain("Council");
 
     mocks.buildInfo = { version: "2.3.0", isRelease: true };
     const release = mount();
     expect(navLabels(release.container)).not.toContain("Council");
   });
 
-  it("falls back to Appearance when a release build opens the Council tab directly", () => {
-    mocks.buildInfo = { version: "2.3.0", isRelease: true };
-    const { container } = mount({ initialTab: "council" });
+  it("falls back to Appearance when opening the hidden Council tab directly", () => {
+    const test = mount({ initialTab: "council" });
+    expect(page(test.container)).toBe("appearance");
+    expect(header(test.container)).toBe("Appearance");
 
-    expect(page(container)).toBe("appearance");
-    expect(header(container)).toBe("Appearance");
+    mocks.buildInfo = { version: "2.3.0", isRelease: true };
+    const release = mount({ initialTab: "council" });
+    expect(page(release.container)).toBe("appearance");
+    expect(header(release.container)).toBe("Appearance");
   });
 
   it("shows the environment tab on a dev build without the community-edition switch", () => {

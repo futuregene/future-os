@@ -13,7 +13,7 @@ import { Policy } from "./Policy";
 import { deciderHistory, DeciderSwitch } from "./Decider";
 import { useCouncil } from "./useCouncil";
 import { routesWork, routingNotice } from "./chatWork";
-import { councilSupported } from "./availability";
+import { councilCapable } from "./availability";
 import { Action, Brand, Pick, useInk, useStyles, useWords } from "./ui";
 
 // The lightweight probe is the only passive request. Never persist a signed-in
@@ -22,7 +22,7 @@ type Status = Pick<CouncilSnapshot, "scopeId" | "enabled" | "signedIn" | "briefK
 export function useGate(desktopId: string) {
   const remote = useRemoteControls();
   const { councilRequest, desktopReadable, desktopOnline, desktopSettingsRevision } = remote;
-  const supported = councilSupported(remote.capabilities);
+  const supported = councilCapable(remote.capabilities);
   const desktop = remote.desktops.find(item => item.desktopId === desktopId);
   const target = computerLabel(remote.desktops, desktopId);
   const pairId = desktop?.pairId;

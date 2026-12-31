@@ -85,12 +85,13 @@ describe("settingsIndex", () => {
     }
   });
 
-  it("drops the test-build-only Council page from a release build's search", () => {
+  it("drops the held-back Council page from every build's search", () => {
     const translate = (key: string) => String(lookup(LOCALES.zh!, key));
     const label = translate("dialog.tabs.council");
     expect(label.length).toBeGreaterThan(0);
-    expect(searchSettings(translate, label, settingsEntriesForBuild(true)).map(hit => hit.tab)).toContain("council");
+    expect(searchSettings(translate, label, settingsEntriesForBuild(true)).map(hit => hit.tab)).not.toContain("council");
     expect(searchSettings(translate, label, settingsEntriesForBuild(false)).map(hit => hit.tab)).not.toContain("council");
+    expect(settingsEntriesForBuild(true).some(entry => entry.tab === "council")).toBe(false);
     expect(settingsEntriesForBuild(false).some(entry => entry.tab === "council")).toBe(false);
   });
 

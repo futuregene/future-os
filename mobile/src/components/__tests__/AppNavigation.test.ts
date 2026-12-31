@@ -12,6 +12,17 @@ import { DesktopsScreen } from "../../screens/DesktopsScreen";
 import { PairingScreen } from "../../screens/PairingScreen";
 import { markShareLanded } from "../../share/shareInbox";
 
+// Navigation tests exercise Council launches as if the visibility flag were on.
+jest.mock("../../features/council/availability", () => {
+  const actual = jest.requireActual("../../features/council/availability");
+  return {
+    ...actual,
+    COUNCIL_HIDDEN: false,
+    COUNCIL_VISIBLE: true,
+    councilSupported: (capabilities?: { has(feature: string): boolean } | null) => actual.councilCapable(capabilities),
+  };
+});
+
 const mockRemote: {
   phase: string;
   credentials: { pairId: string; expectedDesktopId?: string } | null;

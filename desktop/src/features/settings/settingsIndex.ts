@@ -1,4 +1,5 @@
 import type { SettingsTab } from "./SettingsDialog";
+import { COUNCIL_HIDDEN } from "../../lib/featureFlags";
 
 /**
  * What a settings search can find, and where it lives.
@@ -68,10 +69,10 @@ export const SETTINGS_SEARCH_LIMIT = 8;
 
 /**
  * The entries a build can find by name: release builds leave out pages that
- * are still test-build only, matching the nav column that hides them.
+ * are still test-build only, and a held-back page is omitted from every build.
  */
 export function settingsEntriesForBuild(testBuild: boolean): readonly SettingsEntry[] {
-  return testBuild ? SETTINGS_ENTRIES : SETTINGS_ENTRIES.filter(entry => !entry.testOnly);
+  return testBuild && !COUNCIL_HIDDEN ? SETTINGS_ENTRIES : SETTINGS_ENTRIES.filter(entry => !entry.testOnly);
 }
 
 /** The page's own name, as the nav and the page header both print it. */

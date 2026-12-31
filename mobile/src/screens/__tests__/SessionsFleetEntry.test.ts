@@ -9,6 +9,17 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { CouncilHomeEntry } from "../../features/council/HomeEntry";
 import { acknowledgeBriefs, readStartup, readStartupMode, readerKey, saveStartup } from "../../features/council/reader";
 
+// These tests cover the Council row as if the visibility flag were on.
+jest.mock("../../features/council/availability", () => {
+  const actual = jest.requireActual("../../features/council/availability");
+  return {
+    ...actual,
+    COUNCIL_HIDDEN: false,
+    COUNCIL_VISIBLE: true,
+    councilSupported: (capabilities?: { has(feature: string): boolean } | null) => actual.councilCapable(capabilities),
+  };
+});
+
 const remote = jest.requireMock<typeof import("../../remote/RemoteContext")>("../../remote/RemoteContext");
 const scope = createContext("mac");
 const selectedKey = readerKey("mac", "pair", "shot");
