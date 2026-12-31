@@ -11,6 +11,7 @@ import type { RemoteControls } from "../../../remote/RemoteContext";
 import { deleteTemporaryAttachment } from "../../../remote/files";
 import type { MobileAttachment, RemoteSkill, SessionReferenceMap, SessionReferenceTarget, TimelineItem } from "../../../remote/types";
 import { useTheme } from "../../../theme/ThemeContext";
+import { useCommittedRef } from "../../../lib/useCommittedRef";
 import { formatBytes } from "../utils";
 import { useComposerCompletion } from "../useComposerCompletion";
 import { sessionMentionOptions } from "../sessionMention";
@@ -355,6 +356,7 @@ function ComposerDockView({
     void send({ busyPolicy: QUEUED_SEND_POLICY });
   }, [send]);
   const inputRef = useRef<TextInputInstance>(null);
+  const currentDelivery = useCommittedRef(delivery);
   const completion = useComposerCompletion(
     message,
     setMessage,
@@ -672,7 +674,10 @@ function ComposerDockView({
                 {`${message}\u200b`}
               </Text>
             </View>
-      <TextInput
+            {/* Detach the IME's input connection during submission. A final rewrite
+                from that field is not a new draft, even if its text differs. */}
+            <TextInput
+              key={delivery?.status === "sending" ? "sending" : "draft"}
               ref={inputRef}
               selection={completion.inputSelection}
               onSelectionChange={(event) =>
@@ -686,7 +691,10 @@ function ComposerDockView({
               editable={editable}
               multiline
               scrollEnabled={!!message && contentHeight > maxInputHeight}
-              onChangeText={completion.onChangeText}
+              onChangeText={text => {
+                // A callback queued before the send can run after the field unlocks.
+                if (editable && currentDelivery.current === delivery) completion.onChangeText(text);
+              }}
               onSubmitEditing={() => { if (canSend) void send(); }}
               placeholder={t("chat.placeholder")}
               placeholderTextColor={colors.inkMuted}

@@ -2,6 +2,7 @@ import { createElement, useState, type ComponentProps } from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { ComposerDock } from "../components/ComposerDock";
 import { useCompactContext } from "../useCompactContext";
+import { useSendMessage } from "../useSendMessage";
 import { emptyTimeline } from "@future-os/remote-client/timeline";
 import type { CompactionOutcome } from "../../../remote/types";
 import { SkillPicker } from "../components/SkillPicker";
@@ -748,6 +749,56 @@ function mountDock(overrides: Record<string, unknown> = {}) {
   const focusComposer = () => act(() => tree.root.findByType(TextInput).props.onFocus());
   return { props, tree, pressable, focusComposer, unmount: () => act(() => tree.unmount()) };
 }
+
+test.each(["delivered", "refused", "unknown"])("a late keyboard rewrite cannot change the draft after a send (%s)", async outcome => {
+  const prompt = "嗯，帮我把这两篇的实验流程，画一下。";
+  const rewrite = "请画出两篇研究的实验流程。";
+  let settle!: () => void;
+  const sendMessage = jest.fn(async () => {
+    await new Promise<void>(resolve => { settle = resolve; });
+    if (outcome === "refused") throw new Error("session_busy");
+    if (outcome === "unknown") throw Object.assign(new Error("not_connected"), { commandId: "pending" });
+  });
+  const props = baseProps();
+  const remote = {
+    ...props.remote, sendMessage, timeline: emptyTimeline(), timelinePending: false,
+    timelineSyncStatus: "idle" as const, timelineError: null, canLoadOlderTimeline: false,
+    loadingOlderTimeline: false, olderHistoryFailed: false, historyBackfillTruncated: false,
+  };
+  function Harness() {
+    const [message, setMessage] = useState(prompt);
+    const { send, delivery } = useSendMessage({
+      remote, message, setMessage, t: props.t, streaming: false,
+      attachments: props.attachments, setAttachments: props.setAttachments, setTransferProgress: jest.fn(),
+    });
+    return createElement(ComposerDock, {
+      ...props, message, setMessage, delivery, send: () => send(),
+      remote: { ...props.remote, busy: delivery.status === "sending", streaming: delivery.status === "delivered" },
+    });
+  }
+  let tree!: ReactTestRenderer;
+  act(() => { tree = create(createElement(Harness)); });
+  const input = () => tree.root.findByType(TextInput);
+  try {
+    act(() => input().props.onFocus());
+    const oldChange = input().props.onChangeText;
+    act(() => input().props.onSubmitEditing());
+    expect(sendMessage).toHaveBeenCalledWith(prompt, [], expect.any(Function), undefined);
+    expect(input().props.editable).toBe(false);
+    // The IME can finish composition even after the field has become read-only.
+    act(() => input().props.onChangeText(rewrite));
+    await act(async () => settle());
+    expect(input().props.value).toBe(outcome === "delivered" ? "" : prompt);
+    expect(input().props.editable).toBe(true);
+
+    // A callback already queued by the old field must not replace a real follow-up.
+    act(() => input().props.onFocus());
+    act(() => input().props.onChangeText("再补上样本量。"));
+    act(() => oldChange(rewrite));
+    expect(input().props.value).toBe("再补上样本量。");
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+  } finally { act(() => tree.unmount()); }
+});
 
 test("the suggestion card's buttons reach the screen's callbacks", () => {
   // The card is rendered by the dock, but the *policy* lives in ChatScreen:
