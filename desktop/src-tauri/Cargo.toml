@@ -192,11 +192,12 @@ windows = { version = "0.62", features = [
 # macOS sends these workspace notifications before sleep/power-off, giving the
 # paired phone a short chance to become offline before the machine disappears.
 # `NSApplication`/`NSImage` additionally back the Dock-icon fix for unbundled
-# runs (`set_macos_dock_icon` in lib.rs).
+# runs (`set_macos_dock_icon` in lib.rs); `NSWindow` backs the native
+# fullscreen-exit observer used before hiding or quitting.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { version = "0.6", optional = true }
 block2 = { version = "0.6", optional = true }
-objc2-app-kit = { version = "0.3.2", optional = true, features = ["NSApplication", "NSImage", "NSResponder", "NSWorkspace"] }
+objc2-app-kit = { version = "0.3.2", optional = true, features = ["NSApplication", "NSImage", "NSResponder", "NSWindow", "NSWorkspace"] }
 objc2-foundation = { version = "0.3.2", optional = true, features = ["NSData", "NSNotification", "NSOperation", "NSString", "block2"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
