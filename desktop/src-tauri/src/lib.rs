@@ -231,6 +231,76 @@ mod gui {
     #[cfg(any(target_os = "macos", test))]
     const FULLSCREEN_EXIT_POLL: std::time::Duration = std::time::Duration::from_millis(30);
 
+    /// Incremented when AppKit posts `NSWindowDidExitFullScreenNotification`
+    /// for the main window. Tao clears its own `fullscreen` flag as soon as
+    /// `set_fullscreen(false)` is requested — before its queued
+    /// `toggleFullScreen:` animation finishes — so polling `is_fullscreen()`
+    /// would hide or exit mid-animation. Waiters poll this completion signal
+    /// instead.
+    #[cfg(any(target_os = "macos", test))]
+    static FULLSCREEN_EXIT_SEQUENCE: std::sync::atomic::AtomicU64 =
+        std::sync::atomic::AtomicU64::new(0);
+
+    /// Install the main window's native fullscreen-exit observer once. The
+    /// notification center retains the observer and its block for the process
+    /// lifetime; the block only advances the wait signal.
+    #[cfg(target_os = "macos")]
+    fn install_macos_fullscreen_exit_observer<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+        use tauri::Manager;
+        let Some(window) = app.get_webview_window("main") else {
+            tracing::warn!(
+                event = "run_with",
+                "main window is missing; macOS fullscreen exit observer was not installed"
+            );
+            return;
+        };
+        let ns_window = match window.ns_window() {
+            Ok(pointer) if !pointer.is_null() => pointer,
+            Ok(_) => {
+                tracing::warn!(
+                    event = "run_with",
+                    "main window has no NSWindow; macOS fullscreen exit observer was not installed"
+                );
+                return;
+            }
+            Err(error) => {
+                tracing::warn!(event = "run_with", error = %error, "main window NSWindow is unavailable; macOS fullscreen exit observer was not installed");
+                return;
+            }
+        };
+        let observer =
+            block2::RcBlock::new(|_: std::ptr::NonNull<objc2_foundation::NSNotification>| {
+                FULLSCREEN_EXIT_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Release);
+            });
+        // SAFETY: `ns_window` is the live main window's NSWindow and this runs
+        // on Tauri's main thread. The notification center retains the observer
+        // and its block for the lifetime of the process.
+        unsafe {
+            let window_object = &*ns_window.cast::<objc2::runtime::AnyObject>();
+            let _ = objc2_foundation::NSNotificationCenter::defaultCenter()
+                .addObserverForName_object_queue_usingBlock(
+                    Some(objc2_app_kit::NSWindowDidExitFullScreenNotification),
+                    Some(window_object),
+                    None,
+                    &observer,
+                );
+        }
+    }
+
+    /// The signal a waiter captured before requesting the fullscreen exit:
+    /// still `true` until AppKit's exit notification advances the sequence.
+    #[cfg(any(target_os = "macos", test))]
+    fn fullscreen_exit_is_pending<R: tauri::Runtime>(
+        window: &tauri::WebviewWindow<R>,
+        exit_sequence: u64,
+    ) -> bool {
+        if cfg!(target_os = "macos") {
+            FULLSCREEN_EXIT_SEQUENCE.load(std::sync::atomic::Ordering::Acquire) == exit_sequence
+        } else {
+            matches!(window.is_fullscreen(), Ok(true))
+        }
+    }
+
     /// Poll until the window reports it has left fullscreen, or the timeout
     /// expires. Returns whether it left in time. Split out so the bound and the
     /// probe loop are testable without a real fullscreen Space.
@@ -256,9 +326,9 @@ mod gui {
     /// Leave a macOS native fullscreen Space and wait for the transition to
     /// finish. A hidden (`OrderOut`) or exiting window that still owns a
     /// fullscreen Space leaves the Space behind as a black desktop with no
-    /// window or wallpaper. AppKit only reports the exit after its animation,
-    /// so callers wait for `is_fullscreen` to clear rather than just issuing
-    /// `set_fullscreen(false)`.
+    /// window or wallpaper. Wait for AppKit's exit notification rather than
+    /// Tao's prematurely cleared fullscreen flag, so the animation is over
+    /// before the caller exits.
     #[cfg(any(target_os = "macos", test))]
     fn leave_native_fullscreen_blocking<R: tauri::Runtime>(
         app: &tauri::AppHandle<R>,
@@ -268,6 +338,7 @@ mod gui {
         let Some(window) = app.get_webview_window("main") else {
             return;
         };
+        let exit_sequence = FULLSCREEN_EXIT_SEQUENCE.load(std::sync::atomic::Ordering::Acquire);
         if !matches!(window.is_fullscreen(), Ok(true)) {
             return;
         }
@@ -275,9 +346,15 @@ mod gui {
             tracing::warn!(event = event_name, error = %error, "main window could not leave native fullscreen: {error}");
             return;
         }
-        if !wait_for_fullscreen_exit(FULLSCREEN_EXIT_TIMEOUT, FULLSCREEN_EXIT_POLL, || {
-            matches!(window.is_fullscreen(), Ok(true))
-        }) {
+        let exited = {
+            let still_fullscreen = || fullscreen_exit_is_pending(&window, exit_sequence);
+            wait_for_fullscreen_exit(
+                FULLSCREEN_EXIT_TIMEOUT,
+                FULLSCREEN_EXIT_POLL,
+                still_fullscreen,
+            )
+        };
+        if !exited {
             tracing::warn!(event = event_name, "main window was still in native fullscreen after {FULLSCREEN_EXIT_TIMEOUT:?}; continuing");
         }
     }
@@ -295,6 +372,7 @@ mod gui {
             }
             return;
         };
+        let exit_sequence = FULLSCREEN_EXIT_SEQUENCE.load(std::sync::atomic::Ordering::Acquire);
         if !matches!(main.is_fullscreen(), Ok(true)) {
             if let Err(error) = main.hide() {
                 tracing::warn!(event = "on_window_event", error = %error, "main window could not be hidden: {error}");
@@ -315,11 +393,16 @@ mod gui {
                 let Some(main) = app.get_webview_window("main") else {
                     return;
                 };
-                if !wait_for_fullscreen_exit(
-                    FULLSCREEN_EXIT_TIMEOUT,
-                    FULLSCREEN_EXIT_POLL,
-                    || matches!(main.is_fullscreen(), Ok(true)),
-                ) {
+                let exited = {
+                    let still_fullscreen =
+                        || fullscreen_exit_is_pending(&main, exit_sequence);
+                    wait_for_fullscreen_exit(
+                        FULLSCREEN_EXIT_TIMEOUT,
+                        FULLSCREEN_EXIT_POLL,
+                        still_fullscreen,
+                    )
+                };
+                if !exited {
                     tracing::warn!(event = "on_window_event", "main window was still in native fullscreen after {FULLSCREEN_EXIT_TIMEOUT:?}; hiding anyway");
                 }
                 if let Err(error) = main.hide() {
@@ -1362,6 +1445,8 @@ mod gui {
                 }
                 #[cfg(target_os = "macos")]
                 set_macos_dock_icon();
+                #[cfg(target_os = "macos")]
+                install_macos_fullscreen_exit_observer(app.handle());
                 size_main_window_to_screen(app);
                 // Windows: set a high-quality taskbar icon. Tauri's default path creates
                 // a single-size HICON from the first PNG, and GDI's icon scaling is poor
@@ -2667,6 +2752,28 @@ mod gui {
                 started.elapsed() < std::time::Duration::from_secs(1),
                 "the timeout must bound the wait"
             );
+        }
+
+        /// The wait signal is the native fullscreen-exit notification, not
+        /// Tao's cached fullscreen flag: only advancing the sequence releases
+        /// the waiter.
+        #[test]
+        fn fullscreen_exit_sequence_unblocks_the_wait() {
+            let baseline = FULLSCREEN_EXIT_SEQUENCE.load(std::sync::atomic::Ordering::Acquire);
+            let release = std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+                FULLSCREEN_EXIT_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Release);
+            });
+            assert!(
+                wait_for_fullscreen_exit(
+                    std::time::Duration::from_secs(1),
+                    std::time::Duration::from_millis(5),
+                    || FULLSCREEN_EXIT_SEQUENCE.load(std::sync::atomic::Ordering::Acquire)
+                        == baseline,
+                ),
+                "advancing the fullscreen-exit sequence must finish the wait"
+            );
+            release.join().expect("the release thread must finish");
         }
 
         /// The macOS fullscreen helpers tolerate a missing main window and a
