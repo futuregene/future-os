@@ -36,7 +36,8 @@ test("Results retains read work, puts excerpts below deliveries, and never treat
   for (const text of ["Studio", "Trail journal", "Read", entry.evidence!, "Reply excerpts · unverified", "Only a note"]) expect(messages()).toContain(text);
   expect(messages()).not.toContain("Studio · Trail journal · Print proof");
   expect(messages()).not.toContain("Which cover"); await openCard("Revised proof");
-  expect(action("Record outcome")).toBeUndefined(); expect(field("Feedback · r3")).toBeDefined();
+  expect(action("Record outcome")).toBeUndefined(); expect(field("Feedback · r3")).toBeUndefined();
+  await press("Leave feedback"); expect(field("Feedback · r3")).toBeDefined();
   await press("Back"); expect(deliveries()).toEqual(["new", "proof", "quote"]); expect(mutations()).toEqual([]);
 });
 

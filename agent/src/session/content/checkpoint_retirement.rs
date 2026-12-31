@@ -39,12 +39,12 @@ pub(crate) fn advance(db: &Connection, session: &str) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn reclaim(db: &mut Connection) -> Result<bool> {
+pub(super) fn reclaim(db: &mut Connection, wait: bool) -> Result<bool> {
     let scope:Option<(crate::session::identity::BoundIdentity,i64)>=db.query_row("SELECT session_id,through_generation FROM retired_checkpoint_generations ORDER BY session_id LIMIT 1",[],|row|Ok((row.get(0)?,row.get(1)?))).optional()?;
     let Some((session, through)) = scope else {
         return Ok(true);
     };
-    database::try_maintenance_transaction(db, |tx| {
+    database::maintenance_transaction(db, wait, |tx| {
         let key:Option<String>=tx.query_row("SELECT input_key FROM checkpoint_generations WHERE session_id=?1 AND history_generation<=?2 ORDER BY history_generation,input_key LIMIT 1",params![session,through],|row|row.get(0)).optional()?;
         if let Some(key) = key {
             ensure!(

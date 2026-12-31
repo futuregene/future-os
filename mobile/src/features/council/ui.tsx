@@ -1,5 +1,5 @@
-import { createContext, useCallback, useLayoutEffect, useRef, useState, type ComponentRef, type PropsWithChildren, type ReactNode, type Ref } from "react";
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View, type TextInputProps } from "react-native";
+import { createContext, useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentRef, type PropsWithChildren, type ReactNode, type Ref } from "react";
+import { Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View, type TextInputProps } from "react-native";
 import { useTranslation } from "react-i18next";
 import { ChevronDown } from "lucide-react-native";
 import { createThemedStyles, useTheme } from "../../theme/ThemeContext";
@@ -40,26 +40,30 @@ export const useStyles = createThemedStyles(theme => {
     row: { flexDirection: "row", alignItems: "center", gap: 8 },
     wrap: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 },
     group: { gap: 9 },
-    panel: { minHeight: 48, paddingHorizontal: 12, paddingVertical: 10, borderWidth: 1, borderColor: c.line, backgroundColor: c.card, borderRadius: 14, gap: 5 },
-    head: { flexDirection: "row", alignItems: "center", backgroundColor: c.card, paddingHorizontal: 6, borderBottomWidth: 1, borderColor: c.line, minHeight: 50 },
-    foot: { borderTopWidth: 1, borderColor: c.line, paddingVertical: 3, paddingHorizontal: 10, gap: 2, backgroundColor: c.card },
+    panel: { minHeight: 48, paddingHorizontal: 12, paddingVertical: 10, borderWidth: 1, borderColor: c.line, backgroundColor: c.card, borderRadius: 12, gap: 5 },
+    tabText: { fontSize: theme.font(12), color: c.muted, fontWeight: "500", textAlign: "center" },
+    tabActive: { color: c.accent, fontWeight: "700" },
+    subhead: { fontSize: theme.font(14), fontWeight: "600", color: c.muted, marginTop: 4 },
+    summary: { fontSize: theme.font(14), lineHeight: theme.leading(21), color: c.muted, flexShrink: 1 },
+    head: { flexDirection: "row", alignItems: "center", backgroundColor: c.card, paddingHorizontal: 6, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: c.line, minHeight: 48 },
+    foot: { borderTopWidth: StyleSheet.hairlineWidth, borderColor: c.line, paddingVertical: 2, paddingHorizontal: 10, gap: 2, backgroundColor: c.card },
     device: { minHeight: 48, minWidth: 48, marginLeft: 8, justifyContent: "flex-end", gap: 4 },
-    deviceName: { color: c.accent, fontWeight: "500", fontSize: theme.font(13), flexShrink: 1 },
-    brand: { fontSize: theme.font(19), fontWeight: "700", color: c.ink, flexShrink: 1 },
+    deviceName: { color: c.ink, fontWeight: "600", fontSize: theme.font(14), flexShrink: 1 },
+    brand: { fontSize: theme.font(17), fontWeight: "700", color: c.ink, flexShrink: 1 },
     hero: { fontSize: theme.font(21), fontWeight: "700", color: c.ink },
     title: { color: c.ink, fontSize: theme.font(17), fontWeight: "700", flexShrink: 1 },
     text: { color: c.ink, fontSize: theme.font(16), lineHeight: theme.leading(24), flexShrink: 1 },
-    hint: { color: c.muted, fontSize: theme.font(13), lineHeight: theme.leading(20), flexShrink: 1 },
+    hint: { color: c.muted, fontSize: theme.font(13), lineHeight: theme.leading(18), flexShrink: 1 },
     warn: { color: c.warning, fontSize: theme.font(14), fontWeight: "600", flexShrink: 1 },
     note: { backgroundColor: c.wash, paddingHorizontal: 12, paddingVertical: 8, gap: 4 },
-    action: { minHeight: 48, minWidth: 48, maxWidth: "100%", paddingHorizontal: 10, paddingVertical: 6, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 5, borderRadius: 13, flexShrink: 1 },
+    action: { minHeight: 48, minWidth: 48, maxWidth: "100%", paddingHorizontal: 10, paddingVertical: 6, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 5, borderRadius: 10, flexShrink: 1 },
     actionText: { fontWeight: "600", color: c.accent, fontSize: theme.font(15), flexShrink: 1 },
     picked: { backgroundColor: c.wash, borderWidth: 1, borderColor: c.accent },
     primary: { backgroundColor: c.accent, paddingHorizontal: 15 },
     onPrimary: { color: c.page },
     disabled: { opacity: 0.48 },
     field: { paddingHorizontal: 12, paddingVertical: 10, color: c.ink, backgroundColor: c.card, borderRadius: 13, borderWidth: 1, borderColor: c.line, minHeight: 48, fontSize: theme.font(16) },
-    inputBar: { flexDirection: "row", alignItems: "center", padding: 1, borderRadius: 16, borderWidth: 1, borderColor: c.line, backgroundColor: c.card },
+    inputBar: { flexDirection: "row", alignItems: "center", padding: 1, borderRadius: 20, borderWidth: 1, borderColor: c.line, backgroundColor: c.card },
     flat: { borderWidth: 0, paddingHorizontal: 4, flex: 1 },
     tiles: { flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", gap: 10 },
     tile: { width: "48%" },
@@ -68,6 +72,17 @@ export const useStyles = createThemedStyles(theme => {
     pressed: { opacity: 0.65 },
   });
 });
+
+// Do not reserve a second navigation bar above a small on-screen keyboard.
+export function useKeyboardVisible() {
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    const show = Keyboard.addListener("keyboardDidShow", () => setVisible(true));
+    const hide = Keyboard.addListener("keyboardDidHide", () => setVisible(false));
+    return () => { show.remove(); hide.remove(); };
+  }, []);
+  return visible;
+}
 
 // The enclosing content owns the scroll offset. A note editor may need to
 // reveal its original location after a list jump or a keyboard resize.
@@ -127,12 +142,12 @@ export function Content({ children, covered, testID, onViewport, end, revealEdit
     }} />}
   </ScrollView>;
 }
-export function Disclosure({ label, children, summary }: PropsWithChildren<{ label: string; summary?: ReactNode }>) {
-  const [open, setOpen] = useState(false);
+export function Disclosure({ label, children, summary, initiallyOpen = false }: PropsWithChildren<{ label: string; summary?: ReactNode; initiallyOpen?: boolean }>) {
+  const [open, setOpen] = useState(initiallyOpen);
   const s = useStyles(); const ink = useInk();
-  return <View style={s.group}>
+  return <View style={open && s.group}>
     <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ expanded: open }} onPress={() => setOpen(!open)} style={[s.control, s.row]}>
-      <Text style={[s.actionText, s.fill]}>{label}</Text><ChevronDown color={ink.accent} size={18} style={{ transform: [{ rotate: open ? "180deg" : "0deg" }] }} />
+      <Text style={[s.text, s.fill, { fontWeight: "500" }]}>{label}</Text><ChevronDown color={ink.muted} size={16} style={{ transform: [{ rotate: open ? "180deg" : "0deg" }] }} />
     </Pressable>
     {open ? children : summary}
   </View>;
@@ -147,7 +162,7 @@ export function Brand({ ref, onLayout, heading }: { ref?: Ref<ComponentRef<typeo
   const compact = useCompactHeader();
   const label = w("军机处", "Council");
   return <View ref={ref} onLayout={onLayout} accessible accessibilityRole="header" accessibilityLabel={label} style={[s.row, { flexShrink: 1 }]}>
-    {heading ? <CouncilHeadingMark ink={ink.ink} accent={ink.accent} unfold={heading === "unfold"} /> : <CouncilIcon size={28} color={ink.ink} />}
+    {heading ? <CouncilHeadingMark ink={ink.ink} accent={ink.accent} unfold={heading === "unfold"} /> : <CouncilIcon size={24} color={ink.ink} />}
     {!(heading && compact) && <Text numberOfLines={1} style={s.brand}>{label}</Text>}
   </View>;
 }
@@ -163,7 +178,7 @@ export function Action({ label, onPress, disabled, primary, selected, icon, dang
 export function Field({ label, ...props }: TextInputProps & { label: string }) {
   const s = useStyles(); const c = useInk();
   return <View><Text style={s.hint}>{label}</Text><TextInput accessibilityLabel={label} placeholderTextColor={c.muted}
-    style={[s.field, props.multiline && { minHeight: 86, textAlignVertical: "top" }]} {...props} /></View>;
+    style={[s.field, props.multiline && { minHeight: 76, textAlignVertical: "top" }]} {...props} /></View>;
 }
 export function Card({ children, onPress, label, value, surface }: PropsWithChildren<{
   onPress?(): void; label?: string; value?: string; surface?: { backgroundColor: string; borderColor: string };
@@ -172,16 +187,16 @@ export function Card({ children, onPress, label, value, surface }: PropsWithChil
   return onPress ? <Pressable accessibilityLabel={label} accessibilityValue={value ? { text: value } : undefined} accessibilityRole="button" onPress={onPress} style={({ pressed }) => [s.panel, surface, pressed && s.pressed]}>{children}</Pressable>
     : <View style={s.panel}>{children}</View>;
 }
-export function Pick({ title, value, options, onSelect, disabled, onOpenChange, spaced }: {
-  title: string; value: string; options: SelectionSheetOption[]; onSelect(value: string): void; disabled?: boolean; onOpenChange?(open: boolean): void; spaced?: boolean;
+export function Pick({ title, value, options, onSelect, disabled, onOpenChange, spaced, inline }: {
+  title: string; value: string; options: SelectionSheetOption[]; onSelect(value: string): void; disabled?: boolean; onOpenChange?(open: boolean): void; spaced?: boolean; inline?: boolean;
 }) {
   const w = useWords(); const s = useStyles(); const c = useInk();
   const [open, setOpen] = useState(false);
   const setVisible = (next: boolean) => { setOpen(next); onOpenChange?.(next); };
   const label = options.find(o => o.value === value)?.label ?? (value || w("请选择", "Choose"));
-  return <View style={spaced && s.group}><Text style={s.hint}>{title}</Text>
-    <Pressable accessibilityRole="button" accessibilityLabel={`${title} · ${label}`} disabled={disabled} onPress={() => setVisible(true)} style={[s.field, s.row, disabled && s.disabled]}>
-      <Text style={[s.text, s.fill]}>{label}</Text><ChevronDown size={18} color={c.accent} />
+  return <View style={spaced && s.group}>{!inline && <Text style={s.hint}>{title}</Text>}
+    <Pressable accessibilityRole="button" accessibilityLabel={`${title} · ${label}`} disabled={disabled} onPress={() => setVisible(true)} style={[inline ? s.control : s.field, s.row, disabled && s.disabled]}>
+      <Text numberOfLines={2} style={[s.text, s.fill]}>{inline ? title : label}</Text><ChevronDown size={16} color={inline ? c.muted : c.accent} />
     </Pressable>
     {open && <SelectionSheet visible title={title} options={options} selectedValue={value} onSelect={onSelect} onClose={() => setVisible(false)}
       closeLabel={w("关闭", "Close")} emptyLabel={w("暂无可用选项", "No available options")} searchPlaceholder={options.length > 7 ? w("搜索", "Search") : undefined} />}

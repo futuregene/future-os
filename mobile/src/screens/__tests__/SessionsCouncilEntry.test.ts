@@ -19,7 +19,7 @@ const openSettings = () => press(shortcut().accessibilityLabel);
 const toggle = () => tree.root.findByType(Switch).props;
 const change = async (value: boolean) => { await act(async () => toggle().onValueChange(value)); };
 
-test("320pt home row names the host, distinguishes new from waiting and never reads brief content", async () => {
+test("320pt menu row names the host for screen readers without displaying status text", async () => {
   mockDimensions.width = 320;
   setLanguage("zh");
   response.briefKeys = ["shown", "new", "new", ""];
@@ -29,11 +29,10 @@ test("320pt home row names the host, distinguishes new from waiting and never re
   const row = get("open-council")!;
   expect(row.findAllByType(CouncilIcon)).toHaveLength(1);
   expect(messages()).toContain("军机处");
-  expect(get("council-waiting")!.props.children).toBe("2 待答");
+  expect(messages()).toBe("军机处 启动页");
   expect(get("council-new-briefs")).toBeDefined();
-  expect(row.props.accessibilityLabel).toBe("军机处，有新待办 · 2 待答 · Studio");
-  expect(get("council-home-host")!.props).toMatchObject({ numberOfLines: 1, children: "Studio" });
-  expect(StyleSheet.flatten(get("council-home-host")!.props.style)).toMatchObject({ minWidth: 0, flex: 1 });
+  expect(row.props.accessibilityLabel).toBe("军机处，有新待办 · Studio");
+  expect(StyleSheet.flatten(get("council-menu-label")!.props.style).fontWeight).toBe("400");
   expect(row.findAllByType(ChevronRight)).toHaveLength(0);
   expect(shortcut().accessibilityLabel).toBe("军机处启动页设置 · Studio");
   for (const control of [row.props, shortcut()]) {
@@ -55,10 +54,10 @@ test.each([{ keys: undefined }, { keys: [] }, { keys: ["known"] }])("no false em
   await acknowledgeBriefs(reader, ["known"]);
   await mount(entry());
   const row = get("open-council")!;
-  expect(row.props.accessibilityLabel).toBe(keys?.length ? "Council · 1 waiting · Studio" : "Council · Studio");
-  expect(row.findAllByType(ChevronRight)).toHaveLength(1);
+  expect(row.props.accessibilityLabel).toBe("Council · Studio");
+  expect(row.findAllByType(ChevronRight)).toHaveLength(0);
   expect(get("council-new-briefs")).toBeUndefined();
-  expect(get("council-waiting")?.props.children).toBe(keys?.length ? "1 waiting" : undefined);
+  expect(messages()).toBe("Council Startup");
 });
 
 test("an invalid optional badge on a compatible host cannot create a count, open a brief or block navigation", async () => {

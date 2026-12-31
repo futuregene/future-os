@@ -247,6 +247,38 @@ test("the picker offers every paired desktop plus the merged option", () => {
     .toEqual({ kind: "desktop", desktopId: "desktop_2" });
 });
 
+test("Council is only in More, but its startup check runs before opening the menu", async () => {
+  const onOpenCouncil = jest.fn();
+  const onCouncilStartup = jest.fn();
+  const request = jest.fn(async () => ({ signedIn: true, enabled: true, scopeId: "account", briefKeys: ["item"] }));
+  const desktops = mockRemote.desktops;
+  const entry = () => tree.root.findAllByProps({ testID: "open-council" });
+  jest.useFakeTimers();
+  try {
+    mockRemote.desktops = desktops.slice(0, 1);
+    Object.assign(mockRemote, { desktopReadable: true, councilRequest: request });
+    mockRemote.capabilities.add("council_v1");
+    act(() => tree.update(createElement(SessionsScreen, { onManageDesktops, onOpenCouncil, onCouncilStartup })));
+    await act(async () => { jest.advanceTimersByTime(1); });
+    expect(onCouncilStartup).toHaveBeenCalledTimes(1);
+    expect(entry()).toHaveLength(0);
+    act(() => button("sessions.listActions").props.onPress());
+    expect(visibleMenu().findAllByProps({ testID: "council-menu-label" })[0]!.props.children).toBe("Council");
+    expect(visibleMenu().findAllByProps({ testID: "council-waiting" })).toHaveLength(0);
+    expect(visibleMenu().findAllByProps({ testID: "council-startup-shortcut" }).length).toBeGreaterThan(0);
+    act(() => entry()[0]!.props.onPress());
+    expect(onOpenCouncil).toHaveBeenCalledWith("desktop_1");
+    expect(tree.root.findAllByType(ActionMenu).every(menu => !menu.props.visible)).toBe(true);
+    expect(request).toHaveBeenCalledTimes(1);
+  } finally {
+    mockRemote.desktops = desktops;
+    mockRemote.capabilities.delete("council_v1");
+    Reflect.deleteProperty(mockRemote, "desktopReadable");
+    Reflect.deleteProperty(mockRemote, "councilRequest");
+    jest.useRealTimers();
+  }
+});
+
 test("the Council shortcut follows the list filter, never offers a peer for launch and leaves covered screens alone", () => {
   const onOpenCouncil = jest.fn();
   const onCouncilStartup = jest.fn();
@@ -257,7 +289,8 @@ test("the Council shortcut follows the list filter, never offers a peer for laun
   const entries = () => tree.root.findAllByType(CouncilHomeEntry);
   expect(entries()).toHaveLength(0);
   render(true);
-  expect(entries()[0]!.props).toMatchObject({ desktopId: "desktop_1", all: true, onStartup: onCouncilStartup, onInteract, onOpen: onOpenCouncil });
+  expect(entries()[0]!.props).toMatchObject({ desktopId: "desktop_1", all: true, onStartup: onCouncilStartup, onInteract });
+  expect(tree.root.findByType(SessionListActions).props.council.onOpen).toBe(onOpenCouncil);
   act(() => tree.root.findByType(DesktopPicker).props.onChange({ kind: "desktop", desktopId: "desktop_2" }));
   expect(onInteract).toHaveBeenCalledTimes(1);
   expect(entries()[0]!.props).toMatchObject({ desktopId: "desktop_2", all: false, onStartup: undefined });

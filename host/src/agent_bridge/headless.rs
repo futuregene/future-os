@@ -20,6 +20,7 @@ pub struct PreparedPrompt {
     /// from the thread, never assumed from caller input.
     pub session_id: String,
     pub run_id: String,
+    pub(crate) multi_agent_enabled: Option<bool>,
     remote_command_id: Option<String>,
     message: String,
     model_id: Option<String>,
@@ -133,6 +134,7 @@ pub fn prepare_prompt_persisted_busy_with_choice(
         thread_id: thread.id.clone(),
         session_id,
         run_id: run.id,
+        multi_agent_enabled: None,
         remote_command_id,
         message,
         model_id,
@@ -180,6 +182,7 @@ async fn run_prepared_prompt_inner(
         thread_id,
         session_id,
         run_id,
+        multi_agent_enabled,
         remote_command_id,
         message,
         model_id,
@@ -201,7 +204,7 @@ async fn run_prepared_prompt_inner(
         busy_policy,
         choice,
         computer_use_enabled: None,
-        multi_agent_enabled: None,
+        multi_agent_enabled,
     };
     let (agent_accepted_tx, agent_accepted_rx) = tokio::sync::oneshot::channel();
     // Poll acceptance alongside the prompt in this task. A spawned JoinHandle

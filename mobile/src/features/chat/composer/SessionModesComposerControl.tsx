@@ -1,153 +1,185 @@
 import type { TFunction } from "i18next";
 import type { RemoteControls } from "../../../remote/RemoteContext";
-import type { SessionComputerUseState } from "../../../remote/types";
-import { MousePointer2, SlidersHorizontal } from "lucide-react-native";
-import { useCallback, useEffect, useState } from "react";
-import { AppState, Modal, Pressable, Text, View } from "react-native";
+import { multiAgentSupported } from "../../../remote/multiAgent";
+import { MousePointer2, SlidersHorizontal, Users } from "lucide-react-native";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { AppState, Keyboard, Modal, Pressable, ScrollView, Text, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTheme } from "../../../theme/ThemeContext";
 
-/**
- * One compact icon for the phone composer's Computer Use switch. Persistent
- * Mode is shelved and no longer offered here. The host owns the switch; this
- * surface only reads a snapshot and sends an explicit toggle.
- */
-export function SessionModesComposerControl({
-  disabled,
-  remote,
-  t,
-}: {
+/** Refresh on foreground and menu open. A late read must never undo a toggle. */
+function useSessionMode<T extends { enabled: boolean }>(
+  sessionId: string,
+  read?: (id: string) => Promise<T>,
+  write?: (id: string, enabled: boolean) => Promise<T>,
+) {
+  const [state, setState] = useState<T | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const pendingRead = useRef<Promise<T> | null>(null);
+  const writing = useRef(false);
+  const reload = useCallback(() => {
+    if (!read || !sessionId || writing.current) return;
+    const request = read(sessionId);
+    pendingRead.current = request;
+    void request.then(next => {
+      if (request === pendingRead.current) setState(next);
+    }).catch(() => {
+      if (request === pendingRead.current) setState(null);
+    });
+  }, [read, sessionId]);
+  useEffect(() => {
+    if (!read || !sessionId) return;
+    reload();
+    const sub = AppState.addEventListener("change", phase => {
+      if (phase === "active") reload();
+    });
+    return () => {
+      pendingRead.current = null;
+      sub.remove();
+    };
+  }, [read, reload, sessionId]);
+  const toggle = async () => {
+    if (!sessionId || !state || !write || writing.current) return;
+    writing.current = true;
+    pendingRead.current = null;
+    setBusy(true);
+    setFailed(false);
+    try {
+      setState(await write(sessionId, !state.enabled));
+    } catch {
+      setFailed(true);
+    } finally {
+      writing.current = false;
+      setBusy(false);
+    }
+  };
+  return { state: sessionId ? state : null, busy, failed, reload, toggle };
+}
+
+function ModeRow({ icon: Icon, title, hint, status, label, enabled, disabled, onPress }: {
+  icon: typeof MousePointer2;
+  title: string;
+  hint: string;
+  status: string;
+  label: string;
+  enabled: boolean;
+  disabled: boolean;
+  onPress(): void;
+}) {
+  const { colors } = useTheme();
+  return (
+    <View style={{ gap: 4 }}>
+      <Pressable
+        accessibilityLabel={label}
+        accessibilityRole="switch"
+        aria-checked={enabled}
+        accessibilityState={{ disabled, checked: enabled }}
+        disabled={disabled}
+        onPress={onPress}
+        style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 44, paddingVertical: 6, opacity: disabled ? 0.5 : 1 }}
+      >
+        <Icon color={enabled ? colors.accent : colors.inkSoft} size={18} />
+        <View style={{ flex: 1 }}>
+          <Text style={{ color: colors.ink, fontWeight: "600" }}>{title}</Text>
+          <Text style={{ color: enabled ? colors.accent : colors.inkMuted, fontSize: 12 }}>{status}</Text>
+        </View>
+        <View style={{ width: 34, height: 20, borderRadius: 10, backgroundColor: enabled ? colors.accent : colors.line,
+          justifyContent: "center", paddingHorizontal: 2, alignItems: enabled ? "flex-end" : "flex-start" }}>
+          <View style={{ width: 16, height: 16, borderRadius: 8, backgroundColor: colors.surface }} />
+        </View>
+      </Pressable>
+      <Text style={{ color: colors.inkMuted, fontSize: 12 }}>{hint}</Text>
+    </View>
+  );
+}
+
+export function SessionModesComposerControl({ disabled, remote, t }: {
   disabled?: boolean;
   remote: RemoteControls;
   t: TFunction;
 }) {
   const { colors } = useTheme();
-  const sessionId = remote.selectedSessionId;
-  const computerUseSupported = !!sessionId && remote.capabilities?.has("computer_use_v1") === true
-    && typeof remote.getSessionComputerUse === "function"
-    && typeof remote.setSessionComputerUse === "function";
-  const [computerUse, setComputerUse] = useState<SessionComputerUseState | null>(null);
+  const insets = useSafeAreaInsets();
   const [open, setOpen] = useState(false);
-  const [computerUseBusy, setComputerUseBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const sessionId = remote.selectedSessionId;
+  const draft = remote.draft && !sessionId;
+  const supported = multiAgentSupported(remote.capabilities);
+  const team = useSessionMode(supported ? sessionId : "", remote.getSessionMultiAgent, remote.setSessionMultiAgent);
+  const computer = useSessionMode(
+    remote.capabilities?.has("computer_use_v1") && remote.setSessionComputerUse ? sessionId : "",
+    remote.getSessionComputerUse,
+    remote.setSessionComputerUse,
+  );
+  const showTeam = supported && (draft || team.state?.available === true);
+  const showComputer = computer.state?.globalEnabled === true && computer.state.modelSupportsImages !== false;
+  if (!showTeam && !showComputer) return null;
 
-  const loadComputerUse = useCallback(() => {
-    if (!computerUseSupported || !sessionId || !remote.getSessionComputerUse) {
-      setComputerUse(null);
-      return;
-    }
-    void remote.getSessionComputerUse(sessionId).then(setComputerUse).catch(() => setComputerUse(null));
-  }, [computerUseSupported, remote, sessionId]);
-
-  useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- initial snapshot read is the external subscription
-    loadComputerUse();
-    const sub = AppState.addEventListener("change", (state) => {
-      if (state === "active")
-        loadComputerUse();
-    });
-    return () => sub.remove();
-  }, [loadComputerUse]);
-
-  const showComputerUse = computerUseSupported && computerUse?.globalEnabled === true && computerUse?.modelSupportsImages !== false;
-
-  if (!showComputerUse)
-    return null;
-
-  const computerUseOn = computerUse?.effective === true;
-  const computerUseStatus = !computerUse
-    ? t("chat.computerUseUnavailable")
-    : computerUseOn
-      ? t("chat.computerUseOn")
-      : t("chat.computerUseOff");
-  const computerUseHint = t("chat.computerUseHint");
-
-  const toggleComputerUse = async () => {
-    if (!computerUse || !remote.setSessionComputerUse)
-      return;
-    setComputerUseBusy(true);
-    setError(null);
-    try {
-      setComputerUse(await remote.setSessionComputerUse(sessionId, !computerUse.enabled));
-    }
-    catch (cause) {
-      setError(cause instanceof Error ? cause.message : t("chat.computerUseFailed"));
-    }
-    finally {
-      setComputerUseBusy(false);
-    }
-  };
-
+  const teamOn = showTeam && (draft ? remote.draftMultiAgent : team.state?.enabled === true);
+  const computerOn = showComputer && computer.state?.effective === true;
+  const teamStatus = t(teamOn ? "chat.multiAgentOn" : "chat.multiAgentOff");
+  const computerStatus = t(computerOn ? "chat.computerUseOn" : "chat.computerUseOff");
+  const label = showTeam
+    ? t(showComputer ? "chat.sessionModesTriggerBoth" : "chat.sessionModesTriggerTeam", { team: teamStatus, computerUse: computerStatus })
+    : t("chat.sessionModesTriggerComputerUse", { computerUse: computerStatus });
+  const active = teamOn || computerOn;
   return (
     <>
       <Pressable
-        accessibilityLabel={t("chat.sessionModesTriggerComputerUse", { computerUse: computerUseStatus })}
+        accessibilityLabel={label}
         accessibilityRole="button"
         accessibilityState={{ expanded: open }}
         disabled={disabled}
         onPress={() => {
-          if (!open)
-            loadComputerUse();
+          Keyboard.dismiss();
+          team.reload();
+          computer.reload();
           setOpen(true);
         }}
         style={{ paddingHorizontal: 6, alignItems: "center", opacity: disabled ? 0.4 : 1 }}
       >
         <View>
-          <SlidersHorizontal color={computerUseOn ? colors.accent : colors.inkSoft} size={18} />
-          {computerUseOn && (
-            <View
-              style={{
-                position: "absolute",
-                top: -2,
-                right: -2,
-                width: 6,
-                height: 6,
-                borderRadius: 3,
-                backgroundColor: colors.accent,
-              }}
-            />
-          )}
+          <SlidersHorizontal color={active ? colors.accent : colors.inkSoft} size={18} />
+          {active && <View style={{ position: "absolute", top: -2, right: -2, width: 6, height: 6, borderRadius: 3, backgroundColor: colors.accent }} />}
         </View>
       </Pressable>
       <Modal animationType="fade" onRequestClose={() => setOpen(false)} transparent visible={open}>
-        <Pressable onPress={() => setOpen(false)} style={{ flex: 1, backgroundColor: "#0008", justifyContent: "flex-end" }}>
-          <Pressable onPress={() => {}} style={{ backgroundColor: colors.surface, borderTopLeftRadius: 16, borderTopRightRadius: 16, padding: 18, gap: 10 }}>
+        <View style={{ flex: 1, backgroundColor: "#0008", justifyContent: "flex-end" }}>
+          <Pressable accessible={false} onPress={() => setOpen(false)} style={{ flex: 1 }} />
+          <ScrollView
+            style={{ flexGrow: 0, maxHeight: "90%", backgroundColor: colors.surface, borderTopLeftRadius: 16, borderTopRightRadius: 16 }}
+            contentContainerStyle={{ padding: 18, paddingBottom: Math.max(18, insets.bottom + 8), gap: 10 }}
+          >
             <Text style={{ color: colors.ink, fontSize: 17, fontWeight: "600" }}>{t("chat.sessionModesTitle")}</Text>
-
-            <View style={{ gap: 4 }}>
-              <Pressable
-                accessibilityLabel={computerUseOn ? t("chat.computerUseToggleOn") : t("chat.computerUseToggleOff")}
-                accessibilityRole="switch"
-                aria-checked={computerUse?.enabled === true}
-                accessibilityState={{ disabled: disabled || !computerUse }}
-                disabled={disabled || computerUseBusy || !computerUse}
-                onPress={() => void toggleComputerUse()}
-                style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 6, opacity: disabled || !computerUse ? 0.5 : 1 }}
-              >
-                <MousePointer2 color={computerUseOn ? colors.accent : colors.inkSoft} size={18} />
-                <View style={{ flex: 1 }}>
-                  <Text style={{ color: colors.ink, fontWeight: "600" }}>{t("chat.computerUseTitle")}</Text>
-                  <Text style={{ color: computerUseOn ? colors.accent : colors.inkMuted, fontSize: 12 }}>{computerUseStatus}</Text>
-                </View>
-                <View
-                  style={{
-                    width: 34,
-                    height: 20,
-                    borderRadius: 10,
-                    backgroundColor: computerUse?.enabled === true ? colors.accent : colors.line,
-                    justifyContent: "center",
-                    paddingHorizontal: 2,
-                    alignItems: computerUse?.enabled === true ? "flex-end" : "flex-start",
-                  }}
-                >
-                  <View style={{ width: 16, height: 16, borderRadius: 8, backgroundColor: colors.surface }} />
-                </View>
-              </Pressable>
-              <Text style={{ color: colors.inkMuted, fontSize: 12 }}>{computerUseHint}</Text>
-            </View>
-
-            {error && <Text style={{ color: colors.danger }}>{error}</Text>}
-          </Pressable>
-        </Pressable>
+            {showTeam && (
+              <ModeRow
+                icon={Users}
+                title={t("chat.multiAgentTitle")}
+                hint={t("chat.multiAgentHint")}
+                status={teamStatus}
+                enabled={teamOn}
+                disabled={!!disabled || team.busy}
+                label={t(teamOn ? "chat.multiAgentDisable" : "chat.multiAgentEnable")}
+                onPress={() => draft ? remote.setDraftMultiAgent(!teamOn) : void team.toggle()}
+              />
+            )}
+            {showComputer && (
+              <ModeRow
+                icon={MousePointer2}
+                title={t("chat.computerUseTitle")}
+                hint={t("chat.computerUseHint")}
+                status={computerStatus}
+                enabled={computerOn}
+                disabled={!!disabled || computer.busy}
+                label={t(computerOn ? "chat.computerUseToggleOn" : "chat.computerUseToggleOff")}
+                onPress={() => void computer.toggle()}
+              />
+            )}
+            {(team.failed || computer.failed) && (
+              <Text accessibilityRole="alert" style={{ color: colors.danger }}>{t("chat.sessionModeFailed")}</Text>
+            )}
+          </ScrollView>
+        </View>
       </Modal>
     </>
   );

@@ -1,10 +1,11 @@
-import { useCallback, useImperativeHandle, useLayoutEffect, useRef, useState, type ComponentRef, type RefObject } from "react";
+import { useCallback, useImperativeHandle, useLayoutEffect, useRef, useState, type ComponentRef, type Ref } from "react";
 import { Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
-import { ArrowDown, ChevronDown, Search, X } from "lucide-react-native";
+import { ArrowDown, ChevronDown, X } from "lucide-react-native";
 import type { CouncilChatMessage, CouncilChatQuote } from "@future-os/remote-protocol";
 import { DesktopScope } from "../../remote/RemoteContext";
 import { useKeyboardHeight } from "../../lib/useKeyboardHeight";
 import { SelectionSheet } from "../../components/SelectionSheet";
+import type { ChatNavigation } from "./Chat";
 import { ChatRow } from "./ChatRow";
 import { ChatIntro } from "./ChatComposer";
 import { Action, Content, Disclosure, Pick, useInk, useStyles, useWords } from "./ui";
@@ -14,12 +15,12 @@ import type { Feed, HistoryReader } from "./fleet";
 import type { Route } from "./routes";
 
 interface Props {
-  feeds: ChatFeed[]; single: boolean; covered: boolean; approvals: number; back: RefObject<(() => boolean) | undefined>;
+  feeds: ChatFeed[]; single: boolean; covered: boolean; approvals: number; navigation: Ref<ChatNavigation>;
   open(feed: Feed, route: Route): void; refresh(feed: Feed): void;
 }
 interface Focus { reader: HistoryReader; id: string; messages?: CouncilChatMessage[] }
 
-export function FleetChat({ feeds, single, covered, approvals, back, open, refresh }: Props) {
+export function FleetChat({ feeds, single, covered, approvals, navigation, open, refresh }: Props) {
   const s = useStyles(); const w = useWords(); const ink = useInk();
   const keyboard = useKeyboardHeight();
   const { sources, lines, earlier } = useFleetHistory(feeds, covered);
@@ -60,14 +61,21 @@ export function FleetChat({ feeds, single, covered, approvals, back, open, refre
     live.current = covered ? [] : feeds;
     return () => { live.current = []; };
   }, [covered, feeds]);
-  useImperativeHandle(back, () => () => {
+  const goBack = () => {
     Keyboard.dismiss();
     if (dismissExcerpt.current?.()) return true;
     if (focus) visit(stack.slice(0, -1));
     else if (search.visible) search.close();
     else return false;
     return true;
-  });
+  };
+  useImperativeHandle(navigation, () => ({
+    back: goBack,
+    search() {
+      if (source || search.visible) return;
+      if (target) search.start(); else pick("search");
+    },
+  }));
   useLayoutEffect(restore, [hidden]);
   const more = sources.some(x => x.page.before !== undefined);
   const loading = more && sources.every(x => x.page.before === undefined || x.page.loading);
@@ -97,9 +105,9 @@ export function FleetChat({ feeds, single, covered, approvals, back, open, refre
       visit(old => old.map(item => item === next ? { ...item, messages } : item));
     }
   };
-  function row(line: Line, messages: CouncilChatMessage[], highlighted = false) {
+  function row(line: Line, messages: CouncilChatMessage[], highlighted = false, adjacent = false) {
     const { feed, message } = line;
-    return <ChatRow key={lineKey(line)} host={feed.name} message={message} messages={messages} highlighted={highlighted}
+    return <ChatRow key={lineKey(line)} host={feed.name} hideHost={single} adjacent={adjacent} message={message} messages={messages} highlighted={highlighted}
       selected={feed === target && !!selected?.some(q => q.id === message.id && q.revision === message.revision)}
       quote={() => quote(line)} jump={(id, revision) => void jump(feed, id, revision)}
       open={card => { if (current(feed)) open(feed, { page: "chatCard", card, message }); }} />;
@@ -107,14 +115,13 @@ export function FleetChat({ feeds, single, covered, approvals, back, open, refre
   const header = w("选择工作电脑", "Choose a computer");
   return <KeyboardAvoidingView enabled={!covered} behavior={Platform.OS === "ios" ? "padding" : undefined} style={s.fill}>
     <View style={[s.fill, { paddingBottom: covered ? 0 : keyboard }]}>
-      <View style={[s.row, { paddingHorizontal: 12 }]}>
-        <Pressable testID="fleet-chat-target" accessibilityRole="button" accessibilityLabel={header} accessibilityValue={{ text: target?.name ?? header }}
+      {((!single && target) || source || search.visible) && <View style={[s.row, { paddingHorizontal: 12 }]}>
+        {!single && target && <Pressable testID="fleet-chat-target" accessibilityRole="button" accessibilityLabel={header} accessibilityValue={{ text: target.name }}
           style={[s.row, s.fill, { minHeight: 44 }]} onPress={() => pick("chat")}>
-          <Text style={target ? s.accent : s.title} numberOfLines={1}>{target ? w(`发给 ${target.name}`, `To ${target.name}`) : w("对话", "Chat")}</Text><ChevronDown size={16} color={ink.accent} />
-        </Pressable>
-        {source || search.visible ? <Action compact label={source ? w("返回原处", "Return") : w("返回对话", "Back to chat")} onPress={() => back.current?.()} />
-          : <Pressable testID="chat-search" accessibilityRole="button" accessibilityLabel={w("搜索消息", "Search messages")} style={s.touch} onPress={() => target ? search.start() : pick("search")}><Search size={19} color={ink.accent} /></Pressable>}
-      </View>
+          <Text style={s.accent} numberOfLines={1}>{w(`发给 ${target.name}`, `To ${target.name}`)}</Text><ChevronDown size={16} color={ink.accent} />
+        </Pressable>}
+        {(source || search.visible) && <Action compact label={source ? w("返回原处", "Return") : w("返回对话", "Back to chat")} onPress={goBack} />}
+      </View>}
       {approvals > 0 && <Text style={[s.warn, { paddingHorizontal: 12 }]}>{w(`${approvals} 项需要授权，请在「待办」查看。`, `Permission needed: ${approvals}. Review in To-dos.`)}</Text>}
       <View style={[s.fill, (source || search.visible) && { display: "none" }]}>
         <ScrollView style={s.fill} testID="fleet-chat-thread" ref={scroll} scrollEventThrottle={32} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
@@ -123,7 +130,7 @@ export function FleetChat({ feeds, single, covered, approvals, back, open, refre
             const top = Math.max(0, e.contentOffset.y);
             const follow = top + e.layoutMeasurement.height >= e.contentSize.height - 60;
             position.current = { top, follow }; setAway(!follow);
-          }} contentContainerStyle={{ paddingHorizontal: 12, width: "100%", maxWidth: 840, alignSelf: "center", paddingBottom: 12, gap: 7 }}>
+          }} contentContainerStyle={{ paddingHorizontal: 14, width: "100%", maxWidth: 840, alignSelf: "center", paddingTop: 8, paddingBottom: 12, gap: 8 }}>
           {(more || limit < lines.length) && <Action compact label={loading ? w("正在载入…", "Loading…") : w("更早的消息", "Earlier messages")} disabled={loading} onPress={() => {
             position.current.follow = false;
             if (limit >= lines.length) earlier();
@@ -136,7 +143,8 @@ export function FleetChat({ feeds, single, covered, approvals, back, open, refre
             const previous = visible[i - 1];
             return <View key={lineKey(line)}>
               {(!previous || date !== new Date(previous.message.atMs).toLocaleDateString()) && <Text style={[s.hint, { textAlign: "center" }]}>{date}</Text>}
-              {row(line, sources.find(x => x.feed === line.feed)!.messages)}
+              {row(line, sources.find(x => x.feed === line.feed)!.messages, false,
+                previous?.feed === line.feed && previous.message.id === line.message.replyTo)}
             </View>;
           })}
         </ScrollView>
@@ -159,7 +167,7 @@ export function FleetChat({ feeds, single, covered, approvals, back, open, refre
           toggle={request?.feed.history === target.history ? request.message : undefined} consumed={consumed} selection={select}
           jump={q => void jump(target, q.id, q.revision)}
           sent={() => { refresh(target); visit([]); search.close(); home(); }} />
-      </DesktopScope> : <Pressable accessibilityRole="button" accessibilityLabel={w("选择电脑开始对话", "Choose where to chat")} onPress={() => pick("chat")}
+      </DesktopScope> : <Pressable accessibilityRole="button" accessibilityLabel={header} onPress={() => pick("chat")}
         style={[s.inputBar, { marginHorizontal: 10, marginBottom: 6, paddingHorizontal: 14, minHeight: 50 }]}>
         <Text style={[s.hint, s.fill]}>{w("选择工作电脑，开始对话…", "Choose a computer to start chatting…")}</Text><ChevronDown color={ink.accent} size={17} />
       </Pressable>)}

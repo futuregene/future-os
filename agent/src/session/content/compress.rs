@@ -80,7 +80,7 @@ pub(crate) fn apply(db: &mut Connection, limit: i64) -> Result<(i64, i64, i64)> 
             .collect::<rusqlite::Result<Vec<_>>>()?;
         rows
     };
-    apply_ids(db, candidates)
+    apply_ids(db, candidates, false)
 }
 
 /// Operator maintenance only visits bodies owned by this conversation. Shared
@@ -103,14 +103,14 @@ pub(crate) fn apply_for_session(
         rows
     };
     let examined = candidates.len();
-    let (objects, before, after) = apply_ids(db, candidates)?;
+    let (objects, before, after) = apply_ids(db, candidates, true)?;
     Ok((objects, before, after, examined))
 }
 
-fn apply_ids(db: &mut Connection, candidates: Vec<i64>) -> Result<(i64, i64, i64)> {
+fn apply_ids(db: &mut Connection, candidates: Vec<i64>, wait: bool) -> Result<(i64, i64, i64)> {
     let (mut objects, mut before, mut after) = (0i64, 0i64, 0i64);
     for id in candidates {
-        let done = crate::session::database::try_maintenance_transaction(db, |tx| {
+        let done = crate::session::database::maintenance_transaction(db, wait, |tx| {
             let segments: Vec<(i64, Vec<u8>)> = {
                 let mut statement = tx.prepare_cached(
                     "SELECT byte_offset,CAST(body AS BLOB) FROM content_segments

@@ -263,7 +263,7 @@ impl SqliteStore {
 
 /// One small idle slice, requested only by explicit reset/prune operations.
 /// Readers exclude the retirement marker immediately; no historical scan.
-pub(crate) fn reclaim_retired(db: &mut Connection) -> Result<bool> {
+pub(crate) fn reclaim_retired(db: &mut Connection, wait: bool) -> Result<bool> {
     let id: Option<i64> = db
         .query_row(
             "SELECT stream_id FROM retired_streams ORDER BY stream_id LIMIT 1",
@@ -274,7 +274,7 @@ pub(crate) fn reclaim_retired(db: &mut Connection) -> Result<bool> {
     let Some(id) = id else {
         return Ok(true);
     };
-    database::try_maintenance_transaction(db, |tx| {
+    database::maintenance_transaction(db, wait, |tx| {
         tx.execute("DELETE FROM stream_change_content WHERE (change_id,field) IN (SELECT b.change_id,b.field FROM stream_change_content b JOIN stream_changes c ON c.id=b.change_id WHERE c.stream_id=?1 LIMIT 64)",[id])?;
         tx.execute("DELETE FROM stream_changes WHERE id IN (SELECT c.id FROM stream_changes c WHERE c.stream_id=?1 AND NOT EXISTS(SELECT 1 FROM stream_change_content b WHERE b.change_id=c.id) LIMIT 64)",[id])?;
         tx.execute("DELETE FROM stream_contexts WHERE id IN (SELECT x.id FROM stream_contexts x WHERE x.stream_id=?1 AND NOT EXISTS(SELECT 1 FROM stream_changes c WHERE c.context_id=x.id) LIMIT 64)",[id])?;

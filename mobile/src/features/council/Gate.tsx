@@ -1,20 +1,19 @@
 import { councilAutomationNotice, type CouncilSnapshot } from "@future-os/remote-protocol";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { AppState, Pressable, ScrollView, Text, View } from "react-native";
-import { ChevronRight } from "lucide-react-native";
+import { AppState, ScrollView, Text, View } from "react-native";
+import { CouncilMenuRow } from "./CouncilMenuRow";
 import { useAppDialog } from "../../components/useAppDialog";
 import { randomId } from "../../remote/codec";
 import { computerLabel } from "../../remote/deviceName";
 import { useRemoteControls } from "../../remote/RemoteContext";
 import { SettingsSwitch, useSettingsStyles } from "../settings/SettingsPrimitives";
-import { useTheme } from "../../theme/ThemeContext";
 import { hasNewBriefs, readerKey, readStartup, saveStartup } from "./reader";
 import { Policy } from "./Policy";
 import { deciderHistory, DeciderSwitch } from "./Decider";
 import { useCouncil } from "./useCouncil";
 import { routesWork, routingNotice } from "./chatWork";
 import { councilSupported } from "./availability";
-import { Action, Brand, Pick, useInk, useStyles, useWords } from "./ui";
+import { Action, Pick, useStyles, useWords } from "./ui";
 
 // The lightweight probe is the only passive request. Never persist a signed-in
 // bit or infer access from a pairing, the agent, or a successful past mutation.
@@ -62,15 +61,15 @@ export function useGate(desktopId: string) {
 }
 
 export type CouncilStartup = (desktopId: string, pairId: string, scopeId?: string, all?: boolean) => void;
-export function CouncilEntryPoint({ desktopId, onOpen, onStartup, shortcut, compact }: {
+export function CouncilEntryPoint({ desktopId, onOpen, onStartup, shortcut, renderEntry = row => row }: {
   desktopId: string;
   onOpen(id: string): void;
   onStartup?: CouncilStartup;
   shortcut?(reader: string, target: string, checking: boolean): React.ReactNode;
-  compact?: boolean;
+  /** Keep the gate mounted for startup while its row lives in a dismissible menu. */
+  renderEntry?(row: React.ReactNode): React.ReactNode;
 }) {
   const { reader, readable, verified, status, target, pairId, failed, checking } = useGate(desktopId);
-  const s = useStyles(); const c = useInk(); const w = useWords(); const { colors } = useTheme();
   const [unread, setUnread] = useState<Status>();
   const offered = useRef(false);
   useEffect(() => {
@@ -94,27 +93,10 @@ export function CouncilEntryPoint({ desktopId, onOpen, onStartup, shortcut, comp
     void hasNewBriefs(reader, keys).then(value => { if (current && value) setUnread(status); }).catch(() => {});
     return () => { current = false; };
   }, [keys, reader, status, verified]);
-  if (!reader || !readable || !verified) return null;
-  // The status hint covers Today, not the entire inbox. Seen questions can
-  // still need answers; only the dot depends on this phone's reading history.
-  const dot = unread === status;
-  const count = keys.length;
-  const pending = count ? w(`${count} 待答`, `${count} waiting`) : undefined;
-  const label = [dot ? w("军机处，有新待办", "Council, new to-dos") : w("军机处", "Council"), pending, target].filter(Boolean).join(" · ");
-  return <View testID="council-home-entry" style={[s.row, { gap: 0, marginHorizontal: 16, borderRadius: 14, backgroundColor: c.wash }]}>
-    <Pressable accessibilityRole="button" testID="open-council" onPress={() => onOpen(desktopId)} accessibilityLabel={label}
-      style={({ pressed }) => [s.row, s.fill, { minHeight: 48, gap: 6, paddingLeft: 10, paddingRight: 5 }, pressed && s.pressed]}>
-      <View style={{ flexShrink: 1 }}>
-        <Brand />
-        {dot && <View testID="council-new-briefs" style={{ position: "absolute", top: 0, left: 19, width: 12, height: 12,
-          borderRadius: 6, borderWidth: 2, borderColor: c.wash, backgroundColor: colors.success }} />}
-      </View>
-      {pending && <Text testID="council-waiting" style={[s.hint, { color: c.accent, fontWeight: "600" }]} numberOfLines={1}>{pending}</Text>}
-      <Text testID="council-home-host" style={[s.hint, s.fill, { textAlign: "right" }]} numberOfLines={1}>{target}</Text>
-      {!compact && <ChevronRight color={c.accent} size={16} />}
-    </Pressable>
+  if (!reader || !readable || !verified) return renderEntry(null);
+  return renderEntry(<CouncilMenuRow dot={unread === status} target={target} onOpen={() => onOpen(desktopId)}>
     {shortcut?.(reader, target, checking)}
-  </View>;
+  </CouncilMenuRow>);
 }
 
 function Activation({ target, disabled, bundled, follow, enable }: { follow?: true; target: string; disabled: boolean; bundled: boolean; enable(automate: boolean): void }) {

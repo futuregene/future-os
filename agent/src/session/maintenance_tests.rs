@@ -114,3 +114,39 @@ fn busy_broken_and_failed_sessions_do_not_prevent_the_next_session() {
     assert_eq!(finish["compacted"], false);
     assert_eq!(finish["deferredReason"], "busy");
 }
+
+/// The fixture already leaves a second store on the same file. On Windows its
+/// idle reclaimer or the checkpoint worker can hold the write lock while the
+/// explicit finish command collects queued bodies; that contention must wait
+/// rather than surface as `database is locked`.
+#[test]
+fn finish_waits_out_a_competing_writer() {
+    let (root, store, manager) = fixture();
+    store.ensure_canonical("broken").unwrap();
+    store.db.call(|db| {
+        db.execute("UPDATE runs SET status='running' WHERE session_id='busy'", [])?;
+        db.execute("DELETE FROM content_segments WHERE content_id IN (SELECT content_id FROM content_references WHERE session_id='broken' AND field='/content/0/text')", [])?;
+        Ok(())
+    }).unwrap();
+    assert_eq!(
+        manager.organize_database_session("busy").unwrap()["status"],
+        "skipped"
+    );
+    assert!(manager.organize_database_session("broken").is_err());
+    assert_eq!(
+        manager.organize_database_session("old").unwrap()["status"],
+        "done"
+    );
+    let path = root.path().join("agent.db");
+    let holder = rusqlite::Connection::open(&path).unwrap();
+    holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let handle = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        holder.execute_batch("COMMIT").unwrap();
+    });
+    let finish = manager.finish_database_organization();
+    handle.join().unwrap();
+    let finish = finish.unwrap();
+    assert_eq!(finish["compacted"], false);
+    assert_eq!(finish["deferredReason"], "busy");
+}

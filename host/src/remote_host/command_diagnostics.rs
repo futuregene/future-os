@@ -117,6 +117,8 @@ fn read_chunk_bytes(data: &Value) -> Option<usize> {
 pub(super) fn report_line(
     cmd_type: &str,
     session_id: &str,
+    pair_id: &str,
+    device_id: &str,
     started: Instant,
     elapsed: Duration,
     outcome: &Mutex<CommandOutcome>,
@@ -142,7 +144,7 @@ pub(super) fn report_line(
     // Session and run identify the read, never its content: what a diagnostic
     // needs is *which* command was expensive, not what it returned.
     Some(format!(
-        "remote command {}: type={} session={} elapsed={}ms{}{}{}{}",
+        "remote command {}: type={} session={} pair={} device={} elapsed={}ms{}{}{}{}",
         if slow { "slow" } else { "failed" },
         cmd_type,
         if session_id.is_empty() {
@@ -150,6 +152,8 @@ pub(super) fn report_line(
         } else {
             session_id
         },
+        if pair_id.is_empty() { "-" } else { pair_id },
+        if device_id.is_empty() { "-" } else { device_id },
         elapsed.as_millis(),
         halves,
         match outcome.bytes {
@@ -172,15 +176,21 @@ pub(super) fn report_line(
 pub(super) fn report(
     cmd_type: &str,
     session_id: &str,
+    pair_id: &str,
+    device_id: &str,
     started: Instant,
     elapsed: Duration,
     outcome: &Mutex<CommandOutcome>,
 ) {
-    if let Some(line) = report_line(cmd_type, session_id, started, elapsed, outcome) {
+    if let Some(line) = report_line(
+        cmd_type, session_id, pair_id, device_id, started, elapsed, outcome,
+    ) {
         tracing::warn!(
             event = "remote_command_diagnostic",
             command = cmd_type,
             session_id,
+            pair_id,
+            device_id,
             elapsed_ms = elapsed.as_millis() as u64,
             "{line}"
         );
@@ -211,6 +221,8 @@ mod tests {
         report_line(
             cmd_type,
             "s1",
+            "pair-1",
+            "dev_sender",
             Instant::now(),
             Duration::from_millis(elapsed_ms as u64),
             &outcome,
@@ -272,6 +284,8 @@ mod tests {
         let line = report_line(
             "get_session_entries",
             "s1",
+            "pair-1",
+            "dev_sender",
             Instant::now(),
             Duration::from_millis(42),
             &outcome,
@@ -279,6 +293,8 @@ mod tests {
         .expect("a failed command is reported");
         assert!(line.contains("type=get_session_entries"), "{line}");
         assert!(line.contains("session=s1"), "{line}");
+        assert!(line.contains("pair=pair-1"), "{line}");
+        assert!(line.contains("device=dev_sender"), "{line}");
         assert!(line.contains("elapsed=42ms"), "{line}");
         assert!(line.contains("error=agent offline"), "{line}");
         // A command that never replied has no boundary to split on, and must not
@@ -294,6 +310,8 @@ mod tests {
         let line = report_line(
             "get_read_chunk",
             "s1",
+            "pair-1",
+            "dev_sender",
             Instant::now(),
             Duration::from_millis(2500),
             &outcome,
@@ -318,6 +336,8 @@ mod tests {
         let line = report_line(
             "get_session_entries",
             "s1",
+            "pair-1",
+            "dev_sender",
             started,
             Duration::from_millis(3177),
             &outcome,

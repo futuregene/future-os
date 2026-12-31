@@ -70,6 +70,24 @@ pub(super) fn begin_write_transaction_observing_retries(
     begin_write_transaction_sleeping(connection, sleep)
 }
 
+/// Explicit maintenance runs on the foreground writer lane, where another
+/// connection (a second store on the same file, or its idle reclaimer or
+/// checkpoint worker) may briefly hold the write lock. Wait it out instead of
+/// reporting `database is locked` as a failed command.
+pub(crate) fn maintenance_transaction<T>(
+    connection: &mut Connection,
+    wait: bool,
+    work: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T>,
+) -> Result<T> {
+    if !wait {
+        return try_maintenance_transaction(connection, work);
+    }
+    let tx = begin_write_transaction(connection)?;
+    let value = work(&tx)?;
+    tx.commit()?;
+    Ok(value)
+}
+
 /// Optional maintenance must never wait behind an external writer on the
 /// shared worker. Rollback/commit finishes before restoring foreground waits.
 pub(crate) fn try_maintenance_transaction<T>(

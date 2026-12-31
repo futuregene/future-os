@@ -1,26 +1,23 @@
 import { useEffect, useRef, useState } from "react";
-import { Modal, Pressable, Text, useWindowDimensions, View } from "react-native";
+import { Modal, Pressable, Text, View } from "react-native";
 import { Button } from "../../components/Button";
 import { DialogSurface } from "../../components/DialogSurface";
-import { useTheme } from "../../theme/ThemeContext";
 import { SettingsSwitch, useSettingsStyles } from "../settings/SettingsPrimitives";
 import { FleetEntry } from "./FleetEntry";
 import { CouncilEntryPoint, type CouncilStartup } from "./Gate";
 import { readStartupMode, saveStartup, type StartupMode } from "./reader";
 import { useInk, useStyles, useWords } from "./ui";
 
-export function CouncilHomeEntry({ desktopId, all, onOpen, onStartup, onInteract }: {
+export function CouncilHomeEntry({ desktopId, all, onOpen, onStartup, onInteract, renderEntry }: {
   desktopId: string;
   all?: boolean;
   onOpen(id: string, all?: boolean): void;
   onStartup?: CouncilStartup;
   onInteract?(): void;
+  renderEntry?(row: React.ReactNode): React.ReactNode;
 }) {
-  const { width, fontScale } = useWindowDimensions();
-  const { font } = useTheme();
   const Entry = all ? FleetEntry : CouncilEntryPoint;
-  return <Entry desktopId={desktopId} onStartup={onStartup}
-    compact={width < 360 * fontScale * font(16) / 16}
+  return <Entry desktopId={desktopId} onStartup={onStartup} renderEntry={renderEntry}
     onOpen={id => { onInteract?.(); if (all) onOpen(id, true); else onOpen(id); }}
     shortcut={(reader, target, checking) => <StartupShortcut key={reader} reader={reader} target={target} all={all}
       checking={checking} onInteract={onInteract} />} />;
@@ -39,7 +36,7 @@ function StartupShortcut({ reader, target, all, checking, onInteract }: {
       accessibilityLabel={`${w("军机处启动页设置", "Council startup settings")} · ${target}`}
       onPress={() => { onInteract?.(); setOpen(true); }}
       style={({ pressed }) => [s.touch, { maxWidth: "30%", paddingHorizontal: 10 }, pressed && s.pressed]}>
-      <Text style={[s.hint, { color: ink.accent, fontWeight: "600" }]} numberOfLines={1}>{w("启动页", "Startup")}</Text>
+      <Text style={[s.hint, { color: ink.accent }]} numberOfLines={1}>{w("启动页", "Startup")}</Text>
     </Pressable>
     {open && <StartupDialog reader={reader} target={target} all={all} checking={checking} onClose={() => setOpen(false)} />}
   </>;

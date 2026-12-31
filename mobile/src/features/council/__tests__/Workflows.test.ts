@@ -64,8 +64,8 @@ test("role edits remain drafts, empty role selections block automatic routing an
 test("project edits keep the original revision and session moves ask before changing membership", async () => {
   const confirm = dialogs();
   response.sessions.push({ ...response.sessions[1]!, id: "guest", title: "Notes" });
-  await mount(screen()); await tab(1); await press("Start new work"); await press("Back");
-  await openCard("Trail journal"); await press("Edit"); await press("Cancel"); await press("Edit");
+  await mount(screen()); await tab(1); await more("new"); expect(field("What do you need?")).toBeDefined(); await press("Back");
+  await openCard("Trail journal"); await press("Brief and scope"); await press("Edit"); await press("Cancel"); await press("Edit");
   await input("Name", "Journal"); await input("Description", "Print"); await input("Goal", "Spring"); await input("Brief", "No release"); await press("Save");
   expect(mutations()[0]).toMatchObject({ op: "saveProject", id: "atlas", revision: 1, name: "Journal", description: "Print", goal: "Spring", brief: "No release" });
   await press("Pause"); await confirm(); expect(mutations()[1]).toMatchObject({ op: "saveProject", paused: true });
@@ -88,7 +88,7 @@ test("empty projects can be removed only after confirmation; a project disappear
   await mount(screen()); await tab(1); await openCard("Empty");
   await press("Resume"); await confirm(); expect(mutations()[0]).toMatchObject({ op: "saveProject", id: "empty", paused: false });
   await press("Project settings"); await press("Remove empty project"); await confirm(); expect(mutations()[1]).toMatchObject({ op: "removeProject", projectId: "empty", revision: 1 });
-  await openCard("Trail journal"); await press("Edit");
+  await openCard("Trail journal"); await press("Brief and scope"); await press("Edit");
   setResponse({ ...response, projects: [{ ...project, revision: 2 }] }); await more("refresh");
   expect(action("Save").props.disabled).toBeTruthy();
   setResponse({ ...response, projects: [] }); await more("refresh");
@@ -152,7 +152,7 @@ test("a question replaces all outcome controls only on its own work and keeps fe
   expect(action("Record outcome")).toBeUndefined();
   expect(action("Rework")).toBeUndefined();
   expect(action("Open source conversation and files").props.disabled).toBeFalsy();
-  await input("Feedback · r3", "Keep this opinion");
+  await press("Leave feedback"); await input("Feedback · r3", "Keep this opinion");
   await press("Open question");
   expect(messages()).toContain("Which cover fits the spring issue?");
   await press("Pine mist. Quiet hills in the morning mist."); await input("Add a note (optional)", "Check margins");
@@ -350,6 +350,7 @@ test("project details keep origin and restrictions visible without exposing tech
   response.memories = [{ id: "memo", revision: 3, projectId: "atlas", kind: "decision", text: "Ask before printing", source: "Editorial",
     workId: "foreign-id", state: "stale", access: "shareable", required: true }];
   await mount(screen()); await tab(1); await openCard("Trail journal");
+  expect(messages()).not.toContain("A paper journal"); await press("Brief and scope");
   expect(messages()).toContain("A paper journal"); expect(action("Remove empty project")).toBeUndefined();
   await press("Print proof"); expect(messages()).toContain("Trail journal"); expect(messages()).not.toContain("studio/print");
   await press("Conversation details"); expect(messages()).toContain("studio/print");
@@ -410,7 +411,7 @@ test("failed project and memory edits keep forms intact for review; phase and bu
   response.memories = [{ id: "memo", revision: 2, projectId: "atlas", kind: "decision", text: "No prints", source: "brief", topic: "Spring", build: "r1", workId: "proof", state: "active", access: "shareable", required: false, validUntil: until }];
   await mount(screen()); await tab(1); await openCard("Trail journal");
   await press("Project settings"); await pick("Plan · Project default · Explore together", ""); expect(mutations()).toHaveLength(0);
-  await press("Edit"); await input("Name", "Keep this"); refuse(); await press("Save");
+  await press("Brief and scope"); await press("Edit"); await input("Name", "Keep this"); refuse(); await press("Save");
   expect(field("Name").props.value).toBe("Keep this"); await press("Cancel");
   await press("Memory"); await flush(); await press("Correct");
   await press("Topic and build"); await input("Topic (optional)", ""); await input("Build (optional)", "");

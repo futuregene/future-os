@@ -64,10 +64,10 @@ function useStatus(raw: CardStatus, neutral = false) {
   const ink = neutral ? (tone === "alert" ? app.warning : app.inkSoft) : foreground;
   const s = useStyles();
   return { text, surface, badge: <View testID={`council-status-${status}`} style={[s.row, {
-    maxWidth: "100%", gap: 5, paddingVertical: 4, paddingHorizontal: 9, borderRadius: 9, backgroundColor: badge,
+    maxWidth: "100%", gap: 4, paddingVertical: 3, paddingHorizontal: 7, borderRadius: 7, backgroundColor: badge,
   }]}>
-    <Icon size={15} color={ink} strokeWidth={2.2} />
-    <Text style={[s.accent, { color: ink, fontWeight: "700" }]}>{text}</Text>
+    <Icon size={13} color={ink} strokeWidth={2.2} />
+    <Text style={[s.hint, { color: ink, fontWeight: "600" }]}>{text}</Text>
   </View> };
 }
 

@@ -4222,15 +4222,43 @@ async fn idle_session_releases_cached_history_and_reloads_it_on_demand() {
     session.prompt("remember me", &[], &[], None, None).unwrap();
     wait_for_run_end(&session).await;
     assert!(!session.messages.read().is_empty());
+    let run_id = session.broadcaster.current_run_id();
+    assert!(!run_id.is_empty(), "the finished run stays the current run");
+    assert!(!session
+        .broadcaster
+        .run_snapshot(&run_id)
+        .expect("the settled run projection is available")
+        .events
+        .is_empty());
+    *session.active_checkpoint.lock() = Some(test_checkpoint("cp", "idle-cp"));
     let subscriber = session.broadcaster.subscribe();
     assert!(
         !session.release_idle_history_if_unused(),
         "a live subscriber pins the in-memory projector/history"
     );
+    assert_eq!(session.broadcaster.current_run_id(), run_id);
     drop(subscriber);
     assert!(session.release_idle_history_if_unused());
     assert!(session.messages.read().is_empty());
     assert!(!session.history_loaded);
+    assert!(
+        session.active_checkpoint.lock().is_none(),
+        "idle release must drop the cached checkpoint as well"
+    );
+    assert!(
+        session.broadcaster.current_run_id().is_empty(),
+        "idle release must forget the settled run replay ring"
+    );
+    assert_eq!(session.broadcaster.last_idx(), -1);
+    let historical = session
+        .broadcaster
+        .run_snapshot(&run_id)
+        .expect("a historical run still resolves from the durable journal/snapshot");
+    assert_eq!(historical.run_id, run_id);
+    assert!(
+        !historical.events.is_empty(),
+        "forgetting the in-memory replay must not drop the run's history"
+    );
     session.ensure_history_loaded().unwrap();
     assert!(session
         .messages

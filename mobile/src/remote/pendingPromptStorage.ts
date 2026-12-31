@@ -20,6 +20,8 @@ export interface PendingPrompt {
    * back as one that gets refused by it.
    */
   busyPolicy?: string;
+  /** Preserve the draft opt-in when the same first message is redelivered. */
+  multiAgentEnabled?: true;
   /**
    * The app this message modifies in the shared apps workspace. Kept with the
    * record so a redelivery after a dropped link binds the same app.
@@ -63,6 +65,7 @@ async function loadPendingPromptDirect(pairId?: string): Promise<PendingPrompt |
       typeof value.thinkingLevel !== "string" ||
       (value.mode !== "chat" && value.mode !== "workspace") ||
       typeof value.workspaceId !== "string" ||
+      (value.multiAgentEnabled !== undefined && (value.multiAgentEnabled !== true || value.sessionId !== "")) ||
       (value.busyPolicy !== undefined && typeof value.busyPolicy !== "string") ||
       (value.appId !== undefined && typeof value.appId !== "string") ||
       typeof value.createdAt !== "number"

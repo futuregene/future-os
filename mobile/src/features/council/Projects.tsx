@@ -131,8 +131,8 @@ export function Project({ c, projectId, push, back, covered, find }: ScreenProps
   function save({ id, revision, name, description, goal, brief, paused }: CouncilProject) {
     void c.send({ op: "saveProject", id, revision, name, description, goal, brief, paused }).then(r => { if (r) setEdit(undefined); });
   }
-  const history = <>
-    <Text style={s.title}>{w("项目会话", "Project conversations")}</Text>
+  const history = members.size > 0 && <View>
+    <Text style={s.subhead}>{w("项目会话", "Project conversations")}</Text>
     {members.size > conversations.length && <Text style={s.hint}>{w(`已载入 ${conversations.length} / ${members.size} 段会话`, `${conversations.length} of ${members.size} conversations loaded`)}</Text>}
     {conversations.map((id, index) => {
       const title = titles.get(id) ?? (c.data.moreHistory === undefined ? id : w(`不可用的会话 ${index + 1}`, `Unavailable conversation ${index + 1}`));
@@ -140,7 +140,7 @@ export function Project({ c, projectId, push, back, covered, find }: ScreenProps
         <Action label={title} onPress={() => push({ page: "session", sessionId: id })} />
       </View>;
     })}
-  </>;
+  </View>;
   return <Content testID="council-project" covered={covered}>
     <Text accessibilityRole="header" style={s.title}>{p.name}</Text>
     {!!(p.goal || p.description) && <Text style={s.text}>{p.goal || p.description}</Text>}
@@ -158,13 +158,13 @@ export function Project({ c, projectId, push, back, covered, find }: ScreenProps
     {entries.filter(x => !isResult(x)).map(entry => <EntryRow key={entry.id} entry={entry} push={push} />)}
     {history}
     {c.data.decider && <FindRelated c={c} project={p} find={covered ? undefined : find} />}
-    <Pick title={w("归入会话", "Assign a conversation")} value="" disabled={c.blocked("assign")} options={c.data.sessions.filter(x => !members.has(x.id)).map(x => ({ label: x.title, value: x.id, description: projectFor(c.data, x.id)?.name ?? x.cwd }))}
+    {c.data.sessions.some(x => !members.has(x.id)) && <Pick inline title={w("归入会话", "Assign a conversation")} value="" disabled={c.blocked("assign")} options={c.data.sessions.filter(x => !members.has(x.id)).map(x => ({ label: x.title, value: x.id, description: projectFor(c.data, x.id)?.name ?? x.cwd }))}
       onSelect={sessionId => {
         const title = titles.get(sessionId);
         if (!title || members.has(sessionId)) return;
         confirmAction(w, w("变更归属？", "Change membership?"), `${c.host} · ${title} → ${p.name}\n${filingNotice(w)}`,
           () => void c.send({ op: "assign", sessionId, projectId, previousProjectId: projectFor(c.data, sessionId)?.id ?? null }));
-      }} />
+      }} />}
     <Disclosure label={w("项目设置", "Project settings")} summary={<Text style={s.hint}>{roles.join(" · ")}</Text>}>
       <Text style={s.title}>{w("我想参与哪里", "How I participate")}</Text>
       <Text style={s.hint}>{w("选好默认方式后，也可以按阶段单独调整。不会改变工具权限。", "Choose a default, then adjust individual stages. Tool permissions stay unchanged.")}</Text>
@@ -191,8 +191,7 @@ export function Project({ c, projectId, push, back, covered, find }: ScreenProps
       </>}
       <RemoveProject c={c} project={p} back={back} covered={covered} empty={!p.sessionIds.length && !entries.length && !bindings.length} />
     </Disclosure>
-    <Card>
-      <Text style={s.title}>{w("简报与范围", "Brief and scope")}</Text>
+    <Disclosure label={w("简报与范围", "Brief and scope")} initiallyOpen={p.paused}>
       {edit ? <>
         <Field label={w("名称", "Name")} value={edit.name} onChangeText={name => setEdit({ ...edit, name })} />
         <Field label={w("描述", "Description")} value={edit.description} onChangeText={description => setEdit({ ...edit, description })} />
@@ -209,7 +208,7 @@ export function Project({ c, projectId, push, back, covered, find }: ScreenProps
             p.paused ? w("恢复项目？", "Resume project?") : w("暂停新派工？已开始的工作会继续。", "Pause new assignments? Work in progress continues."), `${c.host} · ${p.name}`, () => save({ ...p, paused: !p.paused }))} />
         </View>
       </>}
-    </Card>
+    </Disclosure>
   </Content>;
 }
 

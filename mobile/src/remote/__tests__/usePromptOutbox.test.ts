@@ -154,6 +154,23 @@ describe("usePromptOutbox recovery", () => {
     return { requestRetry, reconcileSession, refreshSessions, renderer: renderer!, clientRef, credentialsRef, recordError };
   }
 
+  it("redelivers the first prompt with its original collaboration opt-in after reconnect", async () => {
+    mockedUploadAttachments.mockResolvedValue([]);
+    await savePendingPrompt({
+      version: 2, pairId: credentials.pairId, expectedDesktopId: credentials.expectedDesktopId,
+      commandId: "collaboration", bridgeInstanceId: "bridge", draftKey: "draft:new", sessionId: "",
+      multiAgentEnabled: true, text: "compare", attachments: [], modelId: "provider/model",
+      thinkingLevel: "medium", mode: "chat", workspaceId: "", createdAt: 1,
+    });
+    const requestRetry = jest.fn(async ({ type }: { type: string }) => ({ data: type === "prompt" ? ack() : null }));
+    const client = { requestRetry, accessIdentity: "bridge" } as unknown as RemoteClient;
+    const { renderer } = await mountOutbox({ client });
+    expect(requestRetry).toHaveBeenCalledWith(expect.objectContaining({
+      type: "prompt", id: "collaboration", sessionId: "", multiAgentEnabled: true,
+    }), "");
+    await act(async () => renderer.unmount());
+  });
+
   it("reconciles a prompt while an existing conversation and draft are active", async () => {
     await savePendingPrompt({
       version: 2,
@@ -549,6 +566,7 @@ describe("usePromptOutbox sendMessage", () => {
   interface MountOpts {
     phase?: ConnectionPhase;
     draft?: boolean;
+    draftMultiAgent?: boolean;
     draftMode?: "chat" | "workspace";
     draftWorkspaceId?: string;
     modelId?: string;
@@ -588,6 +606,7 @@ describe("usePromptOutbox sendMessage", () => {
         phase: opts.phase ?? "connecting",
         businessReady: true,
         draft: opts.draft ?? true,
+        draftMultiAgent: opts.draftMultiAgent,
         draftMode: opts.draftMode ?? "chat",
         draftWorkspaceId: opts.draftWorkspaceId ?? "",
         modelId: opts.modelId ?? "provider/model",
@@ -629,6 +648,17 @@ describe("usePromptOutbox sendMessage", () => {
       recordError,
     };
   }
+
+  it("sends the collaboration opt-in only on the first message of the chosen draft", async () => {
+    const h = await mountSend({ draftMultiAgent: true });
+    h.selectedRef.current = "";
+    await act(async () => h.result.sendMessage("compare", []));
+    expect(h.requestRetry).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "", multiAgentEnabled: true }), "");
+    h.selectedRef.current = "existing";
+    await act(async () => h.result.sendMessage("again", []));
+    expect(h.requestRetry.mock.calls.at(-1)?.[0]).not.toHaveProperty("multiAgentEnabled");
+    await act(async () => h.renderer.unmount());
+  });
 
   it("places a programmatic send in the workspace it names before the draft state renders", async () => {
     const requestRetry = jest.fn(async () => ({ data: ack() }));

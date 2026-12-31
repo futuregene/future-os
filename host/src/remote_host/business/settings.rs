@@ -24,6 +24,14 @@ pub(super) async fn execute(cmd: &IncomingCmd, sink: &dyn ReplySink) {
                 Err(error) => reply(sink, false, Value::Null, Some(&error.to_string())).await,
             }
         }
+        "get_session_multi_agent" | "set_session_multi_agent" => {
+            let enabled = (cmd.cmd_type == "set_session_multi_agent").then_some(cmd.enabled);
+            reply_result(
+                sink,
+                crate::multi_agent::session_mode(&cmd.session_id, enabled).await,
+            )
+            .await;
+        }
         "get_session_computer_use" | "set_session_computer_use" => {
             let result = if cmd.cmd_type == "get_session_computer_use" {
                 crate::computer_use::get_session_state(&cmd.session_id).await

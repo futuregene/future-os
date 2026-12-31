@@ -63,5 +63,6 @@ impl Manager {
         self.display_projection_cache
             .lock()
             .retain(|entry| entry.session_id != id);
+        self.invalidate_summary(id);
     }
 }

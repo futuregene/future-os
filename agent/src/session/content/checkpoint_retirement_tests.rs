@@ -25,7 +25,7 @@ fn finish_cleanup(store: &SqliteStore) {
         .db
         .call(|db| {
             for _ in 0..128 {
-                if reclaim(db)? {
+                if reclaim(db, false)? {
                     return Ok(());
                 }
             }
@@ -68,7 +68,7 @@ fn rewrite_retires_old_receipts_and_error_owners_but_preserves_current_legacy_an
     manager
         .fail_compaction("s", &current, "current generation failure")
         .unwrap();
-    assert!(store.db.call(reclaim).is_err());
+    assert!(store.db.call(|db| reclaim(db, false)).is_err());
     let (old_copy, current_copy) = (old.clone(), current.clone());
     store.db.read(move |db| {
         for key in [&old_copy,&current_copy] {
@@ -150,9 +150,9 @@ fn one_retirement_slice_removes_at_most_64_owned_fields_and_never_scans_body_seg
         tx.commit()?;
         let count=|db:&Connection|->Result<i64> {Ok(db.query_row("SELECT count(*) FROM content_references WHERE session_id='s' AND owner_id=?1",[&owner],|row|row.get(0))?)};
         assert_eq!(count(db)?,129);
-        reclaim(db)?;assert_eq!(count(db)?,65);
-        reclaim(db)?;assert_eq!(count(db)?,1);
-        assert!(reclaim(db)?);assert_eq!(count(db)?,0);
+        reclaim(db, false)?;assert_eq!(count(db)?,65);
+        reclaim(db, false)?;assert_eq!(count(db)?,1);
+        assert!(reclaim(db, false)?);assert_eq!(count(db)?,0);
         assert!(!db.query_row("SELECT EXISTS(SELECT 1 FROM compaction_operations WHERE session_id='s' AND input_key=?1)",[key],|row|row.get::<_,bool>(0))?);
         Ok(())
     }).unwrap();

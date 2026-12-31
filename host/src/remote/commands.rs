@@ -677,6 +677,7 @@ mod bridge_tests {
                 "fusion_v1",
                 "fusion_settings_v1",
                 "council_v1",
+                "multi_agent_v1",
                 "computer_use_v1",
                 "computer_use_settings_v1",
                 "provider_management_v1",
@@ -2356,6 +2357,51 @@ mod bridge_tests {
             .starts_with(crate::remote_host::business::SESSION_BUSY_CODE));
         assert!(reply["error"].as_str().unwrap().contains("still running"));
 
+        bridge.stop().await;
+    }
+
+    #[tokio::test]
+    async fn mobile_multi_agent_opt_in_precedes_the_first_prompt_and_can_be_toggled() {
+        let _lock = mock_agent_lock();
+        let (_home, bridge) = active_bridge("cmd-team-draft").await;
+        let agent = ensure_mock_agent();
+        agent.clear_scripts();
+        agent.clear_requests();
+        agent.complete_next_run_stream();
+        let reply = bridge
+            .call(json!({"id": unique("cmd"), "type": "prompt",
+            "message": "compare both", "multiAgentEnabled": true}))
+            .await;
+        assert_eq!(reply["success"], true, "{reply}");
+        let session = reply["data"]["sessionId"].as_str().unwrap();
+        let actions: Vec<_> = agent
+            .requests()
+            .into_iter()
+            .filter(|(kind, sid)| {
+                sid == session && matches!(kind.as_str(), "set_session_multi_agent" | "prompt")
+            })
+            .map(|(kind, _)| kind)
+            .collect();
+        assert_eq!(actions, ["set_session_multi_agent", "prompt"]);
+        assert!(
+            agent
+                .last_full_request("set_session_multi_agent")
+                .unwrap()
+                .enabled
+        );
+
+        for (command, enabled) in [
+            ("get_session_multi_agent", true),
+            ("set_session_multi_agent", false),
+        ] {
+            let state = json!({"enabled": enabled, "available": true});
+            agent.script_for(command, session, true, state.clone(), "");
+            let reply = bridge.call(json!({"id": unique("cmd"), "type": command, "sessionId": session, "enabled": false})).await;
+            assert_eq!(reply["data"], state, "{reply}");
+        }
+        let update = agent.last_full_request("set_session_multi_agent").unwrap();
+        assert_eq!(update.session_id, session);
+        assert!(!update.enabled);
         bridge.stop().await;
     }
 

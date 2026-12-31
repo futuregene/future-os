@@ -72,6 +72,8 @@ pub(crate) fn route(cmd_type: &str) -> Option<Route> {
         "council_request"
         | "get_fusion_settings"
         | "update_fusion_settings"
+        | "get_session_multi_agent"
+        | "set_session_multi_agent"
         | "get_session_computer_use"
         | "set_session_computer_use"
         | "get_computer_use_status"
@@ -394,6 +396,8 @@ mod tests {
         "generate_session_title",
         "get_fusion_settings",
         "update_fusion_settings",
+        "get_session_multi_agent",
+        "set_session_multi_agent",
         "get_session_computer_use",
         "set_session_computer_use",
         "get_computer_use_status",

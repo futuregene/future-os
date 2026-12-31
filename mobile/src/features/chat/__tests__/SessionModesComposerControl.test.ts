@@ -6,7 +6,11 @@ import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { Pressable, Text } from "react-native";
 import { SessionModesComposerControl } from "../composer/SessionModesComposerControl";
 
+jest.mock("../../../version.generated", () => ({ IS_RELEASE: false }));
+jest.mock("react-native-safe-area-context", () =>
+  jest.requireActual("react-native-safe-area-context/jest/mock").default);
 jest.mock("lucide-react-native", () => ({
+  Users: () => null,
   MousePointer2: () => null,
   SlidersHorizontal: () => null,
 }));
@@ -32,6 +36,10 @@ function controls(
   const cua = options?.cua ?? cuaOff;
   return {
     selectedSessionId: "s1",
+    getSessionMultiAgent: jest.fn(async () => ({ available: true, enabled: false })),
+    setSessionMultiAgent: jest.fn(async (_id: string, enabled: boolean) => ({ available: true, enabled })),
+    setDraftMultiAgent: jest.fn(),
+    draftMultiAgent: false,
     capabilities: new Set(options?.capabilities ?? ["computer_use_v1"]),
     getSessionComputerUse: jest.fn(async () => cua),
     setSessionComputerUse: options?.setCua ?? jest.fn(async (_sessionId: string, enabled: boolean) => ({
@@ -71,9 +79,58 @@ test("capability gating hides the control from an older host", async () => {
   act(() => tree.unmount());
 });
 
+test("a draft with no session can opt in without contacting the Agent", async () => {
+  const remote = { ...controls({ capabilities: ["multi_agent_v1"] }), selectedSessionId: "", draft: true };
+  const tree = await render(remote);
+  act(() => press(tree, "chat.sessionModesTriggerTeam").props.onPress());
+  act(() => press(tree, "chat.multiAgentEnable").props.onPress());
+  expect(remote.setDraftMultiAgent).toHaveBeenCalledWith(true);
+  expect(remote.getSessionMultiAgent).not.toHaveBeenCalled();
+  expect(remote.setSessionMultiAgent).not.toHaveBeenCalled();
+  act(() => tree.unmount());
+});
+
+test("collaboration works without Computer Use, even if an earlier read finishes after the toggle", async () => {
+  const remote = controls({ capabilities: ["multi_agent_v1", "computer_use_v1"], cua: { ...cuaOff, globalEnabled: false } });
+  const tree = await render(remote);
+  let finish!: () => void;
+  jest.mocked(remote.getSessionMultiAgent).mockImplementationOnce(() => new Promise(resolve => {
+    finish = () => resolve({ available: true, enabled: false });
+  }));
+  act(() => press(tree, "chat.sessionModesTriggerTeam").props.onPress());
+  await act(async () => press(tree, "chat.multiAgentEnable").props.onPress());
+  expect(remote.setSessionMultiAgent).toHaveBeenCalledWith("s1", true);
+  await act(async () => finish());
+  expect(press(tree, "chat.multiAgentDisable").props["aria-checked"]).toBe(true);
+  act(() => tree.unmount());
+});
+
+test("both switches share one menu; a failed write keeps the original state", async () => {
+  const remote = controls({ capabilities: ["multi_agent_v1", "computer_use_v1"] });
+  jest.mocked(remote.setSessionMultiAgent).mockRejectedValueOnce(new Error("timeout"));
+  const tree = await render(remote);
+  await act(async () => press(tree, "chat.sessionModesTriggerBoth").props.onPress());
+  const titles = tree.root.findAllByType(Text).map(node => node.props.children);
+  expect(titles).toContain("chat.multiAgentTitle");
+  expect(titles.indexOf("chat.computerUseTitle")).toBeGreaterThan(titles.indexOf("chat.multiAgentTitle"));
+  await act(async () => press(tree, "chat.multiAgentEnable").props.onPress());
+  expect(press(tree, "chat.multiAgentEnable").props["aria-checked"]).toBe(false);
+  expect(tree.root.findAllByType(Text).some(node => node.props.children === "chat.sessionModeFailed")).toBe(true);
+  act(() => tree.unmount());
+});
+
+test("a child session cannot delegate again", async () => {
+  const remote = controls({ capabilities: ["multi_agent_v1"] });
+  jest.mocked(remote.getSessionMultiAgent).mockResolvedValue({ available: false, enabled: false });
+  const tree = await render(remote);
+  expect(tree.root.findAllByType(Pressable)).toHaveLength(0);
+  act(() => tree.unmount());
+});
+
 test("one icon opens a menu containing only Computer Use", async () => {
   const remote = controls();
   const tree = await render(remote);
+  expect(remote.getSessionMultiAgent).not.toHaveBeenCalled();
   const triggers = tree.root.findAll(item => item.props.accessibilityLabel === "chat.sessionModesTriggerComputerUse" && typeof item.props.onPress === "function");
   expect(triggers).toHaveLength(1);
   openMenu(tree);

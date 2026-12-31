@@ -254,7 +254,7 @@ fn modified_runs_stop_replaying_immediately_and_retirement_is_bounded() {
     store.db.call(|db| {
         db.execute("INSERT INTO retired_streams(stream_id) SELECT id FROM stream_runs WHERE session_id='s' AND run_id='r'",[])?;
         let before:i64 = db.query_row("SELECT count(*) FROM stream_changes",[],|row|row.get(0))?;
-        reclaim_retired(db)?;
+        reclaim_retired(db, false)?;
         let after:i64 = db.query_row("SELECT count(*) FROM stream_changes",[],|row|row.get(0))?;
         assert!((1..=64).contains(&(before-after)));
         Ok(())

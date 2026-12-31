@@ -216,13 +216,13 @@ export function EntryDetail({ c, push, entry, back, artifactId, resumeChat }: Sc
   return <Content revealEditors>
     {changed && <Text style={s.warn}>{w("版本或状态已变更，保留原稿。请返回查看最新记录。", "Version or status changed. Draft retained. Go back for the current record.")}</Text>}
     <Card>
-      <Text style={s.accent}>{project} · {entry.kind === "result" && entry.status === "saved" ? w("助手回复摘录 · 还不是成品", "Run excerpt · not delivered") : `${l[entry.kind]} · ${l[entry.status]}`} · {time(entry.updatedAtMs)}</Text>
       <Text accessibilityRole="header" style={s.title}>{entry.title}</Text>
-      {entry.text !== entry.title && <Text selectable style={s.text}>{entry.text}</Text>}
-      {!!entry.buildId && <Text selectable style={s.title}>{w("版本", "Version")} · {entry.buildId}</Text>}
+      <Text style={s.hint}>{project} · {entry.kind === "result" && entry.status === "saved" ? w("助手回复摘录 · 还不是成品", "Run excerpt · not delivered") : `${l[entry.kind]} · ${l[entry.status]}`}</Text>
+      {!!entry.text && entry.text !== entry.title && <Text selectable style={s.text}>{entry.text}</Text>}
+      {!!entry.buildId && <Text selectable style={s.accent}>{w("版本", "Version")} · {entry.buildId}</Text>}
       {!entry.buildId && ["work", "result"].includes(entry.kind) && <Text style={s.hint}>{w("还没有交付版本", "No build recorded")}</Text>}
       {!!entry.accept && <Text selectable style={s.text}>{w("怎样才算做好", "What you asked for")} · {entry.accept}</Text>}
-      {!!entry.evidence && <Text selectable style={s.text}>{entry.evidence}</Text>}
+      {!!entry.evidence && entry.evidence !== entry.text && <Text selectable style={s.text}>{entry.evidence}</Text>}
       <View style={s.wrap}>
         {c.data.workControl && entry.control && entry.kind === "work" && <Action label={w("看进展", "Progress")} disabled={changed} onPress={() => push({ page: "work", entry, view: "progress" })} />}
         {entry.sessionId && <Action label={w("打开原会话与附件", "Open source conversation and files")} disabled={changed || !c.canOpen(entry.sessionId)} onPress={() => c.openSession(entry.sessionId!)} />}
@@ -239,15 +239,15 @@ export function EntryDetail({ c, push, entry, back, artifactId, resumeChat }: Sc
       });
       push({ page: "compose", target });
     }} />}
-    {entry.buildId && ["work", "result"].includes(entry.kind) && ["delivered", "verified", "rework"].includes(entry.status) && <Card>
+    {entry.buildId && ["work", "result"].includes(entry.kind) && ["delivered", "verified", "rework"].includes(entry.status) && <Disclosure label={w("写反馈", "Leave feedback")} initiallyOpen={!!text}>
       <Field multiline label={`${w("反馈", "Feedback")} · ${entry.buildId}`} value={text} onChangeText={value => c.edit(feedback, { text: value })} />
       <Action primary label={w("只记下意见，先不修改", "Record feedback only")} disabled={!text.trim() || changed || c.blocked(feedback)} onPress={() => void c.send({ op: "feedback", sourceId: id, revision, buildId: entry.buildId!, text }, feedback)} />
-    </Card>}
+    </Disclosure>}
     {question && <Card>
       <Text style={s.text}>{w("这项工作正在等你答复。请先回答问题，再记录交付或验收结果。", "This work is waiting for your answer. Reply before recording an outcome.")}</Text>
       <Action primary label={w("打开待答问题", "Open question")} onPress={() => push({ page: "focus", batch: [question] })} />
     </Card>}
-    {entry.kind === "work" && !!entry.runId && !changed && !question && <Card>
+    {entry.kind === "work" && !!entry.runId && !changed && !question && (
       <Disclosure label={w("记录交付与验收（可选）", "Record delivery and verification (optional)")}>
         <View style={s.wrap}>{(["delivered", "verified", "rework", "failed"] as const).map(v => <Action key={v} label={l[v]} selected={outcome === v} disabled={v === "verified" && entry.status !== "delivered"} onPress={() => setOutcome(v)} />)}</View>
         <Field label={w("版本编号", "Build ID")} value={fixed ? build : draft?.build ?? entry.buildId ?? ""} editable={!fixed} onChangeText={value => c.edit(outcomeKey, { build: value })} />
@@ -264,8 +264,9 @@ export function EntryDetail({ c, push, entry, back, artifactId, resumeChat }: Sc
           });
         }} />
       </Disclosure>
-    </Card>}
+    )}
     <Disclosure label={w("管理记录", "Manage record")}>
+      <Text style={s.hint}>{time(entry.updatedAtMs)}</Text>
       {!!entry.runId && <Text selectable style={s.hint}>{w("运行编号", "Run")} · {entry.runId}</Text>}
       <View style={s.wrap}>
         <Action label={current?.seen ? w("标为未阅", "Mark unread") : w("标为已阅", "Mark read")} disabled={changed || c.blocked("mark")} onPress={() => mark("seen")} />

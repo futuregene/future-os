@@ -1099,6 +1099,7 @@ mod recall;
 #[path = "reader_summary.rs"]
 mod summary;
 
+pub(crate) use summary::SessionDirectoryRow;
 #[cfg(test)]
 pub(crate) use summary::BATCH_SUMMARY_SQL;
 

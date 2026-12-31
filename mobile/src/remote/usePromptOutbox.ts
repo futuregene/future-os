@@ -102,6 +102,7 @@ function samePendingPrompt(
     pending.text.trim() === candidate.text.trim() &&
     pending.modelId === candidate.modelId &&
     pending.thinkingLevel === candidate.thinkingLevel &&
+    pending.multiAgentEnabled === candidate.multiAgentEnabled &&
     pending.mode === candidate.mode &&
     pending.workspaceId === candidate.workspaceId &&
     (pending.busyPolicy ?? "") === (candidate.busyPolicy ?? "") &&
@@ -158,6 +159,7 @@ async function deliverPendingPrompt(
         ...(uploaded.length
           ? { attachments: uploaded.map((attachment) => ({ uploadId: attachment.uploadId! })) }
           : {}),
+        ...(pending.multiAgentEnabled ? { multiAgentEnabled: true } : {}),
         // What this send means if the session is still running: the phone used
         // to answer that itself by holding the message, and the session is the
         // one place the answer can be true for every device.
@@ -221,6 +223,7 @@ interface PromptOutboxOptions {
   phase: ConnectionPhase;
   businessReady: boolean;
   draft: boolean;
+  draftMultiAgent?: boolean;
   draftMode: "chat" | "workspace";
   draftWorkspaceId: string;
   modelId: string;
@@ -246,6 +249,7 @@ export function usePromptOutbox({
   phase,
   businessReady,
   draft,
+  draftMultiAgent,
   draftMode,
   draftWorkspaceId,
   modelId,
@@ -338,6 +342,9 @@ export function usePromptOutbox({
         sessionId: targetSessionId,
         text,
         attachments,
+        // Programmatic sends naming their own destination are not this composer's draft.
+        ...(targetDraft && !targetSessionId && !options?.mode && draftMultiAgent
+          ? { multiAgentEnabled: true as const } : {}),
         ...(options?.busyPolicy ? { busyPolicy: options.busyPolicy } : {}),
         ...(options?.appId ? { appId: options.appId } : {}),
         modelId,
@@ -514,6 +521,7 @@ export function usePromptOutbox({
       credentialsRef,
       conversationEpochRef,
       draft,
+      draftMultiAgent,
       draftMode,
       draftWorkspaceId,
       fileTransferSupported,

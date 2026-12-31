@@ -84,6 +84,14 @@
       "x-ts-type": "string",
       "type": "string"
     },
+    "multiAgentEnabled": {
+      "x-rust-name": "multi_agent_enabled",
+      "x-rust-type": "bool",
+      "default": false,
+      "x-ts-type": "boolean",
+      "type": "boolean",
+      "description": "prompt: opt a new conversation into multi-agent collaboration before its first turn (multi_agent_v1). Ignored on existing sessions."
+    },
     "busyPolicy": {
       "x-rust-name": "busy_policy",
       "x-rust-type": "String",

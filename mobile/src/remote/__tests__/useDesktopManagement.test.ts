@@ -23,6 +23,17 @@ function mount() {
   return { client, ref, api, tree, request, requestRetry };
 }
 
+test("collaboration reads use the selected session and writes never retry", async () => {
+  const h = mount();
+  await h.api.getSessionMultiAgent("s");
+  expect(h.requestRetry).toHaveBeenCalledWith({ type: "get_session_multi_agent", sessionId: "s" }, "settings");
+  h.request.mockRejectedValueOnce(new Error("timeout"));
+  await expect(h.api.setSessionMultiAgent("s", false)).rejects.toThrow("timeout");
+  expect(h.request).toHaveBeenCalledWith({ type: "set_session_multi_agent", sessionId: "s", enabled: false }, "settings", 60_000);
+  expect(h.request).toHaveBeenCalledTimes(1);
+  act(() => h.tree.unmount());
+});
+
 test("Council pins the machine, pages reads and never retries an uncertain answer", async () => {
   const h = mount();
   try {

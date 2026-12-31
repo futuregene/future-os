@@ -107,6 +107,8 @@ interface RemoteContextValue extends ReturnType<typeof useDesktopManagement> {
   selectedSessionId: string;
   selectedTitle: string;
   draft: boolean;
+  draftMultiAgent: boolean;
+  setDraftMultiAgent(enabled: boolean): void;
   draftMode: "chat" | "workspace";
   draftWorkspaceId: string;
   timeline: TimelineState;
@@ -484,6 +486,7 @@ function samePublishedData(previous: RuntimeEntry | undefined, next: RuntimeEntr
     && previous.catalog.approvalTier === next.catalog.approvalTier
     && previous.catalog.sandboxAvailable === next.catalog.sandboxAvailable
     && previous.catalog.sandboxCode === next.catalog.sandboxCode
+    && previous.conversation.draftMultiAgent === next.conversation.draftMultiAgent
     && previous.conversation.modelId === next.conversation.modelId
     && previous.conversation.thinkingLevel === next.conversation.thinkingLevel
     && previous.conversation.sessionUsage === next.conversation.sessionUsage;
@@ -611,6 +614,8 @@ const NO_MANAGEMENT = {
   codexAdapter: noop as never,
   opencodeAdapter: noop as never,
   agyAdapter: noop as never,
+  getSessionMultiAgent: noop as never,
+  setSessionMultiAgent: noop as never,
   getComputerUseStatus: noop as never,
   setComputerUseEnabled: noop as never,
   requestComputerUsePermissions: noop as never,
@@ -694,6 +699,8 @@ function machineSurface(
     selectedSessionId: runtime?.selectedSessionId ?? "",
     selectedTitle: runtime?.selectedTitle ?? "",
     draft: runtime?.draft ?? false,
+    draftMultiAgent: runtime?.conversation.draftMultiAgent ?? false,
+    setDraftMultiAgent: runtime?.conversation.setDraftMultiAgent ?? noop,
     draftMode: runtime?.draftMode ?? "chat",
     draftWorkspaceId: runtime?.draftWorkspaceId ?? "",
     streaming: runtime?.streaming ?? false,
@@ -1419,6 +1426,7 @@ export function RemoteProvider({ children }: PropsWithChildren) {
     activeRuntime?.conversation.probeGitRepo,
     activeRuntime?.conversation.getGitCommit,
     activeRuntime?.conversation.listSkills,
+    activeRuntime?.conversation.draftMultiAgent,
     activeRuntime?.conversation.modelId,
     activeRuntime?.conversation.newConversation,
     activeRuntime?.conversation.prepareAttachment,

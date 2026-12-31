@@ -115,6 +115,7 @@ test("a version-bound feedback record is not a work request or verification", as
   await tab(2);
   const result = tree.root.findAllByType(Card).find(x => x.findAllByType(Text).some(t => t.props.children === "Spring page proofs"))!;
   await act(async () => result.props.onPress());
+  await press("Leave feedback");
   await act(async () => field("Feedback · r3").props.onChangeText("page two"));
   await act(async () => action("Record feedback only").props.onPress());
   expect(api.mock.calls.slice(2)).toEqual([["mac", { op: "feedback", scopeId: "shot", requestId: expect.any(String), sourceId: "proof", revision: 2, buildId: "r3", text: "page two" }]]);
@@ -271,7 +272,9 @@ test("pending is not accepted; rejected retains text; changed project, expired q
 
 test("snoozing an invitation keeps the answer draft, finishes a fixed batch and can be undone in All", async () => {
   await mount(createElement(CouncilScreen, props));
-  expect(messages()).toContain("1 invitation");
+  expect(messages()).toContain("Today’s to-dos · 1");
+  expect(messages()).toContain("Invitation");
+  expect(messages()).not.toContain("Daily briefing");
   expect(messages()).not.toContain("1 to decide");
   await press("Review →");
   await act(async () => field("Add a note (optional)").props.onChangeText("later draft"));

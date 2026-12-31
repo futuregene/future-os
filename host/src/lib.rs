@@ -78,6 +78,8 @@ mod crash_log;
 /// Allocation-failure reporting installed as the Desktop global allocator.
 pub use crash_log::ReportingAlloc;
 pub mod environment;
+/// Process/system memory samples for the host log and allocation failures.
+pub mod memory;
 
 pub mod agent_bridge;
 pub mod agent_providers;

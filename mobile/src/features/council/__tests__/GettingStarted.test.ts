@@ -65,7 +65,9 @@ test("actual questions, permission requests and results each take precedence ove
   setLanguage("zh-CN"); emptyToday(); await more("refresh");
   expect(messages()).toContain(councilExamples(true)[0]!.title);
   await press("前往项目 →");
-  expect(action("开始一件新工作")).toBeDefined();
+  expect(action("开始一件新工作")).toBeUndefined();
+  await press("更多");
+  expect(tree.root.findByType(SelectionSheet).props.options).toContainEqual({ value: "new", label: "开始一件新工作" });
 });
 
 test("project preview confirms only the renamed selection and submits stamped IDs to the connected account", async () => {

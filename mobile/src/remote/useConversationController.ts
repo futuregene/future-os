@@ -94,6 +94,7 @@ export function useConversationController({
   refreshSessions,
   closeConversation,
 }: ConversationControllerOptions) {
+  const [draftMultiAgent, setDraftMultiAgent] = useState(false);
   const [modelId, setModelId] = useState("");
   const [thinkingLevel, setThinkingLevelState] = useState<ThinkingLevel>(DEFAULT_THINKING_LEVEL);
   // Session token usage + amount, refreshed by every get_state read (open,
@@ -233,6 +234,7 @@ export function useConversationController({
       setOpeningSession(false);
       setSelectedSessionId("");
       selectedRef.current = "";
+      setDraftMultiAgent(false);
       setDraft(true);
       setDraftMode(mode);
       setDraftWorkspaceId(workspaceId);
@@ -707,6 +709,8 @@ export function useConversationController({
   );
 
   return {
+    draftMultiAgent,
+    setDraftMultiAgent,
     modelId,
     thinkingLevel,
     sessionUsage,

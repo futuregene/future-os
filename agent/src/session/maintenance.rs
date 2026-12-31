@@ -135,7 +135,9 @@ impl Manager {
         let store = self.storage()?;
         let deadline = Instant::now() + SLICE;
         loop {
-            let done = store.db.call_as("organize_collect", content::reclaim)?;
+            let done = store
+                .db
+                .call_as("organize_collect", |db| content::reclaim(db, true))?;
             if done {
                 break;
             }

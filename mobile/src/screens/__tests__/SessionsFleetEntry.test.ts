@@ -33,11 +33,26 @@ beforeEach(() => {
   jest.spyOn(remote, "DesktopScope").mockImplementation(({ desktopId, children }) =>
     createElement(scope.Provider, { value: desktopId }, children));
   jest.spyOn(remote, "useRemoteControls").mockImplementation(function useScopedRemote() {
-    return (useContext(scope) === "mac" ? selected : peer) as unknown as ReturnType<typeof remote.useRemoteControls>;
+    return (useContext(scope) === "peer" ? peer : selected) as unknown as ReturnType<typeof remote.useRemoteControls>;
   });
 });
 
-test("one row counts per reader, including equal names and equal keys, and only uses status", async () => {
+test("the More row stays a single regular-weight label with one of five computers available", async () => {
+  setLanguage("zh");
+  selected.desktopOnline = selected.desktopReadable = false;
+  selected.desktops.push(...[1, 2, 3].map(i => ({ desktopId: `off${i}`, pairId: `pair-off${i}`, name: `Offline ${i}` })));
+  response.briefKeys = undefined;
+  await mount(entry());
+  expect(messages()).toBe("军机处");
+  expect(label()).toBe("军机处");
+  const title = get("council-menu-label")!.props;
+  expect(title.numberOfLines).toBe(1);
+  expect(StyleSheet.flatten(title.style).fontWeight).toBe("400");
+  await press(label());
+  expect(props.onOpen).toHaveBeenCalledWith("peer", true);
+});
+
+test("one row groups unread hints per reader, including equal names and equal keys, and only uses status", async () => {
   selected.desktops[0]!.name = "Studio";
   response.briefKeys = ["shared", "shared", ""];
   await acknowledgeBriefs(selectedKey, ["shared"]);
@@ -45,10 +60,10 @@ test("one row counts per reader, including equal names and equal keys, and only 
   await mount(entry());
   expect(api.mock.calls).toEqual([["peer", { op: "status" }], ["mac", { op: "status" }]]);
   expect(tree.root.findAll(node => node.props.testID === "open-council" && typeof node.props.onPress === "function")).toHaveLength(1);
-  expect(label()).toBe("Council, new to-dos · 2 waiting · 2 desktops · 1 · Studio · 2 · Studio");
+  expect(label()).toBe("Council, new to-dos");
   expect(get("council-new-briefs")).toBeDefined();
-  expect(get("council-waiting")!.props.children).toBe("2 waiting");
-  expect(row().findAllByType(ChevronRight)).toHaveLength(1);
+  expect(messages()).toBe("Council Startup");
+  expect(row().findAllByType(ChevronRight)).toHaveLength(0);
   expect(StyleSheet.flatten(row().props.style({ pressed: true }))).toMatchObject({ minHeight: 48, opacity: expect.any(Number) });
   expect(StyleSheet.flatten(row().props.style({ pressed: false })).opacity).toBeUndefined();
   expect(props.onStartup.mock.calls).toEqual([["mac", "pair", "shot"]]);
@@ -59,9 +74,9 @@ test("one row counts per reader, including equal names and equal keys, and only 
   await acknowledgeBriefs(peerKey, ["shared"]);
   peer.desktopSettingsRevision++;
   await rerender();
-  expect(label()).toBe("Council · 1+ waiting · 1/2 desktops · 2 · Studio");
+  expect(label()).toBe("Council");
   await flush();
-  expect(label()).toBe("Council · 2 waiting · 2 desktops · 1 · Studio · 2 · Studio");
+  expect(label()).toBe("Council");
   expect(get("council-new-briefs")).toBeUndefined();
   expect(props.onStartup).toHaveBeenCalledTimes(1);
   expect(api).toHaveBeenCalledTimes(3);
@@ -81,7 +96,7 @@ test.each(["offline", "standby", "revoked", "unsupported", "failed", "disabled",
     await saveStartup(peerKey, true);
     await saveStartup(selectedKey, true);
     await mount(entry());
-    expect(label()).toBe("Council, new to-dos · 1+ waiting · 1/2 desktops · Laptop");
+    expect(label()).toBe("Council, new to-dos");
     expect(get("council-startup-shortcut")).toBeUndefined();
     expect(get("council-new-briefs")).toBeDefined();
     expect(props.onStartup.mock.calls).toEqual(["failed", "disabled", "signed out"].includes(state) ? [["mac", "pair", undefined]] : []);
@@ -94,11 +109,11 @@ test.each(["offline", "standby", "revoked", "unsupported", "failed", "disabled",
   },
 );
 
-test("missing hints are unknown, not empty; a verified legacy host still opens", async () => {
+test("missing hints add no status text; a verified legacy host still opens", async () => {
   mockDimensions.width = 320; setLanguage("zh");
   api.mockImplementation(async id => ({ ...response, briefKeys: id === "peer" ? undefined : [] }));
   await mount(entry());
-  expect(label()).toBe("军机处 · 待答未知 · 2 台电脑 · Laptop · Studio");
+  expect(label()).toBe("军机处");
   expect(row().findAllByType(ChevronRight)).toHaveLength(0);
   expect(get("council-new-briefs")).toBeUndefined();
   await press(label());
@@ -106,11 +121,11 @@ test("missing hints are unknown, not empty; a verified legacy host still opens",
   api.mockImplementation(async id => ({ ...response, briefKeys: id === "peer" ? [] : ["a"] }));
   peer.desktopSettingsRevision++; selected.desktopSettingsRevision++;
   await rerender(); await flush();
-  expect(label()).toBe("军机处，有新待办 · 1 待答 · 2 台电脑 · Laptop · Studio");
+  expect(label()).toBe("军机处，有新待办");
   api.mockImplementation(async () => ({ ...response, briefKeys: [] }));
   selected.desktopSettingsRevision++;
   await rerender(); await flush();
-  expect(label()).toBe("军机处 · 2 台电脑 · Laptop · Studio");
+  expect(label()).toBe("军机处");
   expect(get("council-waiting")).toBeUndefined();
 });
 
@@ -183,16 +198,19 @@ test("a slow selected desktop never delays a peer or publishes after re-pairing"
   api.mockImplementation(id => id === "peer" ? Promise.resolve({ ...response, briefKeys: [] }) : new Promise(done => { finish = done; }));
   await saveStartup(selectedKey, true);
   await mount(entry());
-  expect(label()).toBe("Council · Count unknown · 1/2 desktops · Laptop");
+  expect(label()).toBe("Council");
+  expect(get("council-startup-shortcut")).toBeUndefined();
   expect(props.onStartup).not.toHaveBeenCalled();
   selected.desktops[1]!.pairId = "replacement";
   await rerender();
   await act(async () => finish({ ...response, briefKeys: ["stale"] }));
-  expect(label()).toBe("Council · Count unknown · 1/2 desktops · Laptop");
+  expect(label()).toBe("Council");
+  expect(get("council-startup-shortcut")).toBeUndefined();
   expect(props.onStartup).not.toHaveBeenCalled();
   api.mockResolvedValue({ ...response, briefKeys: [] });
   await flush();
-  expect(label()).toBe("Council · 2 desktops · Laptop · Studio");
+  expect(label()).toBe("Council");
+  expect(get("council-startup-shortcut")).toBeDefined();
   expect(props.onStartup.mock.calls).toEqual([["mac", "replacement", undefined]]);
 });
 
@@ -214,7 +232,7 @@ test("a disk failure cannot opt in or suppress the other reader's dot", async ()
   const read = AsyncStorage.getItem.bind(AsyncStorage);
   jest.spyOn(AsyncStorage, "getItem").mockImplementation(key => key.startsWith(selectedKey) ? Promise.reject(new Error("disk")) : read(key));
   await mount(entry());
-  expect(label()).toBe("Council, new to-dos · 2 waiting · 2 desktops · Laptop · Studio");
+  expect(label()).toBe("Council, new to-dos");
   expect(props.onStartup.mock.calls).toEqual([["mac", "pair", undefined]]);
 });
 

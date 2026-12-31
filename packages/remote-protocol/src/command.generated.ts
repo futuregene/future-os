@@ -13,6 +13,8 @@ export interface RemoteCommand {
   type: string;
   sessionId?: string;
   message?: string;
+  /** prompt: opt a new conversation into multi-agent collaboration before its first turn (multi_agent_v1). Ignored on existing sessions. */
+  multiAgentEnabled?: boolean;
   /** prompt: what a send means while this session already has a run in flight (enqueue_if_busy | enqueue_coalescing | supersede_session). Absent keeps the refusal legacy clients expect. */
   busyPolicy?: string;
   /** approval_decision */

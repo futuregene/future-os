@@ -4,14 +4,14 @@ import { ActivityIndicator, BackHandler, Keyboard, KeyboardAvoidingView, Platfor
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Activity, MessagesSquare, PackageOpen, ArrowUp, ChevronDown, ChevronLeft, Ellipsis, Folder, Plus, RefreshCw, ListTodo, X } from "lucide-react-native";
 import { DesktopScope, useRemoteControls } from "../../remote/RemoteContext";
-import { computerLabel } from "../../remote/deviceName";
+import { ComputerPicker } from "./ComputerPicker";
 import { useKeyboardHeight } from "../../lib/useKeyboardHeight";
 import { SelectionSheet } from "../../components/SelectionSheet";
 import { Fleet } from "./CouncilFleet";
 import { ownerKey, type Step } from "./fleet";
 import { useGate } from "./Gate";
 import { problem, useCouncil, type Controller } from "./useCouncil";
-import { Action, Brand, Card, Content, Disclosure, confirmAction, labels, time, useInk, useStyles, useWords } from "./ui";
+import { Action, Brand, Card, Content, Disclosure, confirmAction, labels, time, useInk, useKeyboardVisible, useStyles, useWords } from "./ui";
 import { answerKey, composeKey, questions, type Route, type ScreenProps, type Tab } from "./routes";
 import { Generating, useDiscovery } from "./Discovery";
 import { Board } from "./Board";
@@ -55,7 +55,7 @@ function Unified(props: Props) {
     if (!desktops.some(d => d.desktopId === props.desktopId && d.pairId === props.startup!.pairId)) return <Unavailable onBack={props.onBack} />;
     return <DesktopScope desktopId={props.desktopId}><CheckLaunch {...props} enter={enter} /></DesktopScope>;
   }
-  return <Fleet onBack={props.onBack} settings={device => props.onSettings(device.desktopId, device.pairId)}
+  return <Fleet desktopId={props.desktopId} startCombined={!!props.startup} onBack={props.onBack} settings={device => props.onSettings(device.desktopId, device.pairId)}
     detail={({ owner, route }, back, feed, step) => <CouncilScreen key={JSON.stringify([ownerKey(owner), step?.index])}
       desktopId={owner.desktopId} startup={owner} initial={route} step={step} label={feed.name} base={feed.data}
       onBack={back} onSwitch={props.onSwitch} onSettings={() => props.onSettings(owner.desktopId, owner.pairId)}
@@ -132,7 +132,7 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
   const draftKey = slot("chat", gate.pairId);
   const [examplesHidden, hideExamples] = useState(false);
   const [menu, setMenu] = useState<"devices" | "more" | "intent">();
-  const [keyboard, setKeyboard] = useState(false);
+  const keyboard = useKeyboardVisible();
   const [reconnectError, setReconnectError] = useState(false);
   const route = stack[stack.length - 1];
   const remote = gate.remote;
@@ -173,11 +173,6 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
     else onBack();
   };
   useEffect(() => {
-    const show = Keyboard.addListener("keyboardDidShow", () => setKeyboard(true));
-    const hide = Keyboard.addListener("keyboardDidHide", () => setKeyboard(false));
-    return () => { show.remove(); hide.remove(); };
-  }, []);
-  useEffect(() => {
     if (guide.visible || source.inChat) return;
     const sub = BackHandler.addEventListener("hardwareBackPress", () => { if (source.active) source.cancel(); else back(); return true; });
     return () => sub.remove();
@@ -193,8 +188,9 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
   const common = c && { c, push, back };
   const resumeChat = () => { setStack([]); setTab("chat"); };
   const menuItems = {
-    devices: remote.desktops.map(x => ({ value: x.desktopId, label: computerLabel(remote.desktops, x.desktopId) })),
     more: [
+      ...(!route && tab === "projects" ? [{ value: "new", label: w("开始一件新工作", "Start new work") }] : []),
+      ...(!route && tab === "chat" ? [{ value: "search", label: w("搜索消息", "Search messages") }] : []),
       ...(chat ? [{ value: "activity", label: w("运行中", "Running") }] : []),
       { value: "refresh", label: w("重新核对", "Refresh") }, { value: "drafts", label: w("本机草稿", "Local drafts") },
       { value: "receipts", label: w("发送记录", "Receipts") },
@@ -207,12 +203,13 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
   const draft = c?.journal.drafts[key];
   const refresh = () => { void gate.refresh(); void state.refresh(); };
   function select(value: string) {
-    if (menu === "devices") { if (value !== desktopId) onSwitch(value); return; }
     if (menu === "intent") {
       if (value !== "idea" && value !== "explore" && value !== "delegate") return;
       c?.edit(key, { intent: value, autoIntent: false });
       push({ page: "compose", target: {} });
-    } else if (value === "exit") onBack();
+    } else if (value === "search" && !route && tab === "chat") chatNav.current?.search();
+    else if (value === "new" && !route && tab === "projects") push({ page: "compose", target: {} });
+    else if (value === "exit") onBack();
     else if (value === "activity" && chat) {
       if (tab !== "activity") priorTab.current = tab;
       if (c?.page) c.setPage(0);
@@ -243,8 +240,9 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
         </Pressable>}
         {!initial && !scan.generating && <Pressable disabled={!!opening} ref={more} onLayout={measure} accessibilityRole="button" accessibilityLabel={w("更多", "More")} style={s.touch} onPress={() => setMenu("more")}><Ellipsis size={21} color={ink.ink} /></Pressable>}
       </View>
-      {menu && <SelectionSheet visible title={menu === "devices" ? w("工作电脑", "Work computer") : menu === "intent" ? w("想做点什么？", "What would you like to do?") : w("更多", "More")}
-        options={menuItems[menu]} selectedValue={menu === "devices" ? desktopId : null} onSelect={select} onClose={() => setMenu(undefined)} closeLabel={w("关闭", "Close")} emptyLabel={w("暂无可用设备", "No devices")} />}
+      {menu === "devices" ? <ComputerPicker desktopId={desktopId} currentReady={gate.verified && gate.readable && gate.desktopOnline && gate.allowed}
+        onSwitch={onSwitch} onClose={() => setMenu(undefined)} /> : menu && <SelectionSheet visible title={menu === "intent" ? w("想做点什么？", "What would you like to do?") : w("更多", "More")}
+        options={menuItems[menu]} selectedValue={null} onSelect={select} onClose={() => setMenu(undefined)} closeLabel={w("关闭", "Close")} emptyLabel={w("暂无可用设备", "No devices")} />}
       {source.warning}
       {state.storageError && <View style={s.note}><Text style={s.warn}>{w("无法读写草稿或发送记录，已停止发送。", "Cannot read or save drafts and receipts. Sending is disabled.")}</Text><Action label={w("重试存储", "Retry storage")} onPress={() => void state.restore()} /></View>}
       {legacyPartial && !readWarning && <Text style={[s.inset, s.hint]}>{w("记录按页显示，部分会话可能未载入。", "History is shown in pages. Some conversations may be missing.")}</Text>}
@@ -278,10 +276,12 @@ function Workspace({ gate, desktopId, scopeId, onOpenSession, renderChat, onSwit
               <Pressable accessibilityRole="button" accessibilityLabel={w("选择帮忙方式", "Choose intent")} style={s.touch} onPress={() => setMenu("intent")}><Plus color={ink.accent} size={22} /></Pressable>
               <TextInput style={[s.field, s.flat]} accessibilityLabel={w("本机草稿", "Local draft")} placeholder={w("想让助手做什么？", "What do you need?")} placeholderTextColor={ink.muted}
                 value={draft?.text ?? ""} onChangeText={text => c.edit(key, { text, ...(!draft && { autoIntent: true }) })} />
-              <Pressable accessibilityRole="button" accessibilityLabel={w("核对目标与内容", "Review target and content")} style={[s.touch, s.primary, { borderRadius: 14 }]} onPress={() => push({ page: "compose", target: {} })}><ArrowUp size={21} color={ink.page} /></Pressable>
+              <Pressable accessibilityRole="button" accessibilityLabel={w("核对目标与内容", "Review target and content")} style={s.touch} onPress={() => push({ page: "compose", target: {} })}>
+                <View style={{ backgroundColor: ink.accent, borderRadius: 18, padding: 8 }}><ArrowUp size={20} color={ink.page} /></View>
+              </Pressable>
             </View>}
             {(!keyboard || guide.visible) && <View style={s.row}>{tabs.map(([name, label, Icon, anchor]) => <Pressable key={name} disabled={!!opening} testID={name === "activity" ? "council-activity" : `council-tab-${name}`} accessibilityLabel={name === "activity" ? label : undefined} ref={anchor} onLayout={measure} accessibilityRole="tab" accessibilityState={{ selected: tab === name }} onPress={() => { if (c.page && ((name !== tab && (name === "results" || tab === "results")) || name === "activity" || name === "chat" || (name === "today" && !c.journal.all))) c.setPage(0); setTab(name); }} style={[s.fill, s.touch]}>
-              <Icon size={17} color={tab === name ? ink.accent : ink.muted} /><Text style={tab === name ? s.actionText : s.hint}>{label}</Text>
+              <Icon size={18} color={tab === name ? ink.accent : ink.muted} /><Text style={[s.tabText, tab === name && s.tabActive]}>{label}</Text>
             </Pressable>)}</View>}
           </View>
         </View>}

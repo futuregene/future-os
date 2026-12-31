@@ -455,6 +455,49 @@ fn get_events_since_rejects_unknown_run() {
 }
 
 #[test]
+fn get_events_since_accepts_a_settled_run_whose_token_stream_was_retired() {
+    let state = make_app_state();
+    let session = state.get_session("default").unwrap();
+    let broadcaster = session.read().broadcaster.clone();
+    broadcaster.start_run("retired-run".into(), 1);
+    broadcaster.broadcast(SseEvent::new("agent_start", serde_json::json!({})));
+    broadcaster.broadcast(SseEvent::new("agent_end", serde_json::json!({})));
+    broadcaster.flush_journal().unwrap();
+    // A settled run's transcript keeps its `runs` row after the token journal
+    // that replayed it is retired. Clients still ask for that historical run's
+    // events, so the session must recognise it even with no stream left.
+    state.session_manager.test_execute(
+        "INSERT INTO runs(session_id,run_id,status,started_at_ms,completed_at_ms) \
+         VALUES ('default','retired-run','completed',1,2)",
+    );
+    let retired = state
+        .session_manager
+        .storage()
+        .unwrap()
+        .auto_retire_settled_streams()
+        .unwrap();
+    assert_eq!(retired, 1, "the settled stream must have been retired");
+    broadcaster.start_run("current-run".into(), 2);
+
+    let mut cmd = make_cmd("get_events_since");
+    cmd.run_id = "retired-run".into();
+    cmd.since_idx = -1;
+    let resp = parse_response(&handle_command_internal(&state, cmd));
+    assert_eq!(resp["success"], true, "retired run must replay: {resp}");
+    assert_eq!(resp["data"]["runId"], "retired-run");
+    assert!(resp["data"]["events"].as_array().unwrap().is_empty());
+    assert!(!resp["data"]["hasMore"].as_bool().unwrap_or(false));
+
+    // A snapshot bootstrap falls back to that same empty replay instead of
+    // failing as an unknown run.
+    let mut snapshot = make_cmd("get_run_snapshot");
+    snapshot.run_id = "retired-run".into();
+    let snapshot = parse_response(&handle_command_internal(&state, snapshot));
+    assert_eq!(snapshot["success"], false);
+    assert_eq!(snapshot["error_code"], "run_snapshot_unavailable");
+}
+
+#[test]
 fn get_run_snapshot_reuses_active_projection_and_folds_completed_journal() {
     assert_live_and_historical_snapshot(false);
 }

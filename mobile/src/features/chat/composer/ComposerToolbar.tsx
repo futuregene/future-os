@@ -89,6 +89,7 @@ export function ComposerToolbar({ remote, t, compactToolbar, compacting, activeM
         </Pressable>
       </View>
       <SessionModesComposerControl
+        key={`${remote.activeDesktopId}:${remote.selectedSessionId}`}
         disabled={!editable || remote.connectionPresentation.level !== "connected"}
         remote={remote}
         t={t}

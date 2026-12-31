@@ -6,6 +6,7 @@ import { useConversationController } from "./useConversationController";
 import { useDesktopConnection } from "./useDesktopConnection";
 import type { DesktopConnection } from "./useDesktopConnection";
 import { useDesktopManagement } from "./useDesktopManagement";
+import { multiAgentSupported } from "./multiAgent";
 import { usePromptOutbox } from "./usePromptOutbox";
 import {
   cancelSessionQueuedRun,
@@ -394,6 +395,7 @@ export function useDesktopRuntime({
     draft,
     draftMode,
     draftWorkspaceId,
+    draftMultiAgent: conversation.draftMultiAgent && multiAgentSupported(connection.capabilities),
     modelId: conversation.modelId,
     thinkingLevel: conversation.thinkingLevel,
     fileTransferSupported: connection.fileTransferSupported,

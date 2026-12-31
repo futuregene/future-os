@@ -93,7 +93,7 @@ export function Running({ sources, covered, partial, refresh, details }: Props) 
   const turn = useOrbit(visible && !focused && !paused && !!count);
   const rotate = (end: string) => turn.interpolate({ inputRange: [0, 1], outputRange: ["0deg", end] });
   const { width, height } = useWindowDimensions();
-  const size = Math.min(width - 28, 432, Math.max(288, height * 0.55));
+  const size = Math.min(width - 32, 400, Math.max(264, height * 0.48));
   const radius = size * 0.335;
   const label = w("运行中", "Running");
   const incomplete = partial || available.some(source => source.data.runningIncomplete) || attention.includes(l.unknown);
@@ -142,7 +142,7 @@ export function Running({ sources, covered, partial, refresh, details }: Props) 
 }
 
 const styles = StyleSheet.create({
-  sky: { alignSelf: "center", justifyContent: "center", alignItems: "center", marginVertical: 12 },
+  sky: { alignSelf: "center", justifyContent: "center", alignItems: "center", marginVertical: 6 },
   ring: { position: "absolute", borderRadius: 999, borderWidth: 1 },
   core: { width: 82, height: 82, borderRadius: 41, borderWidth: 1, justifyContent: "center", alignItems: "center" },
   satellite: { height: 92, justifyContent: "center", alignItems: "center", gap: 3 },
