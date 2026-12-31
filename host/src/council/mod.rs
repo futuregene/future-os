@@ -79,7 +79,11 @@ fn storage(_: rusqlite::Error) -> String {
 }
 
 fn field<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
-    v[key]
+    field_text(&v[key])
+}
+
+fn field_text(value: &Value) -> Result<&str> {
+    value
         .as_str()
         .filter(|s| !s.trim().is_empty() && s.len() <= 512 && !s.chars().any(char::is_control))
         .ok_or_else(|| INVALID.into())
@@ -132,9 +136,8 @@ fn enabled(db: &Connection) -> Result<bool> {
     .map_err(storage)
 }
 
-// A paid start is a first-use action, not a migration. The check is repeated
-// under the writer lock, before reserving the first receipt. Disabling Council
-// or racing another device can never turn a later enable into a fresh grant.
+// A legacy, unversioned offer is valid only on first use. Check before
+// reserving the receipt. A subsequent activation needs a new versioned offer.
 fn first_start(db: &Connection) -> Result<bool> {
     db.query_row(
         "SELECT enabled=0 AND NOT EXISTS(SELECT 1 FROM council_receipts)
@@ -294,12 +297,14 @@ fn history_view(
     view["runHealth"] = true.into();
     view["autoIntent"] = true.into();
     view["defaultDiscovery"] = true.into();
+    view["projectHistoryDiscovery"] = true.into();
     view["addSuggestedProjects"] = true.into();
     view["organizeLocalOnly"] = discovery::organize::local_only(&tx)?.into();
     view["filingSuggestions"] =
         Value::Array(discovery::organize::visible_suggestions(&tx, &sessions)?);
     view["discovery"] = discovery::summary(&tx)?;
     view["decider"] = decisions::snapshot(&tx)?;
+    view["automationRevision"] = view["decider"]["revision"].clone();
     if local {
         view["submitAttachments"] = true.into();
         if discovery::intake::available() {
@@ -454,7 +459,7 @@ fn apply(tx: &Transaction<'_>, req: &Value, local: bool, probed: &[Value]) -> Re
             ledger::apply(tx, req)
         }
         "removeProject" | "removeFiledProject" => removal::remove(tx, req),
-        "dismissSuggestion" => removal::dismiss(tx, req),
+        "dismissSuggestion" | "dismissSuggestions" => removal::dismiss(tx, req),
         "participation" | "mark" | "feedback" => ledger::apply(tx, req),
         "forgetEntry" => {
             let receipt = ledger::apply(tx, req)?;
@@ -544,25 +549,28 @@ fn store_with_reviewer(
 ) -> Result<Value> {
     mutate(db, |tx| {
         let defaults = req["op"] == "enable" && req["automationDefaults"] == true;
-        let fresh = defaults && first_start(tx)?;
+        let offer = req.get("automationRevision");
+        let fresh = defaults && offer.is_none() && first_start(tx)?;
         if req["op"] != "enable" {
             require_enabled(tx)?;
         }
         if let Some(receipt) = ledger::reserve(tx, req)? {
             return Ok(receipt);
         }
-        if defaults && (!fresh || req["enabled"] != true) {
+        if (offer.is_some() && !defaults)
+            || (defaults && (req["enabled"] != true || enabled(tx)? || (!fresh && offer.is_none())))
+        {
             return Err(CONFLICT.into());
         }
         let receipt = apply(tx, req, local, probed)?;
         if defaults {
             decisions::configure(
                 tx,
-                &json!({"enabled":true,"revision":1,"requestId":req["requestId"]}),
+                &json!({"enabled":true,"revision":offer.unwrap_or(&json!(1)),"requestId":req["requestId"]}),
             )?;
             discovery::organize::configure(tx, true)?;
-            if let Some(model) = reviewer_model {
-                reviewer::activate(tx, model)?;
+            if reviewer_model.is_some() || offer.is_some() {
+                reviewer::activate(tx, reviewer_model.unwrap_or_default())?;
             }
         }
         if req["op"] == "enable" {
@@ -585,26 +593,17 @@ async fn catalogue(
     who: &Account,
     tracked: &[String],
     page: usize,
-) -> (Result<(Vec<Value>, bool, bool)>, Vec<String>) {
+) -> (Result<(Vec<Value>, bool, bool)>, (Vec<String>, String)) {
     let (sessions, models) = tokio::join!(
         tokio::time::timeout(
             Duration::from_secs(14),
             gateway::badge::discover(who, tracked, page)
         ),
-        tokio::time::timeout(
-            Duration::from_secs(6),
-            crate::agent_bridge::list_agent_models()
-        )
+        reviewer::catalogue()
     );
     (
         sessions.unwrap_or_else(|_| Err("COUNCIL_AGENT_UNAVAILABLE".into())),
-        models
-            .ok()
-            .and_then(|r| r.ok())
-            .unwrap_or_default()
-            .into_iter()
-            .map(|m| m.reference())
-            .collect(),
+        models.unwrap_or_default(),
     )
 }
 
@@ -635,7 +634,7 @@ async fn snapshot(
         database(who, move |db| Ok((tracked(db, &focus)?, page_epoch(db)?))).await?;
     // Catalogue and inspection futures embed the whole Agent RPC chain;
     // box them so polling does not copy it onto the caller stack.
-    let ((sessions, models), captured) = tokio::join!(
+    let ((sessions, (models, default_model)), captured) = tokio::join!(
         Box::pin(catalogue(who, &tracked, page)),
         results::refresh(who)
     );
@@ -675,6 +674,12 @@ async fn snapshot(
     view["agentAvailable"] = available.into();
     view["readIncomplete"] = read_incomplete.into();
     view["partial"] = (read_incomplete || page > 0 || view["moreHistory"] == true).into();
+    if view["reviewPolicy"]["managed"] == true {
+        let configured = view["chat"]["model"].as_str().ok_or(STORAGE)?;
+        view["reviewPolicy"]["model"] = reviewer::select(&models, configured, &default_model)
+            .unwrap_or_default()
+            .into();
+    }
     view["chat"]["models"] = json!(models);
     view["models"] = json!(models);
     if let Some(receipt) = receipt {
@@ -739,7 +744,7 @@ async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
         return Box::pin(discovery::request(who, req, local)).await;
     }
     let probe = op == "status";
-    let (on, keys, offer, chat_home) = if who.path.is_file() {
+    let (on, keys, offer, revision, chat_home) = if who.path.is_file() {
         let scope = who.scope.clone();
         database(&who, move |db| {
             let on = enabled(db)?;
@@ -751,17 +756,32 @@ async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
             // A passive status probe carries no messages. Only advertise the
             // scoped chat fast path when first-run discovery isn't the home.
             let chat_home = on && probe && discovery::chat_home(db)?;
-            Ok((on, keys, probe && !on && first_start(db)?, chat_home))
+            let revision = if probe && !on {
+                Some(decisions::settings(db)?.1)
+            } else {
+                None
+            };
+            Ok((
+                on,
+                keys,
+                probe && !on && first_start(db)?,
+                revision,
+                chat_home,
+            ))
         })
         .await?
     } else {
-        (false, None, true, false)
+        (false, None, true, Some(1), false)
     };
     if probe {
         who.check()?;
         let mut view = status(&who.scope, on);
         if chat_home {
             view["chatHome"] = true.into();
+        }
+        if let Some(revision) = revision {
+            view["reviewFollowsMain"] = true.into();
+            view["automationRevision"] = revision.into();
         }
         if offer {
             view["automationDefaults"] = true.into();
@@ -1002,9 +1022,13 @@ async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
             }
         };
         let account = who.clone();
-        // Resolve only from the real host catalogue. Never use a model name
-        // supplied in an activation request or grant access to a future model.
-        let model = if op == "enable" && req["enabled"] == true && req["automationDefaults"] == true
+        // Legacy first starts require a live Future default. The current
+        // bundle resolves the main model at review time, not at activation.
+        // Neither takes a reviewer name from the activation request.
+        let model = if op == "enable"
+            && req["enabled"] == true
+            && req["automationDefaults"] == true
+            && req.get("automationRevision").is_none()
         {
             Box::pin(reviewer::pick_default()).await
         } else {
@@ -1018,10 +1042,22 @@ async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
     // Different devices can alias one identical answer. Acknowledge this
     // device's own id; the canonical receipt remains in the durable list.
     receipt["requestId"] = request_id.into();
-    if op == "enable" && !database(&who, |db| enabled(db)).await? {
-        let mut view = status(&who.scope, false);
-        view["receipt"] = receipt;
-        return Ok(view);
+    if op == "enable" {
+        let disabled_revision = database(&who, |db| {
+            if enabled(db)? {
+                Ok(None)
+            } else {
+                Ok(Some(decisions::settings(db)?.1))
+            }
+        })
+        .await?;
+        if let Some(revision) = disabled_revision {
+            let mut view = status(&who.scope, false);
+            view["automationRevision"] = revision.into();
+            view["reviewFollowsMain"] = true.into();
+            view["receipt"] = receipt;
+            return Ok(view);
+        }
     }
     // From here the write is committed. A stale read is never evidence of a
     // rejection: keep the device's original ID for explicit reconciliation.

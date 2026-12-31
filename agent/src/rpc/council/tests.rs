@@ -299,7 +299,56 @@ fn a_brief_requires_a_complete_choice_and_never_includes_private_reasoning_or_to
 }
 
 #[test]
-fn assignment_revision_ignores_send_boundary_but_keeps_idle_fences() {
+fn restored_worker_recovers_only_its_own_explicit_access_and_never_a_fork_or_downgrade() {
+    let (state, _) = fixture();
+    let session = state.get_session("default").unwrap();
+    let mut sess = session.write();
+    sess.created_by = "council".into();
+    sess.model = "future/test".into();
+    sess.source_meta = json!({"councilCreation":uuid::Uuid::new_v4().to_string(),
+        "initialCwd":sess.cwd,"initialModel":sess.model,"autoSandbox":false,"fullAccess":true});
+    let saved = json!({"session":"default","level":"all","mode":"off"});
+    restore_access(&mut sess, Some(&saved));
+    let active = |s: &ServerSession| super::super::session_state(&state, s, None);
+    let current = active(&sess);
+    assert_eq!(current.permission_level, "all");
+    assert_eq!(current.sandbox_tier.as_deref(), Some("off"));
+    assert!(bounded(&current));
+    for (key, value) in [
+        ("createdBy", json!("desktop")),
+        ("parentSessionId", json!("parent")),
+        ("sourceMeta", json!({})),
+        ("model", json!("changed/model")),
+        ("cwd", json!("elsewhere")),
+        ("sandboxTier", Value::Null),
+    ] {
+        let mut changed = serde_json::to_value(&current).unwrap();
+        changed[key] = value;
+        assert!(!bounded(&serde_json::from_value(changed).unwrap()), "{key}");
+    }
+    for wrong in [
+        None,
+        Some(json!({"session":"other","level":"all","mode":"off"})),
+        Some(json!({"session":"default","level":"none","mode":"off"})),
+    ] {
+        restore_access(&mut sess, wrong.as_ref());
+        assert_eq!(sess.permission_level, "none");
+    }
+    sess.source_meta
+        .as_object_mut()
+        .unwrap()
+        .remove("fullAccess");
+    sess.source_meta["autoSandbox"] = true.into();
+    restore_access(&mut sess, None);
+    assert_eq!(sess.permission_level, "workspace");
+    assert_eq!(active(&sess).sandbox_tier.as_deref(), Some("auto"));
+    sess.source_meta["autoSandbox"] = false.into();
+    restore_access(&mut sess, None);
+    assert_eq!(sess.permission_level, "none");
+}
+
+#[test]
+fn assignment_revision_keeps_idle_fences_and_seals_active_sessions() {
     let (state, _) = fixture();
     let snapshot: State =
         serde_json::from_value(send(&state, make_cmd("get_state"))["data"].clone()).unwrap();
@@ -321,21 +370,29 @@ fn assignment_revision_ignores_send_boundary_but_keeps_idle_fences() {
         assign,
         assignment_revision("db", "generation", 1, &changed).unwrap()
     );
+    let mut active = None;
     for (field, value) in [
         ("isStreaming", json!(true)),
         ("isCompacting", json!(true)),
         ("pendingApprovals", json!([{}])),
         ("queuedCount", json!(1)),
-        ("eventJournalError", json!("failed")),
+        ("activeRun", json!({"runId":"r","state":"running"})),
     ] {
         let mut json = open.clone();
         json[field] = value;
         let busy: State = serde_json::from_value(json).unwrap();
-        assert!(
-            assignment_revision("db", "generation", 1, &busy).is_none(),
-            "{field}"
-        );
+        let stamp =
+            assignment_revision("db", "generation", 1, &busy).unwrap_or_else(|| panic!("{field}"));
+        assert_ne!(stamp, assign, "{field}");
+        match &active {
+            Some(expected) => assert_eq!(&stamp, expected, "{field}"),
+            None => active = Some(stamp),
+        }
     }
+    let mut broken = open.clone();
+    broken["eventJournalError"] = json!("failed");
+    let broken: State = serde_json::from_value(broken).unwrap();
+    assert!(assignment_revision("db", "generation", 1, &broken).is_none());
     for args in [
         ("", "generation", 1),
         ("db", "", 1),

@@ -3,6 +3,7 @@ import { useState } from "react";
 import { PanResponder, Pressable, Text, TextInput, View } from "react-native";
 import { Bookmark, Check, ChevronDown, ChevronRight, CornerUpLeft, FileText, Folder, MessagesSquare, PackageOpen, Quote, ListTodo, Send } from "lucide-react-native";
 import { basename } from "../../remote/localPath";
+import { MarkdownText } from "../../components/MarkdownText";
 import { Action, labels, useInk, useStyles, useWords, type Words } from "./ui";
 
 export function ChatRow({ message, messages, selected, highlighted, host, quote, open, jump }: {
@@ -49,7 +50,7 @@ export function ChatRow({ message, messages, selected, highlighted, host, quote,
             <CornerUpLeft size={13} color={ink.accent} /><Text style={s.hint} numberOfLines={1}>{title}</Text>
           </Pressable>;
         })}
-        {!!message.text && <Pressable accessible={false} onLongPress={ready ? quote : undefined}><Text style={s.text}>{message.text}</Text></Pressable>}
+        {!!message.text && <Pressable accessible={false} onLongPress={ready ? quote : undefined}><MarkdownText text={message.text} /></Pressable>}
         {!work && message.state === "pending" && <Text style={s.hint}>{w("正在思考…", "Thinking…")}</Text>}
         {!work && message.state === "failed" && <Text style={s.warn}>{w("暂时无法回复", "Couldn’t reply")}</Text>}
         {!work && message.state === "unknown" && <Text style={s.warn}>{w("尚未确认，不会重发", "Unconfirmed. Won’t resend.")}</Text>}

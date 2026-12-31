@@ -82,7 +82,7 @@ it("requires explicit single-use consent to the suggested reviewer, host, scope,
   const confirm = dialogs(); setup(); await mount(settings());
   await toggle(execute, false); expect(AppAlert.alert).not.toHaveBeenCalled();
   await toggle(execute, true);
-  for (const fact of [`Studio · All projects · ${recommended}`, "4 paid reviews a day", "Follow-ups may cost extra", "account credits", "this account on this computer", "original task and acceptance criteria", "existing workspace permissions", "at least 60 seconds", "once per assignment", "tool approvals", "Learn preferences: off"]) expect(alert()[1]).toContain(fact);
+  for (const fact of [`Studio · All projects · ${recommended}`, "4 paid reviews a day", "Follow-ups may cost extra", "account credits", "this account on this computer", "original task and acceptance criteria", "existing session permissions", "at least 60 seconds", "once per assignment", "tool approvals", "Learn preferences: off"]) expect(alert()[1]).toContain(fact);
   expect(alert()[2]![0]).toMatchObject({ style: "cancel" });
   expect(mutations()).toEqual([]); expect(control(execute)!.value).toBe(false);
   await confirm(); await confirm();
@@ -204,4 +204,38 @@ it("keeps active trial and improvement withdrawal reachable independently of cus
   setResponse({ ...response, trials: [], improvements: [{ id: "change", revision: 4, projectId: "atlas", kind: "verification", phase: "plan", state: "active", sampleCount: 2, problemCount: 2 }] });
   await press("Refresh"); await press("How to improve"); await press("Undo change"); await confirm();
   expect(mutations()[1]).toMatchObject({ op: "improvement", id: "change", revision: 4, action: "withdraw" });
+});
+
+
+it("uses one host-scoped activation on bundled hosts and hides separate permissions even with an obsolete reviewer", async () => {
+  setup({ global: true, mode: "execute", model: recommended, managed: true });
+  setResponse({ ...response, enabled: false, automationRevision: 7 });
+  await mount(settings());
+  expect(action("Enable with local filing only")).toBeUndefined();
+  expect(messages()).toContain("account credits");
+  expect(mutations()).toEqual([]);
+  setResponse({ ...response, enabled: true, automationRevision: 8, models: ["future/deepseek-flash"], decider: { enabled: true, revision: 8 }, organizeLocalOnly: false });
+  await press("Enable Council");
+  expect(mutations()).toEqual([{ op: "enable", enabled: true, scopeId: "shot", requestId: expect.any(String), automationDefaults: true, automationRevision: 7 }]);
+  expect(tree.root.findAllByType(Switch).map(node => node.props.accessibilityLabel)).toEqual(["Enable Council", "Open Council on startup"]);
+  for (const text of [execute, organize, "Decider", recommended, "No eligible"]) expect(messages()).not.toContain(text);
+  setResponse({ ...response, enabled: false, automationRevision: 9 });
+  await toggle("Enable Council", false);
+  expect(mutations()[1]).toEqual({ op: "enable", enabled: false, scopeId: "shot", requestId: expect.any(String) });
+  await press("Enable Council");
+  expect(mutations()[2]).toMatchObject({ op: "enable", enabled: true, automationDefaults: true, automationRevision: 9 });
+});
+
+it("describes managed main-model reviews without suggesting a Future substitution for a missing CLI", async () => {
+  setup({ managed: true, mode: "execute" });
+  setResponse({ ...response, enabled: false, automationRevision: 1, reviewFollowsMain: true });
+  await mount(settings());
+  expect(messages()).toContain("The main model reviews eligible new assignments");
+  setResponse({ ...response, enabled: true, automationRevision: 2, organizeLocalOnly: false, decider: { enabled: true, revision: 2 },
+    chat: { model: "opencode-cli/opencode-go/mini", revision: 3, more: false, messages: [] } });
+  await press("Refresh"); await flush();
+  expect(messages()).toContain("Reviews use the main model without tools");
+  expect(messages()).toContain("The main model is unavailable");
+  expect(messages()).not.toContain("No Future text model");
+  expect(mutations()).toEqual([]);
 });

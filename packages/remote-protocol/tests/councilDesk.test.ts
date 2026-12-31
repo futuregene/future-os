@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { CouncilEntry, CouncilSnapshot } from '../src/council';
-import { councilAutoIntent, councilLocalIntent, councilProjectActivity, councilProjectList, councilReviewModel } from '../src/councilDesk';
+import { councilAutomationNotice, councilAutoIntent, councilLocalIntent, councilProjectActivity, councilProjectList, councilReviewModel } from '../src/councilDesk';
 import { councilOutcomes } from '../src/councilBrief';
 
 const project = { id: 'p', name: 'Print', sessionIds: ['s'], revision: 2, paused: false, description: '', goal: '', brief: '', participation: 'delegate' as const };
@@ -19,10 +19,22 @@ describe('Council desk shortcuts', () => {
       projects: [project, { ...project, id: 'a', name: 'Atlas', sessionIds: [], lastActivityMs: 11 }, { ...project, id: 'b', name: 'Bike', sessionIds: ['b1', 'b2'] }] };
     expect(councilProjectActivity(data).get('p')).toBe(9);
     expect(councilProjectActivity({ ...data, entries: [] }).get('p')).toBe(6);
-    expect(councilProjectList(data).map(p => p.id)).toEqual(['a', 'p', 'b']);
+    expect(councilProjectList(data, 'recent').map(p => p.id)).toEqual(['a', 'p', 'b']);
     expect(councilProjectList(data, 'size').map(p => p.id)).toEqual(['b', 'p', 'a']);
     expect(councilProjectList(data, 'name').map(p => p.id)).toEqual(['a', 'b', 'p']);
     expect(data.projects[0]).toBe(project);
+  });
+  it('defaults to conversation count, breaking ties by the newest member conversation only', () => {
+    const session = (id: string, updatedAtMs: number) => ({ id, updatedAtMs, title: id, cwd: '', status: 'idle' as const });
+    const data = { ...view, sessions: [session('s', 4), session('z1', 1), session('z2', 7), session('solo', 20)],
+      entries: [entry], projects: [
+        { ...project, sessionIds: ['s', 'unloaded'], lastActivityMs: 30 },
+        { ...project, id: 'solo', name: 'Atlas', sessionIds: ['solo'] },
+        { ...project, id: 'z', name: 'Zebra', sessionIds: ['z1', 'z2'] },
+      ] };
+    expect(councilProjectList(data).map(p => p.id)).toEqual(['z', 'p', 'solo']);
+    expect(councilProjectList(data, 'size').map(p => p.id)).toEqual(['z', 'p', 'solo']);
+    expect(councilProjectList(data, 'recent').map(p => p.id)).toEqual(['p', 'solo', 'z']);
   });
   it('does not promote a live work item or its excerpt to a result', () => {
     const live = { ...entry, control: { version: 1, mode: 'delegate' as const, paused: false, phase: 'implement' as const, readOnly: false, active: true, events: [] } };
@@ -72,4 +84,14 @@ describe('Council desk shortcuts', () => {
     const reviewPolicy = { mode: 'execute', model: 'future/old' } as CouncilSnapshot['reviewPolicy'];
     expect(councilReviewModel({ ...view, models, reviewPolicy })).toBeUndefined();
   });
+});
+
+it('distinguishes legacy opt-outs, a missing pinned model and a temporarily empty host catalogue', () => {
+  const policy = { mode: 'execute' as const, revision: 2, model: 'future/old', dailyLimit: 5, today: 0, examples: 0, learn: false, projectId: '' };
+  const active = { ...view, automationRevision: 3, autoOrganize: true, reviewPolicy: policy, models: ['future/new'] };
+  expect(councilAutomationNotice(view)).toBeUndefined();
+  expect(councilAutomationNotice(active)).toBe('legacyGrant');
+  expect(councilAutomationNotice({ ...active, models: [policy.model] })).toBeUndefined();
+  expect(councilAutomationNotice({ ...active, reviewPolicy: { ...policy, managed: true, model: '' } })).toBe('waitingForModel');
+  expect(councilAutomationNotice({ ...active, organizeLocalOnly: true })).toBe('legacyGrant');
 });

@@ -1,8 +1,8 @@
 //! Passive project discovery. Only the bounded sample leaves this module; a
 //! storage version identifies the read even when submission isn't permitted.
 use super::{
-    catalog, client, cmd, execute, identity, key_ok, normal, reply_text, revision, scheduled,
-    state, visible, AgentClient, Entry, Result, Source, State, INVALID, NOT_FOUND, STALE,
+    catalog, client, cmd, execute, fileable, identity, key_ok, normal, reply_text, revision,
+    scheduled, state, AgentClient, Entry, Result, Source, State, INVALID, NOT_FOUND, STALE,
     UNAVAILABLE,
 };
 use future_agent::rpc::council::assignment_revision;
@@ -24,7 +24,10 @@ pub(in crate::council) struct Read {
     pub stamp: Option<String>,
     /// Assignment-only revision: records project membership without sending.
     pub assign: Option<String>,
+    /// Revision fence for settled history reads.
     pub version: String,
+    /// Durable session/workspace identity usable while the session is active.
+    pub live: String,
 }
 
 pub(in crate::council) async fn ids() -> Result<Vec<String>> {
@@ -63,6 +66,65 @@ pub(in crate::council) async fn verify(
         .map(|row| (row.title, row.stamp, row.assign, row.version)))
 }
 
+pub(in crate::council) async fn verify_member(
+    id: &str,
+    expected: &str,
+) -> Result<Option<(String, Option<String>, Option<String>, String)>> {
+    if expected.starts_with("live_") {
+        return Ok(Box::pin(inspect_live(id))
+            .await?
+            .map(|row| (row.title, row.stamp, row.assign, row.version)));
+    }
+    verify(id).await
+}
+
+fn live_version(database: &str, generation: &str, id: &str, state: &State) -> String {
+    identity(
+        "live",
+        &[
+            database,
+            generation,
+            id,
+            &state.cwd,
+            &state.created_by,
+            state.parent_session_id.as_deref().unwrap_or_default(),
+        ],
+    )
+}
+
+async fn inspect_live(id: &str) -> Result<Option<Read>> {
+    if !key_ok(id) {
+        return Err(INVALID.into());
+    }
+    let mut agent = client().await?;
+    let Some(before) = source(&mut agent, id).await? else {
+        return Ok(None);
+    };
+    let revision = before.revision.ok_or(UNAVAILABLE)?;
+    let Some(current) = normal_state(&mut agent, id).await? else {
+        return Ok(None);
+    };
+    let assign = assignment_revision(&before.database, &before.generation, revision, &current);
+    let live = live_version(&before.database, &before.generation, id, &current);
+    Ok(Some(Read {
+        title: current
+            .session_name
+            .as_deref()
+            .unwrap_or(id)
+            .chars()
+            .take(120)
+            .collect(),
+        cwd: current.cwd,
+        turns: Vec::new(),
+        messages: 0,
+        partial: false,
+        stamp: None,
+        assign,
+        version: live.clone(),
+        live,
+    }))
+}
+
 async fn source(agent: &mut AgentClient, id: &str) -> Result<Option<Source>> {
     if scheduled::contains(id).await? {
         return Ok(None);
@@ -71,7 +133,7 @@ async fn source(agent: &mut AgentClient, id: &str) -> Result<Option<Source>> {
         return Ok(None);
     };
     // Presence also covers unpublished placeholders, unlike list_sessions.
-    if source.revision.ok_or(UNAVAILABLE)? < 0 || !visible(id, &source).map_err(|_| UNAVAILABLE)? {
+    if source.revision.ok_or(UNAVAILABLE)? < 0 || !fileable(id, &source).map_err(|_| UNAVAILABLE)? {
         return Ok(None);
     }
     Ok(Some(source))
@@ -132,6 +194,7 @@ async fn inspect(id: &str, mode: Inspection<'_>) -> Result<Option<Read>> {
         return Ok(None);
     };
     let routine = matches!(mode, Inspection::Routine(..) | Inspection::Recheck);
+    let live = matches!(mode, Inspection::Scan) && !super::idle(&current);
     let admissible = |s: &State| {
         s.created_by != "council"
             && revision(&before.database, &before.generation, rev, s, None).is_some()
@@ -142,6 +205,7 @@ async fn inspect(id: &str, mode: Inspection<'_>) -> Result<Option<Read>> {
     let mut sample = Sample::default();
     let eligible = match mode {
         Inspection::Routine(_, Scope::Bounded) => sample.bounded(&mut agent, id).await?,
+        Inspection::Scan if live => sample.live(&mut agent, id).await?,
         Inspection::Scan | Inspection::Routine(..) => sample.scan(&mut agent, id).await?,
         // A pre-upgrade suggestion may be checked directly by id without a
         // catalog preview. Inspect only potential legacy relay roots here.
@@ -176,11 +240,9 @@ async fn inspect(id: &str, mode: Inspection<'_>) -> Result<Option<Read>> {
         stamp = filing_version(&version, &current);
     }
     let mut assign = assignment_revision(&before.database, &before.generation, rev, &current);
-    if !eligible
-        || (matches!(mode, Inspection::Verify)
-            && (stamp.is_some() || assign.is_some())
-            && !eligible_tail(&mut agent, id).await?)
-    {
+    let verify_tail = matches!(mode, Inspection::Verify)
+        && (stamp.is_some() || (assign.is_some() && super::idle(&current)));
+    if !eligible || (verify_tail && !eligible_tail(&mut agent, id).await?) {
         stamp = None;
         assign = None;
     }
@@ -189,10 +251,11 @@ async fn inspect(id: &str, mode: Inspection<'_>) -> Result<Option<Read>> {
     };
     if before.database != after.database
         || before.generation != after.generation
-        || before.revision != after.revision
+        || (!live && before.revision != after.revision)
     {
         return Err(STALE.into());
     }
+    let live_version = live_version(&before.database, &before.generation, id, &current);
     Ok(Some(Read {
         title: current
             .session_name
@@ -207,7 +270,8 @@ async fn inspect(id: &str, mode: Inspection<'_>) -> Result<Option<Read>> {
         turns: sample.turns.into_rows(),
         stamp,
         assign,
-        version,
+        version: if live { live_version.clone() } else { version },
+        live: live_version,
     }))
 }
 
@@ -350,6 +414,45 @@ impl Sample {
             self.push(row);
         }
         Ok(assignable(rows.entries.last()))
+    }
+
+    // An active stream keeps appending entries and may not expose a stable
+    // total or settled tail. Read a bounded opening prefix instead of the whole
+    // history; the durable workspace identity, not this sample, is the fence.
+    async fn live(&mut self, agent: &mut AgentClient, id: &str) -> Result<bool> {
+        let mut offset = 0;
+        let mut pages = 0;
+        loop {
+            let rows = page(
+                agent,
+                cmd::get_session_entries_page_command(id.into(), offset, 250),
+            )
+            .await?;
+            if rows.total.is_none() {
+                return Err(UNAVAILABLE.into());
+            }
+            if self.task_opening(&rows.entries) {
+                return Ok(false);
+            }
+            if rows.entries.is_empty() && rows.fragment.is_none() && rows.has_more {
+                return Ok(false);
+            }
+            if rows.fragment.is_some() {
+                self.turns.partial = true;
+            }
+            for row in &rows.entries {
+                self.push(row);
+            }
+            pages += 1;
+            if !rows.has_more || rows.entries.is_empty() || self.turns.count >= 2 || pages >= 4 {
+                self.turns.partial |= rows.has_more || rows.truncated || rows.fragment.is_some();
+                return Ok(true);
+            }
+            if rows.next_offset <= offset {
+                return Err(STALE.into());
+            }
+            offset = rows.next_offset;
+        }
     }
 
     async fn scan(&mut self, agent: &mut AgentClient, id: &str) -> Result<bool> {

@@ -104,8 +104,8 @@
 .cc-result-card:has(.cc-item:hover) { border-color: var(--cc-jade); }
 .cc-result-card button.cc-item { padding: 1rem 4rem 1rem 1.15rem; font-size: .94rem; border-radius: inherit; }
 .cc-result-more { position: absolute; right: .8rem; top: .7rem; }
-.cc-result-more, .cc-result-toggle { width: 2rem; border-radius: .6rem; color: var(--cc-mid); }
-.cc :is(.cc-result-more, .cc-result-toggle):is(:hover, [aria-expanded="true"]) { background: var(--cc-wash); color: var(--cc-jade); }
+.cc-result-more, .cc-result-toggle, .cc-approval-more { width: 2rem; border-radius: .6rem; color: var(--cc-mid); }
+.cc :is(.cc-result-more, .cc-result-toggle, .cc-approval-more):is(:hover, [aria-expanded="true"]) { background: var(--cc-wash); color: var(--cc-jade); }
 .cc-result-title { position: relative; }
 .cc-result-options {
   position: absolute;
@@ -127,6 +127,9 @@
 .cc-result-options summary { color: var(--cc-ink); }
 .cc-result-options .cc-source { order: -1; }
 .cc-result-options .cc-organize > .cc-stack { margin-bottom: .75rem; }
+.cc .cc-delete { color: var(--cc-vermilion); }
+.cc .cc-delete:hover { color: var(--cc-vermilion); }
+.cc-delete-confirm { padding-top: .25rem; border-top: 1px solid var(--cc-line); }
 .cc-result-edit:empty, .cc-arev-bar:empty { display: none; }
 .cc-footer { flex: none; padding: .75rem 4vw 1.1rem; max-height: 50%; overflow: auto; }
 .cc-compose-advanced { max-height: 23vh; overflow: auto; scrollbar-width: thin; overscroll-behavior: contain; }

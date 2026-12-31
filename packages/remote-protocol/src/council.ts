@@ -267,6 +267,8 @@ export interface CouncilDiscovery {
   groups: { name: string; sessions: CouncilSession[]; minNewSessions?: number; projectId?: string; projectRevision?: number; generation?: string }[];
 }
 export interface CouncilReviewPolicy {
+  /** Host-managed review. An empty model means no eligible model is available. */
+  managed?: true;
   /** Optional paid advice for non-standard questions, never extra execution authority. */
   semantic?: boolean;
   insights?: { category: string; compared: number; agreed: number; repeated: number; ask: boolean; projectId: string }[];
@@ -368,15 +370,23 @@ export interface CouncilSnapshot {
   chat?: CouncilChat;
   /** Supports a per-scan request to the work computer’s default model. This does not itself authorize a call. */
   defaultDiscovery?: true;
+  /** An explicit global review may include two short examples per project. */
+  projectHistoryDiscovery?: true;
   /** Can atomically confirm several reviewed suggestions or one large project. */
   addSuggestedProjects?: true;
   canDismissSuggestions?: true;
+  /** Can remove multiple original suggestion names in one generation-checked write. */
+  canDismissMultipleSuggestions?: true;
   /** Openable roots of live runs, deduplicated by the serving host. Empty is authoritative. */
   runningSessionIds?: string[];
   /** Independent from the inbox: a failed live probe cannot certify an idle machine. */
   runningIncomplete?: boolean;
   /** First activation offer, not a grant. Omitted for existing ledgers and older hosts. */
   automationDefaults?: true;
+  /** Host bundles automation. Echo the disabled status revision only after confirming activation. */
+  automationRevision?: number;
+  /** The activation offer or active automatic reviewer follows the Council main model. */
+  reviewFollowsMain?: true;
   /** Supported by this host, not permission to send text. */
   autoIntent?: true;
   /** Explicit desktop host capabilities; never infer file access on a paired machine. */
@@ -429,6 +439,7 @@ export interface CouncilSnapshot {
 }
 export type CouncilMutation =
   | { op: 'dismissSuggestion'; generation: string; name: string }
+  | { op: 'dismissSuggestions'; generation: string; names: string[] }
   | { op: 'removeFiledProject'; projectId: string; revision: number }
   | { op: 'chat'; automatic?: true; routing?: true; review?: CouncilReview; text: string; quotes?: CouncilChatQuote[]; projectId?: string; revision: number }
   | { op: 'setChatModel'; model: string; revision: number }
@@ -446,7 +457,7 @@ export type CouncilMutation =
   | { op: 'addSuggestedProjects'; generation: string; groups: { name: string; projectId?: string; projectRevision?: number; sessions: { id: string; stamp: string }[] }[] }
   | { op: 'createFromSessions'; name: string; projectId?: string; projectRevision?: number; generation?: string; sessions: { id: string; stamp: string }[] }
   | { op: 'improvement'; id: string; revision: number; action: 'adopt' | 'withdraw' }
-  | { op: 'enable'; enabled: boolean; automationDefaults?: true }
+  | { op: 'enable'; enabled: boolean; automationDefaults?: true; automationRevision?: number }
   | { op: 'saveProject'; id?: string; revision?: number; name: string; description: string; goal: string; brief: string; paused: boolean }
   | { op: 'confirmFiling'; projectId: string; sessionId: string; stamp: string }
   | { op: 'assign'; sessionId: string; projectId: string | null; previousProjectId: string | null }
@@ -467,7 +478,7 @@ export type CouncilMutation =
   | { op: 'trialControl'; id: string; revision: number; action: 'shadow' | 'start' | 'promote' | 'reject' | 'revoke' };
 export type CouncilRequest = { op: 'status' } | { op: 'snapshot'; scopeId: string; projectId?: string; receiptIds?: string[]; historyPage?: number; ifSnapshot?: string }
   | { op: 'chatHistory'; scopeId: string; before?: number; query?: string; projectId?: string; day?: string; around?: string }
-  | { op: 'discoverProjects'; scopeId: string; discoveryRevision?: number; projectId?: string; projectRevision?: number; action: 'start' | 'poll' | 'restart' | 'skip'; generation: string; page?: number }
+  | { op: 'discoverProjects'; scopeId: string; discoveryRevision?: number; includeProjectNames?: true; includeProjectHistory?: true; projectId?: string; projectRevision?: number; action: 'start' | 'poll' | 'restart' | 'skip'; generation: string; page?: number }
   | { op: 'preview'; scopeId: string; id: string; revision: number; artifactId: string }
   | { op: 'suggest'; intake?: CouncilIntake; automatic?: true; deciderRevision?: number; scopeId: string; text: string; phase: CouncilPhase; intent: 'explore' | 'delegate'; projectId?: string; references?: CouncilReference[] }
   | (CouncilMutation & { requestId: string; scopeId: string });

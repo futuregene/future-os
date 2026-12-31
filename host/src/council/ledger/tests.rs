@@ -687,6 +687,36 @@ fn a_submission_claim_can_create_only_one_work_and_lookup_never_returns_other_ca
 }
 
 #[test]
+fn forgetting_a_work_removes_its_generated_reply_excerpts() {
+    let conn = db();
+    let p = project(&conn);
+    let work = mutate(&conn, submit(&p)).unwrap()["entryId"].clone();
+    update(
+        &conn,
+        json!({"requestId":"work","status":"accepted","runId":"run"}),
+    )
+    .unwrap();
+    let pid = p.as_str().unwrap();
+    let wid = work.as_str().unwrap();
+    conn.execute(
+        "INSERT INTO council_entries(id,project_id,kind,title,body,updated_at_ms,status,source_id)
+         VALUES ('reply',?1,'result','Reply','Generated excerpt',1234,'saved',?2)",
+        params![pid, wid],
+    )
+    .unwrap();
+    let revision = find(&conn, "entries", &work)["revision"].clone();
+    mutate(
+        &conn,
+        json!({"op":"forgetEntry","projectId":p,"id":work,"revision":revision}),
+    )
+    .unwrap();
+    assert!(snapshot(&conn).unwrap()["entries"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
 fn malformed_work_and_no_op_marks_leave_no_receipts_or_revisions() {
     let conn = db();
     let p = project(&conn);

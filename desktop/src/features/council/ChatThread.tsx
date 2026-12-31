@@ -7,6 +7,7 @@ import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { formatDateTime, formatTime } from "../../lib/date";
 import { usePolling } from "../../lib/usePolling";
+import { MarkdownContent } from "../markdown/MarkdownContent";
 import { cardPage, chatDraft, chatSubmission, emptyChat, originalRequest, unique, withQuote } from "./chat";
 import { ChatComposer } from "./ChatComposer";
 import { ChatWork } from "./ChatWork";
@@ -136,7 +137,7 @@ function PendingReply({ sent }: { sent?: number }) {
 
 function Message({ desk, message, history, quote, remove }: { remove?: (m: CouncilChatMessage) => void; desk: Desk; message: CouncilChatMessage; history: ChatHistory; quote: (q: CouncilChatQuote) => void }) {
   const { t, i18n } = useTranslation("council");
-  const bodyRef = useRef<HTMLParagraphElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
   const { id, revision, role, atMs, text, state, replyTo } = message;
   const source = replyTo && history.lookup(replyTo);
   const work = role === "user" && message.workReturn;
@@ -179,7 +180,7 @@ function Message({ desk, message, history, quote, remove }: { remove?: (m: Counc
           </button>
         );
       })}
-      {text && <p ref={bodyRef} dir="auto">{text}</p>}
+      {text && <div ref={bodyRef} dir="auto" className="cc-chat-body"><MarkdownContent content={text} /></div>}
       {!work && state && state !== "sent" && (id.startsWith("entry:")
         ? <small role="status">{t(`state.${state}`)}</small>
         : state === "pending"

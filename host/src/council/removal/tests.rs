@@ -92,6 +92,44 @@ fn dismissal_fences_every_batch_and_compacts_sparse_pages_without_losing_streams
 }
 
 #[test]
+fn batch_dismissal_is_atomic_across_names_and_pages() {
+    let mut db = setup();
+    batch(&db, 0, "Maple", &["first", "a"]);
+    batch(&db, 1, "Keep", &["keep"]);
+    batch(&db, 4, "MAPLE", &["last"]);
+    batch(&db, 5, "Oak", &["new"]);
+    let view = project_view(&mut db, "scope", false, "").unwrap();
+    assert_eq!(view["canDismissMultipleSuggestions"], true);
+    let before = ledger::membership(&db).unwrap();
+    let mut req = json!({"op":"dismissSuggestions","names":[],"generation":"scan","requestId":"batch","nowMs":now()});
+    for invalid in [
+        json!([]),
+        json!(["Maple", " "]),
+        json!(["Maple", "MAPLE"]),
+        json!([42]),
+    ] {
+        req["names"] = invalid;
+        assert_eq!(store(&mut db, &req, true).unwrap_err(), INVALID);
+    }
+    req["names"] = json!(["Maple", "Missing"]);
+    assert_eq!(store(&mut db, &req, true).unwrap_err(), "COUNCIL_STALE");
+    assert_eq!(discovery::summary(&db).unwrap()["generation"], "scan");
+    assert!(ignored(&db).is_empty());
+    req["names"] = json!(["Maple", "Oak"]);
+    let saved = store(&mut db, &req, false).unwrap();
+    assert_eq!(store(&mut db, &req, true).unwrap(), saved);
+    assert_eq!(ledger::membership(&db).unwrap(), before);
+    assert_eq!(ignored(&db), ["first", "last", "new"]);
+    let summary = discovery::summary(&db).unwrap();
+    assert_eq!(summary["count"], 1);
+    assert_ne!(summary["generation"], "scan");
+    discovery::check_suggestion(&db, field(&summary, "generation").unwrap(), "keep", None).unwrap();
+    req["requestId"] = "late".into();
+    req["names"] = json!(["Keep"]);
+    assert_eq!(store(&mut db, &req, true).unwrap_err(), "COUNCIL_STALE");
+}
+
+#[test]
 fn targeted_dismissal_keeps_the_append_fence_even_when_empty_and_rejects_running_jobs() {
     let mut db = setup();
     batch(&db, 0, "Maple", &["new"]);

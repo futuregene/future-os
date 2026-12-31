@@ -22,6 +22,7 @@ pub mod mcp;
 pub mod mcp_client;
 pub mod mcp_http;
 pub mod mcp_servers;
+mod model_api;
 pub mod model_settings;
 pub mod models;
 pub mod pin;

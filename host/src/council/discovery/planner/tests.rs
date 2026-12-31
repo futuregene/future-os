@@ -231,6 +231,7 @@ async fn discovery_proposes_then_periodic_filing_commits_with_the_same_planner()
             stamp: Some("stamp".into()),
             assign: Some("assign".into()),
             version: "old".into(),
+            live: String::new(),
         },
     );
     assert_eq!(stale.docs[0].turns.len(), 2);
@@ -544,6 +545,7 @@ async fn every_window_uses_the_same_global_catalog_in_both_guided_routes() {
                     stamp: Some("stamp".into()),
                     assign: Some("assign".into()),
                     version: "version".into(),
+                    live: String::new(),
                 },
             );
             answers[format!("q{i}")] = json!({"probabilities":{"o0":0,"o1":0,"abstain":1}});
@@ -564,7 +566,7 @@ async fn every_window_uses_the_same_global_catalog_in_both_guided_routes() {
         target: None,
         revision: Some(7),
     };
-    let (plan, versions) = inventory
+    let (plan, inventory) = inventory
         .plan(
             &who,
             &generation,
@@ -574,7 +576,7 @@ async fn every_window_uses_the_same_global_catalog_in_both_guided_routes() {
         )
         .await
         .unwrap();
-    assert_eq!(versions.len(), BATCH + 3);
+    assert_eq!(inventory.versions.len(), BATCH + 3);
     assert_eq!(plan.groups[0].name, "FirstWindowOnly");
     assert_eq!(plan.groups[1].ids.len(), 3);
     let mut routes = vec![];
@@ -613,6 +615,7 @@ fn an_unnamed_chat_does_not_send_its_internal_key_as_the_title() {
         stamp: None,
         assign: None,
         version: "private".into(),
+        live: String::new(),
     };
     let input = Input::from_history("fallback-id".into(), &row);
     assert!(input.title.is_empty());

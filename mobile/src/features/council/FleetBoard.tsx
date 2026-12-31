@@ -1,7 +1,7 @@
 import { Fragment, useMemo, useState, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import { CircleHelp, X } from "lucide-react-native";
-import { ProjectList, todayTitle } from "./Board";
+import { ProjectList, todayTitle, type ProjectOrder } from "./Board";
 import { OutcomeRow } from "./Outcomes";
 import { Running } from "./Running";
 import { WorkCard } from "./WorkControl";
@@ -172,20 +172,20 @@ function Board({ feeds, tab, covered, unavailable, open, review, browse }: Props
   function projects() {
     // Resolve activity inside each snapshot before combining rows: both
     // session IDs and project IDs can be repeated on another computer.
-    const rows = feeds.flatMap(feed => {
-      const activity = councilProjectActivity(feed.data);
+    const sorted = (order: ProjectOrder) => feeds.flatMap(feed => {
+      const activity = order === "name" ? undefined : councilProjectActivity(feed.data, order === "size" ? "sessions" : "all");
       return feed.data.projects.map(project => ({
         key: projectKey(feed, project.id), project, host: feed.name,
-        recent: activity.get(project.id)!, size: new Set(project.sessionIds).size,
+        latest: activity?.get(project.id) ?? 0, size: new Set(project.sessionIds).size,
         open: () => open(feed, { page: "project", projectId: project.id }),
       }));
-    });
+    }).sort((a, b) => (order === "size" ? b.size - a.size : 0) || b.latest - a.latest
+      || a.project.name.localeCompare(b.project.name) || a.host.localeCompare(b.host));
     const loose = collect(feeds, d => d.sessions.filter(x => !projectFor(d, x.id))).sort(newest);
     const title = w("未归属的会话", "Unassigned conversations");
     const limit = limits.loose ?? pageSize;
     return <>
-      <ProjectList empty={w("已载入的记录里暂无项目", "No projects in the loaded records")} sorted={order => [...rows].sort((a, b) =>
-        (order === "name" ? 0 : b[order] - a[order]) || a.project.name.localeCompare(b.project.name) || a.host.localeCompare(b.host))} />
+      <ProjectList empty={w("已载入的记录里暂无项目", "No projects in the loaded records")} sorted={sorted} />
       {!!loose.length && <Disclosure label={`${title} · ${loose.length}`}>
         {loose.slice(0, limit).map(sessionRow)}
         {loose.length > limit && <Action label={`${w("查看更多", "Show more")} · ${title}`}

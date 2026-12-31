@@ -3,13 +3,17 @@
 use super::*;
 use serde::Deserialize;
 use std::sync::Arc;
+mod arithmetic;
 mod catalog;
+mod gate;
+pub(super) use gate::eligible_text;
 mod model;
 #[cfg(test)]
 mod tests;
 
 pub(super) enum Decision {
     Answer(String, bool),
+    QuickLookup,
     Dispatch(Box<Route>, bool),
 }
 
@@ -87,7 +91,7 @@ fn answer(raw: &str) -> Result<Decision> {
         || text.len() > 16384
         || text.contains('\0')
         || text.starts_with('[')
-        || text.contains("```")
+        || bot::fenced_protocol(&text)
         || ["<think", "<analysis", "<reasoning", "<tool", "<function"]
             .iter()
             .any(|x| lower.contains(x))
@@ -99,7 +103,10 @@ fn answer(raw: &str) -> Result<Decision> {
 
 #[cfg(test)]
 pub(super) fn records_for_test(db: &Connection, turn: &Turn, view: &Value) -> Value {
-    catalog::Catalog::build(db, turn, view).unwrap().recent()
+    let mut catalogue = catalog::Catalog::build(db, turn, view).unwrap();
+    let mut records = catalogue.recent();
+    records["recent"] = json!(catalogue.thread(db, turn).unwrap());
+    records
 }
 
 pub(super) async fn decide(
@@ -116,11 +123,11 @@ pub(super) async fn decide(
     })
     .await?;
     let mut input = json!({
-        "text":turn.input["text"], "localTime":chrono::Local::now().to_rfc3339(),
-        "recent":recent, "quotes":bot::excerpts(&turn.input,"quotes")?,
+        "text":turn.input["text"], "recent":recent, "quotes":bot::excerpts(&turn.input,"quotes")?,
         "recentWork":directory.recent(), "dispatchAvailable":turn.input["automatic"]
     });
-    if turn.input["automatic"] == true {
+    input["localTime"] = chrono::Local::now().to_rfc3339().into();
+    if input["dispatchAvailable"] == true {
         input["workerModels"] = turn.input["workerModels"].clone();
         input["mainModel"] = turn.input["mainModel"].clone();
     }
@@ -130,35 +137,90 @@ pub(super) async fn decide(
     if let Some(request) = turn.input.get("clarification") {
         input["pendingOriginalRequest"] = request.clone();
     }
+    let mut restriction = Box::pin(gate::restriction(who, &turn, &input));
     let mut model = model::Model::new(&turn, input).await?;
-    for _ in 0..6 {
-        let calls = match model.step(who, &turn).await? {
+    // Planning can read Council records but cannot start work. Drop outstanding
+    // advice on a direct answer; only an action needs the remaining budget.
+    let (plan, blocked) = {
+        let mut lead = Box::pin(plan(who, &turn, &mut directory, &mut model));
+        tokio::select! {
+            result = &mut lead => match result? {
+                reply @ Decision::Answer(..) => return Ok(reply),
+                action => (action, restriction.await),
+            },
+            blocked = &mut restriction => (lead.await?, blocked),
+        }
+    };
+    if !blocked || matches!(plan, Decision::Answer(..)) {
+        return Ok(plan);
+    }
+    // A reply/hold veto cannot be overridden. Drop the proposed action and
+    // let the lead explain or clarify with no tools and no replay of the call.
+    model.answer_only()?;
+    match model.step(who, &turn).await? {
+        model::Step::Text(text) => answer(&text),
+        model::Step::Calls(_) => Err(bot::RESPONSE.into()),
+    }
+}
+
+async fn plan(
+    who: &Account,
+    turn: &Arc<Turn>,
+    directory: &mut catalog::Catalog,
+    model: &mut model::Model,
+) -> Result<Decision> {
+    const STEPS: usize = 6;
+    let mut repeated_read = false;
+    for step in 0..STEPS {
+        let calls = match model.step(who, turn).await? {
             model::Step::Text(text) => return answer(&text),
             model::Step::Calls(calls) => calls,
         };
-        if calls.iter().any(|c| c.function.name == "dispatch") {
+        if calls
+            .iter()
+            .any(|c| matches!(c.function.name.as_str(), "dispatch" | "quick_lookup"))
+        {
             if calls.len() != 1 {
                 return Err(bot::RESPONSE.into());
             }
-            let request = serde_json::from_str::<Dispatch>(&calls[0].function.arguments)
-                .map_err(|_| bot::RESPONSE)?;
-            return directory.resolve(&turn, request);
+            let function = &calls[0].function;
+            if function.name == "quick_lookup" {
+                // The lead cannot copy board data into a public query.
+                if serde_json::from_str::<Value>(&function.arguments).map_err(|_| bot::RESPONSE)?
+                    != json!({})
+                {
+                    return Err(bot::RESPONSE.into());
+                }
+                return Ok(Decision::QuickLookup);
+            }
+            let request =
+                serde_json::from_str::<Dispatch>(&function.arguments).map_err(|_| bot::RESPONSE)?;
+            return directory.resolve(turn, request);
         }
+        let mut progress = false;
         for call in calls {
             let args = &call.function.arguments;
             let result = match call.function.name.as_str() {
+                "calculate" => arithmetic::calculate(args)?,
                 "search" => {
                     directory.search(serde_json::from_str(args).map_err(|_| bot::RESPONSE)?)?
                 }
                 "read" => {
                     let request = serde_json::from_str::<Read>(args).map_err(|_| bot::RESPONSE)?;
                     directory
-                        .read(who, &turn, &request.id, request.page.unwrap_or(1))
+                        .read(who, turn, &request.id, request.page.unwrap_or(1))
                         .await?
                 }
                 _ => return Err(bot::RESPONSE.into()),
             };
-            model.observe(&call.id, &result);
+            progress |= model.observe(&call.id, &result);
+        }
+        // A loop can alternate repeated results and new, empty pages. Leave
+        // the last step for an answer or clarification when it stalls. A
+        // progressive multi-step lookup can still dispatch on its last step.
+        repeated_read |= !progress;
+        if repeated_read && step + 2 == STEPS {
+            model.answer_only()?;
         }
     }
     Err(bot::RESPONSE.into())

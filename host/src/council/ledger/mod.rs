@@ -13,7 +13,7 @@ mod receipts;
 mod tests;
 
 pub(super) use entries::{read as read_entries, window};
-pub(super) use receipts::list as recent_receipts;
+pub(super) use receipts::{global_submit, initial_automation, list as recent_receipts};
 pub(crate) use receipts::{lookup, reserve, settle};
 
 const INVALID: &str = "COUNCIL_INVALID";

@@ -10,7 +10,7 @@ import { composeKey, projectFor, workQuestion, type Route, type ScreenProps, typ
 import { Action, Card, Content, Disclosure, Field, Pick, confirmAction, labels, time, useStyles, useWords, type Words } from "./ui";
 
 export const workModes = (w: Words) => [
-  { value: "delegate", label: w("帮我完成", "Do the work"), description: w("发送后，助手可以在已有权限内修改文件。", "Start work when sent. Files may change within existing permissions.") },
+  { value: "delegate", label: w("帮我完成", "Do the work"), description: w("新建执行会话默认完全访问，已有会话沿用原权限。", "New workers default to full access. Existing sessions keep their permissions.") },
   { value: "explore", label: w("先聊方案", "Discuss first"), description: w("只讨论，不改文件。", "Discuss options without changing files.") },
   { value: "idea", label: w("只记想法", "Save an idea"), description: w("只保存这条想法，不开始工作。", "Save a note without starting work.") },
 ] satisfies { value: NonNullable<Draft["intent"]>; label: string; description: string }[];
@@ -118,7 +118,7 @@ export function Compose({ c, back, target: initial, onDelivered }: ScreenProps &
       </Card> : dispatch && (restricted || unsupported || involvement !== "delegate") ? <View testID="council-work-contract" style={s.group}>
         <Text style={s.hint}>{l[phase]} · {options.find(option => option.value === involvement)?.description} {involvement !== "lead" && (restricted ? w("按项目设置，这一步只讨论，不用工具。", "Project settings limit this stage to discussion without tools.") : mode.description)}</Text>
         {unsupported && <Text style={s.warn}>{w("电脑不支持草稿里的参与方式，请先更新电脑。", "Update this computer to honor the role in your draft.")}</Text>}
-      </View> : <Text style={s.hint}>{auto && intent === "delegate" ? w("自动判断 · 仅在已有权限内修改文件。", "Auto · Files may change within existing permissions.") : mode.description}</Text>}
+      </View> : <Text style={s.hint}>{auto && intent === "delegate" ? w("自动判断 · 新建执行会话默认完全访问。", "Auto · New workers default to full access.") : mode.description}</Text>}
       {!!target.workId && <Text style={s.title}>{original?.title} · {target.buildId}</Text>}
       {occupied && <Text style={s.warn}>{w("该目标已有草稿或待核对记录，未移动原稿。", "The target already has a draft or pending receipt. Your draft was not moved.")}</Text>}
       {dispatch && !decider && c.data.decider?.enabled && <Text style={s.warn}>{suggestionNotice(w)}</Text>}

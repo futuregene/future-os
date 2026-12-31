@@ -56,7 +56,7 @@ function NewProject({ desk, close }: { desk: Desk; close: () => void }) {
 export function Projects({ desk }: { desk: Desk }) {
   const { t } = useTranslation("council");
   const [creating, setCreating] = useState(false);
-  const [order, setOrder] = useState<"recent" | "name" | "size">("recent");
+  const [order, setOrder] = useState<"recent" | "name" | "size">("size");
   const { sessions, decider } = desk.board.snapshot;
   const projects = councilProjectList(desk.board.snapshot, order);
   const ideas = desk.discovery?.data.groups ?? councilProjectIdeas(desk.board.snapshot);
@@ -74,7 +74,7 @@ export function Projects({ desk }: { desk: Desk }) {
   }, [expanded, resultsFirst]);
   const suggestions = (!projects.length || expanded) && (
     <div ref={panelRef}>
-      <ProjectIdeas desk={desk} ideas={ideas} />
+      <ProjectIdeas key={JSON.stringify([desk.board.binding, desk.discovery?.data.generation])} desk={desk} ideas={ideas} />
     </div>
   );
   const unassigned = sessions.filter(item => !owner(desk.board, item.id));
@@ -86,7 +86,7 @@ export function Projects({ desk }: { desk: Desk }) {
           <label className="cc-project-sort">
             {t("projectList.sort")}
             <select value={order} onChange={event => setOrder(event.target.value as typeof order)}>
-              {(["recent", "name", "size"] as const).map(value => <option key={value} value={value}>{t(`projectList.${value}`)}</option>)}
+              {(["size", "recent", "name"] as const).map(value => <option key={value} value={value}>{t(`projectList.${value}`)}</option>)}
             </select>
           </label>
         )}
@@ -251,7 +251,7 @@ export function ProjectDetail({ desk, project }: { desk: Desk; project: CouncilP
             disabled={paused || desk.discovery.disabled}
             onConfirm={() => desk.discovery!.run({ action: "restart", projectId: id, projectRevision: revision })}
           />
-          <small className="cc-grow">{t("manual.future")}</small>
+          {snapshot.automationRevision === undefined && <small className="cc-grow">{t("manual.future")}</small>}
         </div>
       )}
       {history}
