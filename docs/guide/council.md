@@ -52,7 +52,7 @@ Document previews require Python 3 and Poppler on the working computer, plus Lib
 
 In the conversation list, choose **All desktops**, then **⋯ → Council**. Your phone opens the last computer you chose if it’s available. Tap its name at the top right to switch. Only connected computers with Council enabled and accessible appear. To see chat, to-dos, projects and results together, choose **More → Combined view**. Projects with the same name stay separate. Open a card for details on its own computer.
 
-- **2+ waiting** means at least two questions. Not every computer has returned a count. Offline or inaccessible does not mean empty, and other computers remain usable. The briefing counts loaded records only.
+- The briefing counts loaded records only. An offline or inaccessible computer may still have pending questions.
 - Tap **Review →** to answer questions from different computers. Check the question and computer before submitting, snoozing or skipping. Use **Open conversation → Back to question** to keep your place and selection. If a question has changed, return to the overview and refresh. Unconfirmed replies are not resent automatically.
 - Tap **More → New work** at the top right. Choose a destination unless you’ve filtered to one computer. **More → Computer settings** changes only the chosen computer. Use **More → Open one computer** to organize history, browse older records or replay the guide.
 - The phone combines views only. It does not merge projects or share messages, files, permissions or project memory between computers.
@@ -75,7 +75,7 @@ Try “Compare these two quotes including shipping, but don’t order yet.” Th
 - **Desktop and remote desktop:** Questions with deadlines come first. Permission requests appear separately. Switch to **Compact list** to scan more items, or choose **Card grid** to switch back. Open a card for the full text. **Review one by one** takes you through human choices, not queued auto-replies. Open an auto-reply card separately to inspect it.
 - **Phone:** Start in one column. In a single computer’s **All to-dos**, choose **Grid** when screen width and text size allow. The combined briefing reminds you to check the computer’s name. After hiding the tip, tap the question mark there to see it again.
 
-The phone’s **waiting** number counts pending questions in the latest hint, not unread items. A **green dot** means this device hasn’t shown at least one of them. Scroll to see individual cards. Opening the list doesn’t clear offscreen cards on current hosts. **Mark all to-dos seen** includes filtered to-dos in the current snapshot. Neither action sends an answer.
+In the phone’s **More** menu, a **green dot** on the Council icon means there are questions this device hasn’t shown yet. Scroll to see individual cards. Opening the list doesn’t clear offscreen cards on current hosts. **Mark all to-dos seen** includes filtered to-dos in the current snapshot. Neither action sends an answer.
 
 1. Open a to-do (**Review and reply** on desktop). Check the project, original request, deadline if shown and options. On the phone, expand **Background and project details** if needed. For more context, open the conversation and use **Back to question**. If the question changed, review it again rather than reusing an old answer.
 2. Try any estimate. Changing a print run can change which printer costs less. Check the source and assumptions; changing the quantity doesn’t choose a printer or place an order. Add the quantity to your note if it matters.

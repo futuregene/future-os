@@ -263,7 +263,8 @@ test("Council is only in More, but its startup check runs before opening the men
     expect(onCouncilStartup).toHaveBeenCalledTimes(1);
     expect(entry()).toHaveLength(0);
     act(() => button("sessions.listActions").props.onPress());
-    expect(visibleMenu().findAllByProps({ testID: "council-waiting" })[0]!.props.children).toBe("1 waiting");
+    expect(visibleMenu().findAllByProps({ testID: "council-menu-label" })[0]!.props.children).toBe("Council");
+    expect(visibleMenu().findAllByProps({ testID: "council-waiting" })).toHaveLength(0);
     expect(visibleMenu().findAllByProps({ testID: "council-startup-shortcut" }).length).toBeGreaterThan(0);
     act(() => entry()[0]!.props.onPress());
     expect(onOpenCouncil).toHaveBeenCalledWith("desktop_1");
