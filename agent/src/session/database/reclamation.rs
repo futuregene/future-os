@@ -29,7 +29,7 @@ pub(crate) fn reclaim_space_when_idle(connection: &mut Connection) -> Result<boo
     let started = std::time::Instant::now();
     connection.busy_timeout(Duration::ZERO)?;
     let result = (|| -> Result<bool> {
-        let content_done = crate::session::content::reclaim(connection)?;
+        let content_done = crate::session::content::reclaim(connection, false)?;
         connection.busy_timeout(Duration::ZERO)?;
         // Explicit ownership retirement is separate from page reuse. Neither
         // step compacts historical events or builds a run-completion snapshot.

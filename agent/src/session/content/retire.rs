@@ -68,7 +68,7 @@ impl SqliteStore {
 /// row is touched, so an interruption leaves a stream nobody can read and the
 /// next pass finishes it.
 pub(crate) fn apply(db: &mut Connection, limit: i64, deadline: Instant) -> Result<(i64, i64)> {
-    apply_scoped(db, None, limit, deadline)
+    apply_scoped(db, None, limit, deadline, false)
 }
 
 pub(crate) fn apply_for_session(
@@ -77,7 +77,7 @@ pub(crate) fn apply_for_session(
     limit: i64,
     deadline: Instant,
 ) -> Result<(i64, i64)> {
-    apply_scoped(db, Some(session), limit, deadline)
+    apply_scoped(db, Some(session), limit, deadline, true)
 }
 
 fn apply_scoped(
@@ -85,6 +85,7 @@ fn apply_scoped(
     session: Option<&str>,
     limit: i64,
     deadline: Instant,
+    wait: bool,
 ) -> Result<(i64, i64)> {
     let session = session
         .map(|id| crate::session::identity::session_key(db, id))
@@ -109,7 +110,7 @@ fn apply_scoped(
             break;
         }
         // Hide it first: an interrupted drain must never be visible.
-        crate::session::database::try_maintenance_transaction(db, |tx| {
+        crate::session::database::maintenance_transaction(db, wait, |tx| {
             if session.is_some() {
                 preserve_pricing(tx, id)?;
             }
@@ -124,7 +125,7 @@ fn apply_scoped(
             if Instant::now() >= deadline {
                 return Ok((streams, deleted));
             }
-            let drained = crate::session::database::try_maintenance_transaction(db, |tx| {
+            let drained = crate::session::database::maintenance_transaction(db, wait, |tx| {
                 drain_slice(tx, id)
             })?;
             deleted += drained;

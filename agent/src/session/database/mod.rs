@@ -503,7 +503,9 @@ mod wal;
 #[cfg(test)]
 use connection::open_connection;
 pub(crate) use reclamation::reclaim_space_when_idle;
-pub(crate) use transactions::{begin_write_transaction, try_maintenance_transaction};
+pub(crate) use transactions::{
+    begin_write_transaction, maintenance_transaction, try_maintenance_transaction,
+};
 
 #[cfg(test)]
 mod connection_tests;

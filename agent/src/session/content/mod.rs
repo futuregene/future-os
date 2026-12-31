@@ -555,15 +555,17 @@ pub(crate) fn collect(tx: &Transaction<'_>, candidates: &[i64]) -> Result<usize>
     Ok(deleted)
 }
 
-/// One idle slice processes only explicitly queued candidates. It does not scan
-/// bodies, and frees at most 64 KiB of segment payload per transaction.
-pub(crate) fn reclaim(db: &mut Connection) -> Result<bool> {
+/// One maintenance slice processes only explicitly queued candidates. It does
+/// not scan bodies, and frees at most 64 KiB of segment payload per transaction.
+/// Explicit organization passes `wait = true` so a competing writer is waited
+/// out; the idle background slice keeps its non-waiting behavior.
+pub(crate) fn reclaim(db: &mut Connection, wait: bool) -> Result<bool> {
     let started = std::time::Instant::now();
-    let retired_done = reset::reclaim_retired(db)?;
+    let retired_done = reset::reclaim_retired(db, wait)?;
     if started.elapsed() >= std::time::Duration::from_millis(10) {
         return Ok(false);
     }
-    let checkpoints_done = checkpoint_retirement::reclaim(db)?;
+    let checkpoints_done = checkpoint_retirement::reclaim(db, wait)?;
     if started.elapsed() >= std::time::Duration::from_millis(10) {
         return Ok(false);
     }
@@ -578,7 +580,7 @@ pub(crate) fn reclaim(db: &mut Connection) -> Result<bool> {
     if ids.is_empty() {
         return Ok(retired_done && checkpoints_done);
     }
-    crate::session::database::try_maintenance_transaction(db, |tx| {
+    crate::session::database::maintenance_transaction(db, wait, |tx| {
         collect(tx, &ids)?;
         Ok(())
     })?;
