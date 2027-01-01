@@ -202,14 +202,12 @@ pub use crate::console_println as println;
 /// launch; a long-lived host appends to the same file for days, so the live
 /// file is rotated at this threshold while the launch runs as well. One
 /// rotated copy (`desktop.stdio.1.log`) is kept beside it.
-#[cfg(any(windows, test))]
 const STDIO_LOG_LIMIT: u64 = 4 * 1024 * 1024;
 
 /// How often the long-lived stream-log rotator checks the live file size.
 ///
 /// One metadata check a second costs nothing measurable, and bounds the
 /// overshoot between checks to about a second of output (a few KiB).
-#[cfg(windows)]
 const STDIO_LOG_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Give a launch that has no terminal somewhere to write, by pointing this
@@ -251,66 +249,105 @@ pub fn redirect_windowless_standard_streams(path: &std::path::Path) -> std::io::
 
     let stderr_missing = !stream_has_a_destination(STD_ERROR_HANDLE);
     let stdout_missing = !stream_has_a_destination(STD_OUTPUT_HANDLE);
-    if !stderr_missing && !stdout_missing {
-        return Ok(false);
-    }
-    let opened = (|| {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        rotate_stdio_log(path);
-        std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-    })();
-    let (file, log_error) = match opened {
-        Ok(file) => (file, None),
-        // Full/read-only data directories must not turn a third-party
-        // diagnostic into a panic. Keep structured logging independent and
-        // report the failed file destination after its subscriber is installed.
-        Err(error) => (
-            std::fs::OpenOptions::new().write(true).open("NUL")?,
-            Some(error),
-        ),
-    };
-    let handle = file.as_raw_handle();
-    let mut installed = false;
-    let mut install_error = None;
-    for (missing, stream) in [
-        (stderr_missing, STD_ERROR_HANDLE),
-        (stdout_missing, STD_OUTPUT_HANDLE),
-    ] {
-        if missing {
-            if unsafe { SetStdHandle(stream, handle) } == 0 {
-                install_error = Some(std::io::Error::last_os_error());
-            } else {
-                installed = true;
+    rotate_or_redirect_stdio_log(path, stderr_missing, stdout_missing, || {
+        let opened = (|| {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            rotate_stdio_log(path);
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+        })();
+        let (file, log_error) = match opened {
+            Ok(file) => (file, None),
+            // Full/read-only data directories must not turn a third-party
+            // diagnostic into a panic. Keep structured logging independent and
+            // report the failed file destination after its subscriber is installed.
+            Err(error) => (
+                std::fs::OpenOptions::new().write(true).open("NUL")?,
+                Some(error),
+            ),
+        };
+        let handle = file.as_raw_handle();
+        let mut installed = false;
+        let mut install_error = None;
+        for (missing, stream) in [
+            (stderr_missing, STD_ERROR_HANDLE),
+            (stdout_missing, STD_OUTPUT_HANDLE),
+        ] {
+            if missing {
+                if unsafe { SetStdHandle(stream, handle) } == 0 {
+                    install_error = Some(std::io::Error::last_os_error());
+                } else {
+                    installed = true;
+                }
             }
         }
+        if installed {
+            // Standard handles remain valid for the process lifetime, including
+            // when only one of the two SetStdHandle calls succeeded.
+            let _ = file.into_raw_handle();
+        }
+        match install_error.or(log_error) {
+            Some(error) => Err(error),
+            None => Ok(true),
+        }
+    })
+}
+
+/// Redirect missing streams through `redirect`, then keep an existing stdio
+/// log bounded for the rest of the launch.
+///
+/// Rotation is independent of whether this process had to redirect the
+/// streams: a launch script can pre-open the log and hand it to the process
+/// (`Start-Process -RedirectStandardError`), so both streams already have a
+/// destination and nothing is redirected, yet the file still grows for days.
+/// Existence of `path` is what asks for a rotator, so a launch whose caller
+/// captured both streams and has no log file creates none. `redirect` runs
+/// only when a stream is missing, and is injected so the decision is covered
+/// on every platform rather than only behind the Windows handle probe.
+fn rotate_or_redirect_stdio_log(
+    path: &std::path::Path,
+    stderr_missing: bool,
+    stdout_missing: bool,
+    redirect: impl FnOnce() -> std::io::Result<bool>,
+) -> std::io::Result<bool> {
+    let result = if stderr_missing || stdout_missing {
+        redirect()
+    } else {
+        Ok(false)
+    };
+    // Even a failed redirect may have opened the log; and an error here would
+    // otherwise skip bounding a log that is already there.
+    let _ = ensure_stdio_log_rotator(path);
+    result
+}
+
+/// Start the live rotator when `path` exists on disk.
+///
+/// The log may have been created by this launch (a stream was missing) or by
+/// its caller before the launch started. A failed spawn leaves the log usable,
+/// just without live rotation, so callers ignore the result.
+fn ensure_stdio_log_rotator(
+    path: &std::path::Path,
+) -> std::io::Result<std::thread::JoinHandle<()>> {
+    if !path.exists() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "stdio log does not exist",
+        ));
     }
-    if installed {
-        // Standard handles remain valid for the process lifetime, including
-        // when only one of the two SetStdHandle calls succeeded.
-        let _ = file.into_raw_handle();
-    }
-    if installed && log_error.is_none() {
-        // Rotation has to keep running after startup: the redirected handles
-        // stay on the live file, and renaming it at startup alone let the log
-        // grow without bound for the whole launch (131 MiB in 46 h measured
-        // 2027-01-01). A failed thread spawn leaves the log usable, just
-        // without live rotation.
-        let _ = spawn_stdio_log_rotator(
-            path,
-            STDIO_LOG_LIMIT,
-            STDIO_LOG_CHECK_INTERVAL,
-            std::sync::Arc::new(AtomicBool::new(false)),
-        );
-    }
-    match install_error.or(log_error) {
-        Some(error) => Err(error),
-        None => Ok(true),
-    }
+    // Rotation has to keep running after startup: the handles stay on the live
+    // file, and renaming it at startup alone let the log grow without bound
+    // for the whole launch (131 MiB in 46 h measured 2027-01-01).
+    spawn_stdio_log_rotator(
+        path,
+        STDIO_LOG_LIMIT,
+        STDIO_LOG_CHECK_INTERVAL,
+        std::sync::Arc::new(AtomicBool::new(false)),
+    )
 }
 
 /// Whether `stream` already writes somewhere its caller chose.
@@ -399,13 +436,14 @@ fn handle_accepts_a_write(handle: windows_sys::Win32::Foundation::HANDLE) -> boo
 /// a `/dev/null` or a pipe accepts writes, so there is nothing to repair here and
 /// the tolerant macros above are the answer for a terminal that goes away.
 #[cfg(not(windows))]
-pub fn redirect_windowless_standard_streams(_path: &std::path::Path) -> std::io::Result<bool> {
-    Ok(false)
+pub fn redirect_windowless_standard_streams(path: &std::path::Path) -> std::io::Result<bool> {
+    // Neither stream is missing on this platform, but an existing stdio log is
+    // still bounded if one is on disk.
+    rotate_or_redirect_stdio_log(path, false, false, || Ok(false))
 }
 
 /// Where the rotated copy of the redirected stream log lives:
 /// `desktop.stdio.log` becomes `desktop.stdio.1.log`.
-#[cfg(any(windows, test))]
 fn rotated_stdio_log_path(path: &std::path::Path) -> std::path::PathBuf {
     path.with_extension("1.log")
 }
@@ -442,7 +480,6 @@ fn rotate_stdio_log(path: &std::path::Path) {
 /// and the truncation) and the live file empty. Bytes appended during the copy
 /// are the only loss, and only diagnostics are lost. A locked or unreadable
 /// file returns an error so the next check retries.
-#[cfg(any(windows, test))]
 fn rotate_live_stdio_log(path: &std::path::Path, limit: u64) -> std::io::Result<bool> {
     use std::io::{Read, Seek, SeekFrom};
 
@@ -451,10 +488,21 @@ fn rotate_live_stdio_log(path: &std::path::Path, limit: u64) -> std::io::Result<
     }
     // Read/write, not append: `set_len` needs write-data access, which an
     // append handle does not request on Windows, and the copy needs read.
-    let mut live = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(path)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Share read, write and delete so this succeeds while another process
+        // or inherited handle (the launch script's redirected stream, opened
+        // with write sharing) still holds the live file. A sharing violation
+        // returns an error here and the rotator retries on its next tick.
+        const FILE_SHARE_READ: u32 = 0x0000_0001;
+        const FILE_SHARE_WRITE: u32 = 0x0000_0002;
+        const FILE_SHARE_DELETE: u32 = 0x0000_0004;
+        options.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE);
+    }
+    let mut live = options.open(path)?;
     let len = live.metadata()?.len();
     if len <= limit {
         return Ok(false);
@@ -480,7 +528,6 @@ fn rotate_live_stdio_log(path: &std::path::Path, limit: u64) -> std::io::Result<
 ///
 /// Split out and stopped through an atomic flag so the same loop is exercised
 /// by a test on every platform, not only inside the Windows redirect.
-#[cfg(any(windows, test))]
 fn spawn_stdio_log_rotator(
     path: &std::path::Path,
     limit: u64,
@@ -1021,6 +1068,64 @@ mod tests {
             .expect("leave the marker");
         // Leave before the harness writes its own summary to the dead streams.
         std::process::exit(0);
+    }
+
+    /// Regression: an existing stdio log is bounded even when both standard
+    /// streams already have a destination.
+    ///
+    /// This is the launch-script shape: `Start-Process -RedirectStandardError`
+    /// pre-opens the log and hands it to the process, so nothing needs
+    /// redirecting. Before the fix the function returned before starting the
+    /// rotator and the file grew to 131 MiB without rotating. The first tick
+    /// must move the oversized live content into `.1` and truncate the live
+    /// file in place, without renaming or reopening it.
+    #[cfg(any(windows, test))]
+    #[test]
+    fn an_existing_stdio_log_rotates_when_both_streams_already_have_destinations() {
+        let directory = tempfile::tempdir().unwrap();
+        let live = directory.path().join("desktop.stdio.log");
+        let rotated = rotated_stdio_log_path(&live);
+        let oversized = vec![b'x'; STDIO_LOG_LIMIT as usize + 1];
+        std::fs::write(&live, &oversized).unwrap();
+
+        let redirected = rotate_or_redirect_stdio_log(&live, false, false, || {
+            panic!("both streams have a destination; the log must not be reopened")
+        })
+        .expect("keep the existing stdio log bounded");
+        assert!(!redirected, "nothing was redirected");
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let backup_has_previous =
+                std::fs::read(&rotated).ok().as_deref() == Some(oversized.as_slice());
+            let live_is_empty = std::fs::metadata(&live).is_ok_and(|meta| meta.len() == 0);
+            if backup_has_previous && live_is_empty {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the existing stdio log never rotated: live={:?} rotated={:?}",
+                std::fs::metadata(&live).map(|meta| meta.len()),
+                std::fs::read(&rotated).map(|bytes| bytes.len())
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// A launch whose caller captured both streams and has no stdio log on
+    /// disk must not create or rotate anything.
+    #[cfg(any(windows, test))]
+    #[test]
+    fn captured_streams_without_a_stdio_log_leave_no_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let live = directory.path().join("desktop.stdio.log");
+
+        let redirected = rotate_or_redirect_stdio_log(&live, false, false, || {
+            panic!("both streams have a destination; nothing is opened")
+        })
+        .expect("no log to rotate");
+        assert!(!redirected);
+        assert!(!live.exists(), "a captured launch creates no log file");
     }
 
     /// A log left oversized by the previous launch moves aside before the new
