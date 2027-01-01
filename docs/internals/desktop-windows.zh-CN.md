@@ -95,8 +95,11 @@ fail-closed 锁定卸载、复制后加载验证、复制/验证失败后的回�
 
 - **`future_agent::console::redirect_windowless_standard_streams`**，由
   `future_host::environment::prepare_process` 最先调用：`GetConsoleWindow()` 为空时，把本进程的
-  stdout/stderr 指向 `~/.future/app/logs/desktop.stdio.log`（超过 4 MiB 换新文件），于是**任何**
+  stdout/stderr 指向 `~/.future/app/logs/desktop.stdio.log`，于是**任何**
   `eprintln!`（std、依赖、没人审过的代码）都会写进文件而不是 panic。从终端启动的进程保持原终端。
+  长驻 launch 内该文件同样保持在 4 MiB 以内：后台轮转线程把当前文件复制到
+  `desktop.stdio.1.log` 后原地截断（只保留一份轮转文件，被重定向的追加句柄始终指向同一个
+  活动文件）；上次 launch 留下的超限文件则在启动时改名让开。
 - **容错写入器**，用于运行**中途**失效的流：`console::eprintln!` / `console::println!` 丢弃失败的写入，
   `logfile::eprintln_log!` 同时镜像进 `desktop.log`，remote 栈则统一走
   `future_remote_protocol::diagnostics`（host 把它接到 `environment::report`）。启动之后才断掉的终端

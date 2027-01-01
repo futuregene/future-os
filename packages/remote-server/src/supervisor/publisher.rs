@@ -7,6 +7,12 @@ use crate::{
 };
 use std::time::Duration;
 
+/// Re-read the store every this many ticks even when the host's catalogue
+/// generation has not moved. The generation covers every write through this
+/// host's store; the fallback bounds a writer that bypassed it (or another
+/// process) to this interval instead of leaving the list stale forever.
+const CATALOG_RECHECK_TICKS: u32 = 30;
+
 /// Host-supplied scheduling. Production defaults preserve the existing cadence;
 /// deterministic test drivers can supply their own without application cfg flags.
 #[derive(Clone, Copy)]
@@ -424,6 +430,18 @@ impl Supervisor {
         // packet when they move, and stale forever otherwise.
         let mut delivered_window: Option<String> = None;
         let mut last_workspaces_sig = String::new();
+        // The host generation the last completed tick read, and when it read.
+        // While the generation stays put and nothing needs a retry, the whole
+        // store read (and every signature/dictionary serialization) is skipped.
+        let mut last_generation: Option<u64> = None;
+        let mut last_read: Option<tokio::time::Instant> = None;
+        // Whether the next tick must read even if the generation is unchanged:
+        // a fresh lane, a device regaining control, a declaration change, or a
+        // previous tick that could not finish its delivery.
+        let mut needs_read = true;
+        // The connection declarations this lane last acted on. A change alters
+        // which packet shape an unchanged catalogue should produce.
+        let mut last_declarations: Option<(bool, bool, bool)> = None;
         loop {
             interval.tick().await;
             // A standby device is served liveness only (its presence packet says
@@ -438,12 +456,38 @@ impl Supervisor {
                 delivered_rows.clear();
                 delivered_dictionary = None;
                 delivered_window = None;
+                last_generation = None;
+                last_read = None;
+                last_declarations = None;
+                needs_read = true;
                 continue;
             }
             // Read once per tick: the declaration belongs to the connection, and
             // a client that never made it is served the whole snapshot on every
             // change exactly as before.
             let activity_declared = self.catalog_activity(&pair_id).load(Ordering::Acquire);
+            let delta_declared = self.catalog_delta(&pair_id).load(Ordering::Acquire);
+            let window_declared = self.catalog_window(&pair_id).load(Ordering::Acquire);
+            let declarations = (activity_declared, delta_declared, window_declared);
+            if last_declarations != Some(declarations) {
+                last_declarations = Some(declarations);
+                needs_read = true;
+            }
+            let generation = self.host.catalog_generation();
+            let generation_moved = match (generation, last_generation) {
+                (Some(current), Some(read)) => current != read,
+                (Some(_), None) | (None, _) => true,
+            };
+            let recheck_due = last_read.is_none_or(|at: tokio::time::Instant| {
+                at.elapsed() >= tick.saturating_mul(CATALOG_RECHECK_TICKS)
+            });
+            if !needs_read && !generation_moved && !recheck_due {
+                continue;
+            }
+            // Assume this tick will not finish cleanly; the end of the loop
+            // clears this only after every read and delivery completed. Any
+            // `continue` or failed/undelivered read leaves the next tick due.
+            needs_read = true;
 
             // 2. Sessions: the whole list when its structure moved, the moved
             //    rows alone when only their recency did.
@@ -464,6 +508,7 @@ impl Supervisor {
             // A store read that fails returns None and this tick is skipped; the
             // next tick recomputes the signature from the store, so a transient
             // failure delays a change by one tick rather than losing it.
+            let mut retry_next_tick = false;
             if let Some(catalog) = sessions {
                 if self.catalog_delta(&pair_id).load(Ordering::Acquire) {
                     // One lane for every change, for a client that declared it:
@@ -597,7 +642,10 @@ impl Supervisor {
                                             delivered_window = Some(window_sig);
                                         }
                                     }
-                                    Ok(_) => self.retract_catalogue_packet(&pair_id, plain),
+                                    Ok(_) => {
+                                        self.retract_catalogue_packet(&pair_id, plain);
+                                        retry_next_tick = true;
+                                    }
                                     Err(e) => {
                                         self.retract_catalogue_packet(&pair_id, plain);
                                         if let Some(line) =
@@ -660,7 +708,10 @@ impl Supervisor {
                                     last_structural_sig = catalog.structural.clone();
                                     delivered_activity = catalog.activity.iter().cloned().collect();
                                 }
-                                Ok(_) => self.retract_catalogue_packet(&pair_id, sealed),
+                                Ok(_) => {
+                                    self.retract_catalogue_packet(&pair_id, sealed);
+                                    retry_next_tick = true;
+                                }
                                 Err(e) => {
                                     self.retract_catalogue_packet(&pair_id, sealed);
                                     if let Some(line) =
@@ -708,7 +759,7 @@ impl Supervisor {
                                 Ok(pushed) if pushed.delivered => {
                                     delivered_activity = catalog.activity.iter().cloned().collect()
                                 }
-                                Ok(_) => {}
+                                Ok(_) => retry_next_tick = true,
                                 Err(e) => {
                                     if let Some(line) =
                                         self.publisher_failures.record("state_publish", e)
@@ -721,6 +772,8 @@ impl Supervisor {
                         }
                     }
                 }
+            } else {
+                retry_next_tick = true;
             }
 
             // 3. Workspaces snapshot (dirty flag or signature change).
@@ -739,7 +792,7 @@ impl Supervisor {
                 .await
                 {
                     Ok(pushed) if pushed.delivered => last_workspaces_sig = workspaces_sig,
-                    Ok(_) => {}
+                    Ok(_) => retry_next_tick = true,
                     Err(e) => {
                         if let Some(line) = self.publisher_failures.record("state_publish", e) {
                             future_remote_protocol::remote_log!("{line}");
@@ -748,6 +801,11 @@ impl Supervisor {
                     }
                 }
             }
+            last_read = Some(tokio::time::Instant::now());
+            if !retry_next_tick {
+                last_generation = generation;
+                needs_read = false;
+            }
         }
     }
 }
@@ -755,7 +813,114 @@ impl Supervisor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::supervisor::{ownership_tests::QueueExecutor, test_support::MemoryHost};
+    use crate::fake_broker::FakeBroker;
+    use crate::supervisor::{
+        ownership_tests::QueueExecutor,
+        test_support::{MemoryHost, TokioExecutor},
+    };
+
+    #[tokio::test]
+    async fn unchanged_catalogue_generation_skips_store_reads() {
+        let broker = FakeBroker::start().await;
+        let host = Arc::new(MemoryHost::default());
+        *host.directory.lock().unwrap() = Some((
+            serde_json::json!({
+                "pairId": "",
+                "sessions": [{ "sessionId": "s1", "title": "s1", "lastMessageAt": 100 }],
+                "version": "v1"
+            }),
+            serde_json::json!({
+                "pairId": "",
+                "workspaces": [{ "id": "w1", "name": "w" }],
+                "version": "v1"
+            }),
+        ));
+        // A host that reports generations is what the real DesktopHost does;
+        // MemoryHost defaults to None so the older fixtures keep reading every
+        // tick after mutating `directory` directly.
+        *host.generation.lock().unwrap() = Some(1);
+        let server = Arc::new(Supervisor::new(host.clone(), Arc::new(TokioExecutor)));
+        let client = async_nats::connect(broker.url())
+            .await
+            .expect("connect to the fixture broker");
+        let lane = tokio::spawn({
+            let server = server.clone();
+            async move {
+                server
+                    .catalog_loop(
+                        server.access.current(),
+                        Duration::from_millis(20),
+                        client,
+                        "pair_generation".to_string(),
+                        secure::Transport::legacy_fixture(),
+                    )
+                    .await
+            }
+        });
+        let subject = "p.pair_generation.state.sessions";
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while host.catalog_reads.lock().unwrap().is_empty()
+            || broker.published_on(subject).is_empty()
+        {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "initial catalogue never read"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        token::sleep_many_ticks().await;
+        assert_eq!(
+            host.catalog_reads.lock().unwrap().len(),
+            1,
+            "an unchanged generation must not re-read the store on every tick"
+        );
+        assert_eq!(broker.published_on(subject).len(), 1);
+
+        // The next write moves the generation: exactly one tick reads and
+        // publishes it, then the lane goes quiet again.
+        *host.directory.lock().unwrap() = Some((
+            serde_json::json!({
+                "pairId": "",
+                "sessions": [{ "sessionId": "s1", "title": "renamed", "lastMessageAt": 100 }],
+                "version": "v1"
+            }),
+            serde_json::json!({
+                "pairId": "",
+                "workspaces": [{ "id": "w1", "name": "w" }],
+                "version": "v1"
+            }),
+        ));
+        *host.generation.lock().unwrap() = Some(2);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while host.catalog_reads.lock().unwrap().len() < 2 || broker.published_on(subject).len() < 2
+        {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "a moved generation was never read and published"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        token::sleep_many_ticks().await;
+        assert_eq!(
+            host.catalog_reads.lock().unwrap().len(),
+            2,
+            "the bumped generation is read once, not every tick"
+        );
+        assert_eq!(broker.published_on(subject).len(), 2);
+
+        lane.abort();
+        server.shutdown(Duration::from_secs(2)).await.unwrap();
+        broker.shutdown();
+    }
+
+    /// Sleep long enough for several 20 ms ticks to pass without reaching the
+    /// 30-tick fallback recheck, so a skipped tick is observable and a fallback
+    /// is not what the assertion sees.
+    mod token {
+        pub(super) async fn sleep_many_ticks() {
+            tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+        }
+    }
 
     #[tokio::test]
     async fn catalogue_reads_skip_invalidated_epochs_before_registration() {

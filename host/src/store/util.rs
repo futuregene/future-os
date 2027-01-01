@@ -5,7 +5,7 @@ use std::{
     collections::HashSet,
     fs,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -83,8 +83,21 @@ pub(super) fn unpoison<T>(error: std::sync::PoisonError<T>) -> T {
 /// every 20s — so a missed mark only delays propagation by up to one heartbeat.
 static CATALOG_DIRTY: AtomicBool = AtomicBool::new(false);
 
+/// Monotonic counter advanced by every catalogue write. The remote publisher
+/// holds a whole-store read every second just to rediscover an unchanged
+/// signature; comparing this generation lets it skip that read until a write
+/// actually lands (with a bounded fallback for writers outside this store).
+static CATALOG_GENERATION: AtomicU64 = AtomicU64::new(0);
+
 pub fn mark_catalog_dirty() {
     CATALOG_DIRTY.store(true, Ordering::Release);
+    CATALOG_GENERATION.fetch_add(1, Ordering::AcqRel);
+}
+
+/// The current catalogue generation. Read before a snapshot, not after: a
+/// write landing during the read advances it, so the next tick reads again.
+pub fn catalog_generation() -> u64 {
+    CATALOG_GENERATION.load(Ordering::Acquire)
 }
 
 pub fn take_catalog_dirty() -> bool {
@@ -234,9 +247,15 @@ mod tests {
     fn catalog_dirty_flag_marks_and_drains() {
         // Drain any mark left by earlier tests in this process.
         let _ = take_catalog_dirty();
+        let before = catalog_generation();
         mark_catalog_dirty();
         assert!(take_catalog_dirty(), "first take observes the mark");
         assert!(!take_catalog_dirty(), "second take sees the drained flag");
+        assert_eq!(
+            catalog_generation(),
+            before + 1,
+            "a catalogue write advances its generation even after the dirty flag is drained"
+        );
     }
 
     #[test]

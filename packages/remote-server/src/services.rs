@@ -73,6 +73,14 @@ pub trait StateHost: Send + Sync {
     /// Must not touch the store: the presence heartbeat calls it every tick.
     fn catalog_revisions(&self) -> (String, u64, u64);
     fn catalog_dirty(&self) -> bool;
+    /// Monotonic marker for catalogue writes, or `None` when the host cannot
+    /// tell. A publisher that sees the same marker as its last completed read
+    /// skips the whole-store read (and its serialization) on that tick, with a
+    /// bounded fallback so a writer outside this host cannot hide forever.
+    /// `None` preserves the read-every-tick contract for simple hosts.
+    fn catalog_generation(&self) -> Option<u64> {
+        None
+    }
     /// Whether a conversation this host had already told the client about still
     /// exists here.
     ///

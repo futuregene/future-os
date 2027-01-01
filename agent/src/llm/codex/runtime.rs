@@ -198,6 +198,15 @@ fn retryable_startup(error: &anyhow::Error) -> bool {
 }
 
 pub(super) async fn fresh(binary: PathBuf, epoch: u64, session: String) -> Result<Lease> {
+    fresh_with(binary, epoch, session, &INITIALIZE_SECONDS).await
+}
+
+async fn fresh_with(
+    binary: PathBuf,
+    epoch: u64,
+    session: String,
+    initialize_seconds: &[u64; STARTUP_ATTEMPTS],
+) -> Result<Lease> {
     let stamp = Stamp::read(&binary);
     // Startup and account discovery have not submitted any inference input.
     // Retry only their known transient failures and use a new app-server so a
@@ -220,7 +229,7 @@ pub(super) async fn fresh(binary: PathBuf, epoch: u64, session: String) -> Resul
                 }
             }
         }
-        let budget = Duration::from_secs(INITIALIZE_SECONDS[attempt - 1]);
+        let budget = Duration::from_secs(initialize_seconds[attempt - 1]);
         match connect_account(&binary, epoch, budget).await {
             Ok(connected) => break connected,
             Err(error) if attempt < STARTUP_ATTEMPTS && retryable_startup(&error) => {
@@ -593,7 +602,18 @@ else
 fi
 "#).unwrap();
             std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
-            let result = fresh(binary.clone(), generation(), String::new()).await;
+            // The fake app-server answers immediately, but a real child start
+            // under full-suite process-launch load can outlast the 5s first
+            // attempt. A timed-out handshake would truncate the transcript and
+            // consume an attempt, so keep the fake handshakes well inside
+            // their budget.
+            let result = fresh_with(
+                binary.clone(),
+                generation(),
+                String::new(),
+                &[60; STARTUP_ATTEMPTS],
+            )
+            .await;
             if matches!(mode, "recover" | "recover-late") {
                 assert!(
                     result.is_ok(),
