@@ -188,6 +188,9 @@ impl StateHost for DesktopHost {
     fn catalog_dirty(&self) -> bool {
         crate::store::take_catalog_dirty()
     }
+    fn catalog_generation(&self) -> Option<u64> {
+        Some(crate::store::catalog_generation())
+    }
     fn session_still_exists(&self, session_id: &str) -> bool {
         crate::store::find_thread_by_agent_session(session_id)
             .map(|thread| thread.is_some())

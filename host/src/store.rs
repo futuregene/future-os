@@ -109,7 +109,10 @@ pub use threads::{
     update_thread_thinking_level, ArchiveConflict, BatchArchiveResult, ThreadRecord,
 };
 pub use util::strip_verbatim_prefix;
-pub use util::{catalog_dirty_peek, create_id, create_run_id, now_millis, take_catalog_dirty};
+pub use util::{
+    catalog_dirty_peek, catalog_generation, create_id, create_run_id, now_millis,
+    take_catalog_dirty,
+};
 pub use watch::{poll_catalogue_change, CatalogueFingerprint};
 pub use workspace_files::{search_workspace_files, WorkspaceFileResult, WorkspaceFileSearchInput};
 pub use workspaces::{

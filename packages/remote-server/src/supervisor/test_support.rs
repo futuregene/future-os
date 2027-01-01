@@ -32,6 +32,10 @@ pub(super) struct MemoryHost {
     /// Whether the host's catalogue has changed since the last read. A fixture
     /// that never raises this describes a machine whose list never moves.
     pub dirty: std::sync::atomic::AtomicBool,
+    /// What `catalog_generation` answers. `None` is the default so fixtures
+    /// that mutate `directory` directly still get read on every tick; a fixture
+    /// exercising the publisher's skip path sets `Some(n)` and advances it.
+    pub generation: Mutex<Option<u64>>,
     /// What this host reports as its catalogue, when a check is about what
     /// travels in a presence rather than about the read path. `None` is the
     /// default (a machine that reports nothing) and keeps every other fixture
@@ -278,6 +282,9 @@ impl StateHost for MemoryHost {
     }
     fn catalog_dirty(&self) -> bool {
         self.dirty.load(std::sync::atomic::Ordering::Acquire)
+    }
+    fn catalog_generation(&self) -> Option<u64> {
+        *self.generation.lock().unwrap()
     }
     fn agent_available(&self) -> bool {
         false
