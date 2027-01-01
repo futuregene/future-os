@@ -143,9 +143,13 @@ Two layers answer it, and both are needed:
 - **`future_agent::console::redirect_windowless_standard_streams`**, called first
   in `future_host::environment::prepare_process`: when `GetConsoleWindow()` is
   null, this launch's stdout and stderr are pointed at
-  `~/.future/app/logs/desktop.stdio.log` (a fresh file past 4 MiB), so *any*
-  `eprintln!` — std, a dependency, or code nobody audited — appends to a file
-  instead of panicking. A launch from a terminal keeps its terminal.
+  `~/.future/app/logs/desktop.stdio.log`, so *any* `eprintln!` — std, a
+  dependency, or code nobody audited — appends to a file instead of panicking.
+  A launch from a terminal keeps its terminal. The live file is kept under
+  4 MiB for the whole launch: a background rotator copies it to
+  `desktop.stdio.1.log` and truncates it in place (one rotated copy; the
+  redirected append handles keep pointing at the same live file), and a file
+  left oversized by the previous launch is renamed aside at startup.
 - **the tolerant writers**, for a stream that dies *during* a run:
   `console::eprintln!` / `console::println!` drop a failed write,
   `logfile::eprintln_log!` also mirrors into `desktop.log`, and the remote stack
