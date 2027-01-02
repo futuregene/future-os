@@ -93,9 +93,11 @@ pub async fn update_settings(patch: Value) -> Result<Value, crate::Error> {
 async fn serve_until(stop: &AtomicBool) -> Result<()> {
     // Old child requests may outlive a Host crash. Fence their consultation
     // before admission, then stop only internal Fusion sessions. Reconcile
-    // returns the old steps; sharing the opening connection keeps startup to
-    // one SQLite connection (the stopped-loop test bounds its latency).
-    let (store, unfinished) = Store::open_and_reconcile(&crate::future_home_root())?;
+    // returns the old steps on the connection the loop keeps for its whole
+    // life: reopening per 500 ms tick discarded the WAL index and rescanned the
+    // whole file twice a tick (see `future_fusion::StoreConnection`).
+    let (mut connection, unfinished) = Store::open_and_reconcile(&crate::future_home_root())?;
+    let store = connection.store().clone();
     for step in unfinished {
         if !step.session_id.is_empty() {
             let _ = abort(&step).await;
@@ -107,14 +109,14 @@ async fn serve_until(stop: &AtomicBool) -> Result<()> {
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     while !stop.load(Ordering::Acquire) {
         interval.tick().await;
-        store.heartbeat(&owner)?;
+        connection.heartbeat(&owner)?;
         while let Some(result) = active.try_join_next() {
             if let Err(error) = result {
                 tracing::error!("Fusion worker failed: {error}");
             }
         }
         if active.len() < 5 {
-            if let Some(run) = store.claim(&owner)? {
+            if let Some(run) = connection.claim(&owner)? {
                 let store = store.clone();
                 let owner = owner.clone();
                 active.spawn(async move {
