@@ -154,3 +154,21 @@ GUI 在启动工作线程前，将缺失或不可写的非管道标准句柄重�
 Agent 就绪后，账号验证超过 5 秒按暂不可用处理；模型服务设置超过 15 秒进入可重试的错误界面。设置加载失败与 Agent 启动失败分别展示。
 
 原生 Windows 仍需验收：资源管理器、隐藏计划任务、不可写日志路径、终端启动和管道捕获、数百条历史对话，以及 Git 执行中关闭。确认 `crash.log` 不新增 stderr 写失败 panic，历史按需加载，正常退出不再因全量审阅维护超时。
+
+## 重定向 stdio 日志的轮转与启动句柄（2027-01-02）
+
+原地轮转依赖写入方的句柄处于追加模式（Windows `FILE_APPEND_DATA`，Unix `O_APPEND`）：轮转线程用自己的读写句柄截断活动文件后，写入方的下一次写才会落到新的文件末尾。PowerShell 的 `Start-Process -RedirectStandardError/-RedirectStandardOutput` 打开的句柄**不是**追加模式，它保留自己的文件指针；截断后下一次写仍落在旧偏移，从字节 0 到该偏移之间全是 NUL 填充，文件瞬间又超过 4 MiB。旧实现在这种启动方式下会每个 tick 把 NUL 填充复制到 `desktop.stdio.1.log` 再截断，真实历史被冲掉并持续占用 CPU。
+
+轮转线程现在会识别这种形态：截断后的下一次超限检查里，如果活动文件开头是 NUL 填充，或长度与截断前偏移相近且没有从偏移 0 正常写起，就判定写入方非追加模式，**停止轮转**（不再复制或覆盖 `.1`）并只记一条结构化告警，指明是启动句柄问题。
+
+启动侧的正确做法二选一：
+
+- **让进程自己打开日志（推荐）**：用没有可用标准句柄的 GUI 宿主启动，例如隐藏的 `wscript.exe` 运行 `.vbs`（`CreateObject("WScript.Shell").Run "futureos.exe", 0, False`），或从资源管理器/无标准句柄的计划任务启动。进程自己的重定向用 `OpenOptions::new().append(true)` 打开，句柄带 `FILE_APPEND_DATA`，轮转安全。
+- **启动器必须预开日志时**：用 `CreateFileW` 以 `FILE_APPEND_DATA (0x0004)`（按需加 `SYNCHRONIZE (0x00100000)`、`FILE_READ_ATTRIBUTES`）、共享 `FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE (0x7)`、`OPEN_ALWAYS (4)` 打开，句柄设为可继承，再用 `STARTF_USESTDHANDLES` 传给子进程。不要用 `Start-Process -RedirectStandardError/-RedirectStandardOutput`（非追加句柄），也不要用 `cmd` 的 `>`/`>>`（`cmd` 打开的句柄拒绝写共享，轮转线程的第二个句柄每个 tick 都会共享冲突）。
+
+Windows 侧复验步骤：
+
+1. 用当前构建从目标启动方式拉起 `futureos.exe`，记录 pid 与 `%USERPROFILE%\.future\app\logs\desktop.stdio.log`。先清空或备份原有 `desktop.stdio.log` / `desktop.stdio.1.log`，便于对照。
+2. 进程运行中向活动日志追加 5 MiB（保持写入方句柄打开并持续写），等待 2–3 秒：确认 `.1` 收到轮转出的旧内容，活动文件回到小于 4 MiB 且开头是正常文本（前 64 字节不是全 `0x00`）；用 `fsutil sparse queryflag` 或十六进制查看确认不是 NUL 填充。
+3. 继续让日志自然增长或再追加超过 4 MiB 的内容，观察至少 30 秒：`.1` 的 mtime 只在确实有新内容超过阈值时变化，不应每秒多次变化；`desktop.stdio.log` 不应出现 NUL 文件头；`futureos.exe` 的 CPU 时间不应出现每秒级额外消耗。
+4. 用非追加启动方式（`Start-Process` 重定向）重复一次，确认安全保护生效：第一次轮转后 `.1` 保持真实历史不再被覆盖，活动文件不再被再次截断，结构化日志里只出现一条 `stopped rotating redirected stdio log` 告警；随后改用上面的正确启动方式再按第 2、3 步验收。

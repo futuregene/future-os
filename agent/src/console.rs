@@ -471,63 +471,171 @@ fn rotate_stdio_log(path: &std::path::Path) {
 /// file therefore either fails because a handle is open, or succeeds while the
 /// redirected handle keeps appending to the renamed file, leaving a new live
 /// file that receives nothing. Truncating through a second read/write handle
-/// leaves the standard handles valid: `FILE_APPEND_DATA` on Windows and
-/// `O_APPEND` on Unix send every later write to the new end of the live file,
-/// so the log stays bounded without swapping or reopening a standard handle.
+/// leaves the standard handles valid *when the writer is in append mode*:
+/// `FILE_APPEND_DATA` on Windows and `O_APPEND` on Unix send every later write
+/// to the new end of the live file, so the log stays bounded without swapping
+/// or reopening a standard handle.
 ///
-/// Returns `Ok(true)` when it rotated, leaving the copy holding the previous
-/// contents (at most `limit` plus the output written between the size sample
-/// and the truncation) and the live file empty. Bytes appended during the copy
-/// are the only loss, and only diagnostics are lost. A locked or unreadable
-/// file returns an error so the next check retries.
-fn rotate_live_stdio_log(path: &std::path::Path, limit: u64) -> std::io::Result<bool> {
-    use std::io::{Read, Seek, SeekFrom};
+/// A writer whose handle is *not* in append mode keeps its own file pointer:
+/// `Start-Process -RedirectStandardError` opens the file for the child without
+/// `FILE_APPEND_DATA`. Truncating through this second handle does not move the
+/// writer's offset, so its next write lands at the old offset and leaves a
+/// NUL-filled hole from byte zero; the live file is instantly oversized again
+/// and an unguarded rotator would copy that NUL padding over `.1` and truncate
+/// again every tick. [`LiveStdioLogRotator`] detects that shape and stops
+/// before touching `.1` a second time.
+struct LiveStdioLogRotator {
+    path: std::path::PathBuf,
+    limit: u64,
+    /// Length of the live file immediately before the last in-place truncate,
+    /// kept until a clean write from offset zero proves the writer is in append
+    /// mode. A non-append writer comes back at roughly this length.
+    truncated_from: Option<u64>,
+    halted: bool,
+}
 
-    if !std::fs::metadata(path).is_ok_and(|meta| meta.len() > limit) {
-        return Ok(false);
+impl LiveStdioLogRotator {
+    fn new(path: &std::path::Path, limit: u64) -> Self {
+        Self {
+            path: path.to_path_buf(),
+            limit,
+            truncated_from: None,
+            halted: false,
+        }
     }
-    // Read/write, not append: `set_len` needs write-data access, which an
-    // append handle does not request on Windows, and the copy needs read.
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true).write(true);
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        // Share read, write and delete so this succeeds while another process
-        // or inherited handle (the launch script's redirected stream, opened
-        // with write sharing) still holds the live file. A sharing violation
-        // returns an error here and the rotator retries on its next tick.
-        const FILE_SHARE_READ: u32 = 0x0000_0001;
-        const FILE_SHARE_WRITE: u32 = 0x0000_0002;
-        const FILE_SHARE_DELETE: u32 = 0x0000_0004;
-        options.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE);
+
+    /// Open the live file for reading and truncating.
+    ///
+    /// Read/write, not append: `set_len` needs write-data access, which an
+    /// append handle does not request on Windows, and the copy needs read.
+    fn open_live(&self) -> std::io::Result<std::fs::File> {
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).write(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // Share read, write and delete so this succeeds while another
+            // process or inherited handle (the launch script's redirected
+            // stream, opened with write sharing) still holds the live file. A
+            // sharing violation returns an error here and the rotator retries
+            // on its next tick.
+            const FILE_SHARE_READ: u32 = 0x0000_0001;
+            const FILE_SHARE_WRITE: u32 = 0x0000_0002;
+            const FILE_SHARE_DELETE: u32 = 0x0000_0004;
+            options.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE);
+        }
+        options.open(&self.path)
     }
-    let mut live = options.open(path)?;
-    let len = live.metadata()?.len();
-    if len <= limit {
-        return Ok(false);
+
+    /// Run one check. Returns `Ok(true)` when this tick rotated.
+    fn tick(&mut self) -> std::io::Result<bool> {
+        use std::io::{Read, Seek, SeekFrom};
+
+        if self.halted {
+            return Ok(false);
+        }
+        let len = match std::fs::metadata(&self.path) {
+            Ok(meta) => meta.len(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        if len == 0 {
+            return Ok(false);
+        }
+        if len <= self.limit {
+            // After a truncate, non-NUL bytes at offset zero prove the writer
+            // restarted from the beginning (append mode), so it is safe to
+            // rotate it again when it grows past the limit.
+            if self.truncated_from.is_some() {
+                let mut live = self.open_live()?;
+                let current = live.metadata()?.len();
+                if current > 0 && current <= self.limit {
+                    let mut head = [0u8; 1];
+                    live.seek(SeekFrom::Start(0))?;
+                    live.read_exact(&mut head)?;
+                    if head[0] != 0 {
+                        self.truncated_from = None;
+                    }
+                }
+            }
+            return Ok(false);
+        }
+
+        let mut live = self.open_live()?;
+        let len = live.metadata()?.len();
+        if len <= self.limit {
+            return Ok(false);
+        }
+        let nul_padded = starts_with_nul_padding(&mut live, len)?;
+        if let Some(previous) = self.truncated_from {
+            // Non-NUL text at byte zero means the writer restarted at offset
+            // zero in append mode; a burst that merely happens to match the
+            // previous size must not be mistaken for a kept offset.
+            let restarted_at_zero = !nul_padded;
+            if nul_padded || (!restarted_at_zero && length_is_near(len, previous)) {
+                // The writer kept its pre-truncation offset: rotating again
+                // would copy NUL padding over `.1` and loop forever. Leave
+                // `.1` and the live file alone and report the launch problem
+                // once.
+                self.halted = true;
+                tracing::warn!(
+                    path = %self.path.display(),
+                    length = len,
+                    previous = previous,
+                    "stopped rotating redirected stdio log: its writer is not in append mode and keeps writing at its old offset; launch with an append handle (FILE_APPEND_DATA, shared read/write/delete) or let the process open the log itself"
+                );
+                return Ok(false);
+            }
+        }
+
+        let backup_path = rotated_stdio_log_path(&self.path);
+        let mut backup = std::fs::File::create(&backup_path)?;
+        live.seek(SeekFrom::Start(0))?;
+        let copied = std::io::copy(&mut (&mut live).take(len), &mut backup)?;
+        if copied != len {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "stream log shrank while rotating",
+            ));
+        }
+        backup.flush()?;
+        drop(backup);
+        live.set_len(0)?;
+        self.truncated_from = Some(len);
+        Ok(true)
     }
-    let backup_path = rotated_stdio_log_path(path);
-    let mut backup = std::fs::File::create(&backup_path)?;
+}
+
+/// Whether the live file begins with a NUL byte, which is what a writer
+/// resuming at an old positive offset leaves after the file was truncated to
+/// zero. Real stdio logs are text and begin with a non-NUL byte.
+fn starts_with_nul_padding(live: &mut std::fs::File, len: u64) -> std::io::Result<bool> {
+    use std::io::{Read, Seek, SeekFrom};
     live.seek(SeekFrom::Start(0))?;
-    let copied = std::io::copy(&mut (&mut live).take(len), &mut backup)?;
-    if copied != len {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::UnexpectedEof,
-            "stream log shrank while rotating",
-        ));
+    let probe = len.min(64) as usize;
+    let mut head = vec![0u8; probe];
+    if probe > 0 {
+        live.read_exact(&mut head)?;
     }
-    backup.flush()?;
-    drop(backup);
-    live.set_len(0)?;
-    Ok(true)
+    Ok(!head.is_empty() && head[0] == 0)
+}
+
+/// Whether `len` is close to the length recorded before the last truncate.
+///
+/// A non-append writer re-extends the truncated file from its unchanged offset,
+/// so the size immediately returns to roughly the length just rotated away.
+fn length_is_near(len: u64, previous: u64) -> bool {
+    let tolerance = (previous / 8).max(64 * 1024);
+    len.abs_diff(previous) <= tolerance
 }
 
 /// Start the background thread that keeps the redirected stream log bounded
 /// for the rest of the launch.
 ///
 /// Split out and stopped through an atomic flag so the same loop is exercised
-/// by a test on every platform, not only inside the Windows redirect.
+/// by a test on every platform, not only inside the Windows redirect. The loop
+/// also ends by itself once [`LiveStdioLogRotator`] reports that the writer is
+/// not in append mode, leaving the last good rotated copy untouched.
 fn spawn_stdio_log_rotator(
     path: &std::path::Path,
     limit: u64,
@@ -538,10 +646,14 @@ fn spawn_stdio_log_rotator(
     std::thread::Builder::new()
         .name("stdio-log-rotator".to_owned())
         .spawn(move || {
-            while !stop.load(Ordering::Relaxed) {
+            let mut rotator = LiveStdioLogRotator::new(&path, limit);
+            while !stop.load(Ordering::Relaxed) && !rotator.halted {
                 // Best effort: a locked or temporarily unreadable log is
                 // retried on the next check and never affects the process.
-                let _ = rotate_live_stdio_log(&path, limit);
+                let _ = rotator.tick();
+                if rotator.halted {
+                    break;
+                }
                 std::thread::sleep(interval);
             }
         })
@@ -1210,6 +1322,135 @@ mod tests {
             "the redirected append handle must write into the live file after rotation"
         );
         assert_eq!(std::fs::read_to_string(&rotated).unwrap(), first);
+
+        stop.store(true, Ordering::Relaxed);
+        rotator.join().expect("join the stream-log rotator");
+    }
+
+    /// Regression: a writer whose handle is not in append mode must not send
+    /// the rotator into a loop that overwrites the rotated copy with NULs.
+    ///
+    /// This is the `Start-Process -RedirectStandardError` shape: the launch
+    /// script opens the log for writing without `FILE_APPEND_DATA` and hands
+    /// the child a handle that keeps its own file pointer. Truncating the live
+    /// file through a second handle does not move that pointer, so the next
+    /// write lands at the old offset, leaving a NUL-filled hole between byte
+    /// zero and the new text. Without a guard the next tick sees an oversized
+    /// file again, copies the NUL padding over `.1`, truncates, and repeats
+    /// every tick. `.1` must keep the real previous log and the live file must
+    /// not be truncated a second time.
+    #[cfg(any(windows, test))]
+    #[test]
+    fn a_non_append_writer_does_not_loop_the_rotator_or_overwrite_the_rotated_copy() {
+        let directory = tempfile::tempdir().unwrap();
+        let live = directory.path().join("desktop.stdio.log");
+        let rotated = rotated_stdio_log_path(&live);
+
+        let limit = 512;
+        let mut writer = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .open(&live)
+            .expect("open the live log like a redirected standard stream");
+        let first = format!("{}{}\n", "a".repeat(limit as usize), "first-tail");
+        writer.write_all(first.as_bytes()).unwrap();
+
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let rotator = spawn_stdio_log_rotator(&live, limit, Duration::from_millis(5), stop.clone())
+            .expect("start the stream-log rotator");
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let rotated_has_previous =
+                std::fs::read(&rotated).ok().as_deref() == Some(first.as_bytes());
+            let live_is_empty = std::fs::metadata(&live).is_ok_and(|meta| meta.len() == 0);
+            if rotated_has_previous && live_is_empty {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the live log never rotated: live={:?} rotated={:?}",
+                std::fs::metadata(&live).map(|meta| meta.len()),
+                std::fs::read(&rotated).map(|bytes| bytes.len())
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        // The writer stays on its old offset across the other handle's truncate.
+        let second = "second-chunk-after-rotation\n";
+        writer.write_all(second.as_bytes()).unwrap();
+        writer.flush().unwrap();
+        assert_eq!(
+            std::fs::metadata(&live).unwrap().len(),
+            (first.len() + second.len()) as u64,
+            "the non-append handle wrote back at its pre-truncation offset"
+        );
+        let bytes = std::fs::read(&live).unwrap();
+        assert_eq!(bytes[0], 0, "the live file now begins with NUL padding");
+        assert!(bytes.ends_with(second.as_bytes()));
+
+        // Give a looping rotator many ticks to overwrite the rotated copy.
+        std::thread::sleep(Duration::from_millis(150));
+
+        assert_eq!(
+            std::fs::read(&rotated).unwrap(),
+            first.as_bytes(),
+            "the rotated copy must keep the real previous log, not be overwritten with NUL padding"
+        );
+        assert_eq!(
+            std::fs::metadata(&live).unwrap().len(),
+            (first.len() + second.len()) as u64,
+            "the live file must not be truncated again after a non-append writer is detected"
+        );
+
+        stop.store(true, Ordering::Relaxed);
+        rotator.join().expect("join the stream-log rotator");
+    }
+
+    /// The guard against a non-append writer must not stop normal append-mode
+    /// rotations that happen to produce a similar file size each time.
+    #[cfg(any(windows, test))]
+    #[test]
+    fn an_append_writer_keeps_rotating_across_similar_sizes() {
+        let directory = tempfile::tempdir().unwrap();
+        let live = directory.path().join("desktop.stdio.log");
+        let rotated = rotated_stdio_log_path(&live);
+
+        let limit = 512;
+        let mut writer = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&live)
+            .expect("open the live log like a redirected standard stream");
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let rotator = spawn_stdio_log_rotator(&live, limit, Duration::from_millis(5), stop.clone())
+            .expect("start the stream-log rotator");
+
+        for round in ["first", "second"] {
+            let block = format!(
+                "{}{}\n",
+                round.repeat(limit as usize / round.len() + 1),
+                round
+            );
+            assert!(block.len() as u64 > limit);
+            writer.write_all(block.as_bytes()).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                if std::fs::read_to_string(&rotated).ok().as_deref() == Some(block.as_str())
+                    && std::fs::metadata(&live).is_ok_and(|meta| meta.len() == 0)
+                {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "the live log never rotated {round}: live={:?} rotated={:?}",
+                    std::fs::metadata(&live).map(|meta| meta.len()),
+                    std::fs::read(&rotated).map(|bytes| bytes.len())
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
 
         stop.store(true, Ordering::Relaxed);
         rotator.join().expect("join the stream-log rotator");
