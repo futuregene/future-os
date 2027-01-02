@@ -298,7 +298,17 @@ impl SseBroadcaster {
         );
         run.idx += 1;
         run.record_event(&event, true);
+        // The committed terminal never goes through `broadcast_stamped`; this is
+        // its equivalent terminal gate. Captured under the same lock that
+        // recorded it, so the cursor is exactly this terminal's.
+        let settled = (run.projection_complete && !run.projection_events.over_budget())
+            .then(|| super::replay::CapturedSnapshot::capture(&run));
+        let session = event.session_id.clone();
         let _ = self.tx.send(event);
+        drop(run);
+        if let Some(captured) = settled {
+            self.keep_settled_projection(&session, captured);
+        }
         Ok(())
     }
 

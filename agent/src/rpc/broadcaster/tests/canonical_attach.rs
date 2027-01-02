@@ -400,3 +400,90 @@ fn an_unparseable_canonical_event_fails_the_journal_before_delivery() {
         "the frame the store could not hold must not be delivered"
     );
 }
+
+/// A canonical (format 2) run publishes its terminal from the record already
+/// committed with the transcript, not through `broadcast`. That path must keep
+/// the settled projection cache too: the terminal is the last moment the folded
+/// projection is free, and skipping it left `run_snapshot_cache` empty for every
+/// new conversation, so the first reopen paid the whole-journal fold.
+#[tokio::test]
+async fn settled_native_canonical_run_keeps_its_projection_cache() {
+    let root = tempfile::tempdir().unwrap();
+    let manager = crate::session::Manager::new(root.path().to_path_buf());
+    let store = manager.storage().unwrap().clone();
+    let session = uuid::Uuid::new_v4().to_string();
+    let run = uuid::Uuid::new_v4().to_string();
+    store.reserve_segmented(&session).unwrap();
+    store
+        .replace(
+            &session,
+            vec![
+                json!({"id": uuid::Uuid::new_v4().to_string(), "type": "session_info", "timestamp": "2026-10-26T00:00:00Z", "content": {"cwd": ".", "model": "mock"}}),
+                json!({"id": uuid::Uuid::new_v4().to_string(), "type": "run_started", "timestamp": "2026-10-26T00:00:00Z", "content": {"run_id": run, "epoch": 1, "run_sequence": 0}}),
+            ],
+        )
+        .unwrap();
+    let broadcaster = SseBroadcaster::new();
+    broadcaster.configure_journal(&session, &manager).unwrap();
+    assert!(broadcaster.uses_segmented_storage());
+    let mut receiver = broadcaster.subscribe();
+    broadcaster.start_run_with_sequence(run.clone(), 1, Some(0));
+    assert!(
+        broadcaster.persistence_error().is_none(),
+        "{:?}",
+        broadcaster.persistence_error()
+    );
+    broadcaster.broadcast_deferred(SseEvent::new("agent_start", json!({})));
+    broadcaster.broadcast_deferred(SseEvent::new("text_chunk", json!({"text": "OK"})));
+    broadcaster.flush_journal_async().await.unwrap();
+    store
+        .commit_terminal_entries(
+            &session,
+            vec![json!({"id": uuid::Uuid::new_v4().to_string(), "type": "run_terminal", "timestamp": "2026-10-26T00:00:01Z", "content": {"run_id": run, "state": "completed", "run_tokens": 4}})],
+        )
+        .unwrap();
+    broadcaster.publish_committed_terminal().await.unwrap();
+    let delivered: Vec<String> = std::iter::from_fn(|| receiver.try_recv().ok())
+        .map(|event| event.event_type)
+        .collect();
+    assert_eq!(
+        delivered,
+        vec!["agent_start", "text_chunk", "agent_end"],
+        "the terminal is published live once"
+    );
+
+    let (count, storage): (i64, String) = store
+        .db
+        .read({
+            let run = run.clone();
+            move |db| {
+                Ok(db.query_row(
+                    "SELECT count(*), typeof(session_id) FROM run_snapshot_cache WHERE run_id=?1",
+                    rusqlite::params![run],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?)
+            }
+        })
+        .unwrap();
+    assert_eq!(
+        count, 1,
+        "the settled run must leave its projection cache row"
+    );
+    assert_eq!(
+        storage, "blob",
+        "the native session key is still stored as a BLOB"
+    );
+    let cached = store.cached_run_snapshot(&session, &run, 1).unwrap();
+    let cached = cached.expect("the cache row must satisfy the next run_snapshot open");
+    assert_eq!(
+        cached.cursor, 2,
+        "the cache ends at the committed terminal cursor"
+    );
+    assert!(
+        cached
+            .events
+            .iter()
+            .any(|event| event.event_type == "agent_end"),
+        "the cached projection includes the terminal"
+    );
+}
