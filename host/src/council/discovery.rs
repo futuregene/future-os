@@ -61,6 +61,7 @@ pub(super) async fn database<T: Send + 'static>(
             rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )
         .map_err(storage)?;
+        super::persist_wal(&db)?;
         db.busy_timeout(Duration::from_secs(5)).map_err(storage)?;
         db.execute_batch("PRAGMA secure_delete=ON; PRAGMA foreign_keys=ON;")
             .map_err(storage)?;
@@ -199,6 +200,7 @@ fn begin_for(
     begin_scan(db, action, expected, target, None)
 }
 
+#[cfg(test)]
 fn begin_scan(
     db: &mut Connection,
     action: &str,
@@ -206,6 +208,17 @@ fn begin_scan(
     target: Option<(String, i64)>,
     grant: Option<i64>,
 ) -> Result<Option<String>> {
+    begin_scan_with(db, action, expected, target, grant, |_, id| Ok(id))
+}
+
+fn begin_scan_with<T>(
+    db: &mut Connection,
+    action: &str,
+    expected: &str,
+    target: Option<(String, i64)>,
+    grant: Option<i64>,
+    acknowledge: impl FnOnce(&Connection, String) -> Result<T>,
+) -> Result<Option<T>> {
     mutate(db, |tx| {
         require_enabled(tx)?;
         if let Some(revision) = grant {
@@ -267,7 +280,10 @@ fn begin_scan(
         if let Some((project, revision)) = target {
             matching::set(tx, &id, &project, revision)?;
         }
-        Ok((state == "running").then_some(id))
+        if state == "running" {
+            return acknowledge(tx, id).map(Some);
+        }
+        Ok(None)
     })
 }
 
@@ -995,12 +1011,36 @@ pub(super) async fn request(who: Account, req: Value, local: bool) -> Result<Val
         _ => return Err(INVALID.into()),
     };
     if action != "poll" {
-        if let Some(generation) = database(&who, move |db| {
-            begin_scan(db, &action, &expected, target, grant.map(|g| g.revision))
+        // A fresh scan has no groups to verify yet. Build its initial page and
+        // page epoch inside the admitting transaction instead of reopening the
+        // database right after the worker is spawned: that reopen races the
+        // worker's own WAL setup while the admitting connection closes. A
+        // failed acknowledgement also rolls the new generation back instead of
+        // consuming it.
+        let scope = who.scope.clone();
+        if let Some((generation, result)) = database(&who, move |db| {
+            begin_scan_with(
+                db,
+                &action,
+                &expected,
+                target,
+                grant.map(|g| g.revision),
+                |tx, id| {
+                    let mut result = status(&scope, true);
+                    result["discovery"] = summary(tx)?;
+                    result["discovery"]["page"] = json!(index);
+                    if !local {
+                        result["_councilPageEpoch"] = page_epoch(tx)?.into();
+                    }
+                    Ok((id, result))
+                },
+            )
         })
         .await?
         {
             crate::runtime::spawn(run(who.clone(), generation, grant));
+            who.check()?;
+            return Ok(result);
         }
     }
     let (job, groups) = database(&who, move |db| page(db, index * PAGE)).await?;
