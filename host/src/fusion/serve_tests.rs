@@ -546,6 +546,30 @@ async fn started(
     (stop, handle, canary.id)
 }
 
+/// The idle admission loop must keep its startup connection, not reopen the
+/// store twice per 500 ms tick: each reopen on a grown WAL discards the WAL
+/// index and rescans the file, which kept Windows idle CPU at ~0.8 core.
+#[tokio::test]
+async fn idle_admission_ticks_reuse_the_startup_connection() {
+    let _lock = mock_agent_lock();
+    let fx = Admission::new("serve_idle_connection");
+    let (stop, handle, _canary) = started(&fx).await;
+    let db_path = crate::future_home_root().join("fusion").join("fusion.db");
+    let baseline = future_fusion::connection_open_count_at(&db_path);
+    // Let at least two ticks run past the immediate first one.
+    tokio::time::sleep(Duration::from_millis(1_300)).await;
+    stop.store(true, Ordering::Release);
+    handle
+        .await
+        .expect("join")
+        .expect("admission stops cleanly");
+    let opened = future_fusion::connection_open_count_at(&db_path) - baseline;
+    assert!(
+        opened <= 1,
+        "idle admission ticks must reuse the startup connection, opened {opened} more"
+    );
+}
+
 #[tokio::test]
 async fn a_stopped_loop_still_reconciles_what_a_dead_host_left() {
     let _lock = mock_agent_lock();

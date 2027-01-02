@@ -2,7 +2,28 @@ use crate::{now_ms, Conclusion, Consultation, ConsultationInput, Discussion, Eve
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+
+static CONNECTIONS_OPENED: OnceLock<Mutex<HashMap<PathBuf, u64>>> = OnceLock::new();
+
+fn connections_opened() -> &'static Mutex<HashMap<PathBuf, u64>> {
+    CONNECTIONS_OPENED.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Test hook: how many SQLite connections [`Store::connect`] has opened for
+/// the database at `path` in this process. Used by the idle-admission
+/// regression tests to prove a tick does not reopen the store.
+#[doc(hidden)]
+pub fn connection_open_count_at(path: &Path) -> u64 {
+    connections_opened()
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .get(path)
+        .copied()
+        .unwrap_or(0)
+}
 
 /// How long a Host heartbeat is trusted by [`Store::host_available`].
 ///
@@ -18,20 +39,54 @@ pub struct Store {
     root: PathBuf,
 }
 
+/// A handle that keeps one SQLite connection open for a caller performing
+/// repeated store operations.
+///
+/// [`Store`]'s ordinary methods open and close a connection per call. When
+/// the last connection closes, SQLite discards the WAL index, so the next
+/// open rescans the entire WAL file; a 500 ms admission tick doing two
+/// operations therefore spent hundreds of ms rebuilding the index and let
+/// the WAL grow without reset. The Host admission loop keeps this connection
+/// for its whole life: the index stays alive, autocheckpoint resets the WAL,
+/// and an idle tick costs well under a millisecond.
+pub struct StoreConnection {
+    store: Store,
+    db: Connection,
+}
+
+impl StoreConnection {
+    pub fn store(&self) -> &Store {
+        &self.store
+    }
+
+    pub fn heartbeat(&mut self, owner: &str) -> Result<()> {
+        self.store.heartbeat_on(&self.db, owner)
+    }
+
+    pub fn claim(&mut self, owner: &str) -> Result<Option<Consultation>> {
+        self.store.claim_on(&mut self.db, owner)
+    }
+}
+
 impl Store {
     pub fn open(home: &Path) -> Result<Self> {
         Ok(Self::open_with_db(home)?.0)
     }
 
-    /// Open the store and run the startup reconcile on that same connection.
-    ///
-    /// The admission loop starts from both; sharing one connection avoids a
-    /// second SQLite open/pragma pass and the checkpoint-on-close it would pay
-    /// before the first tick, which on a slow Windows runner doubled startup.
-    pub fn open_and_reconcile(home: &Path) -> Result<(Self, Vec<Step>)> {
+    /// Open the store and run the startup reconcile on that same connection,
+    /// which the caller keeps open for its repeated operations.
+    pub fn open_and_reconcile(home: &Path) -> Result<(StoreConnection, Vec<Step>)> {
         let (store, mut db) = Self::open_with_db(home)?;
         let unfinished = store.reconcile_on(&mut db)?;
-        Ok((store, unfinished))
+        Ok((StoreConnection { store, db }, unfinished))
+    }
+
+    /// A long-lived connection for callers that run repeated store operations.
+    pub fn connection(&self) -> Result<StoreConnection> {
+        Ok(StoreConnection {
+            store: self.clone(),
+            db: self.connect()?,
+        })
     }
 
     fn open_with_db(home: &Path) -> Result<(Self, Connection)> {
@@ -146,7 +201,13 @@ impl Store {
         Ok(settings)
     }
     fn connect(&self) -> Result<Connection> {
-        let db = Connection::open(self.root.join("fusion.db"))?;
+        let path = self.root.join("fusion.db");
+        let db = Connection::open(&path)?;
+        *connections_opened()
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .entry(path)
+            .or_default() += 1;
         db.busy_timeout(std::time::Duration::from_secs(5))?;
         db.execute_batch(
             future_rpc::storage::StorageMode::from_env()
@@ -186,7 +247,11 @@ impl Store {
     }
 
     pub fn heartbeat(&self, owner: &str) -> Result<()> {
-        self.connect()?.execute("INSERT INTO fusion_meta(key,value) VALUES('host',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [json!({"owner":owner,"at":now_ms(),"input_policy_version":crate::INPUT_POLICY_VERSION}).to_string()])?;
+        self.heartbeat_on(&self.connect()?, owner)
+    }
+
+    fn heartbeat_on(&self, db: &Connection, owner: &str) -> Result<()> {
+        db.execute("INSERT INTO fusion_meta(key,value) VALUES('host',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [json!({"owner":owner,"at":now_ms(),"input_policy_version":crate::INPUT_POLICY_VERSION}).to_string()])?;
         Ok(())
     }
 
@@ -580,7 +645,10 @@ impl Store {
     }
 
     pub fn claim(&self, owner: &str) -> Result<Option<Consultation>> {
-        let mut db = self.connect()?;
+        self.claim_on(&mut self.connect()?, owner)
+    }
+
+    fn claim_on(&self, db: &mut Connection, owner: &str) -> Result<Option<Consultation>> {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let raw: Option<String> = tx
             .query_row(
@@ -776,6 +844,57 @@ fn append(db: &Connection, id: &str, kind: &str, data: Value) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_store_connection_keeps_the_wal_bounded_where_reopening_grows_it() {
+        // Unique values force one real frame per heartbeat, so the result does
+        // not depend on how many milliseconds the loop takes.
+        let run = |ticks: usize, bound: bool| {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Store::open(dir.path()).unwrap();
+            let db_path = store.root().join("fusion.db");
+            let before = connection_open_count_at(&db_path);
+            let mut connection = bound.then(|| store.connection().unwrap());
+            for i in 0..ticks {
+                let owner = format!("owner-{i}");
+                if let Some(connection) = connection.as_mut() {
+                    connection.heartbeat(&owner).unwrap();
+                    assert!(connection.claim(&owner).unwrap().is_none());
+                } else {
+                    store.heartbeat(&owner).unwrap();
+                    assert!(store.claim(&owner).unwrap().is_none());
+                }
+            }
+            let opens = connection_open_count_at(&db_path) - before;
+            let wal = std::fs::metadata(dir.path().join("fusion/fusion.db-wal"))
+                .map(|meta| meta.len())
+                .unwrap_or(0);
+            (wal, opens)
+        };
+        let ticks = 1_500;
+        let (bound, bound_opens) = run(ticks, true);
+        let (reopened, reopened_opens) = run(ticks, false);
+        assert_eq!(
+            bound_opens, 1,
+            "the admission connection must be the only one opened"
+        );
+        assert!(
+            reopened_opens >= ticks as u64 * 2,
+            "reopening per operation must open two connections per tick, got {reopened_opens}"
+        );
+        // The persistent connection's autocheckpoint resets the WAL at 1000
+        // frames; connections that close every operation never reach that
+        // threshold, so the WAL keeps growing linearly.
+        assert!(
+            bound <= 5 * 1024 * 1024,
+            "a long-lived admission connection must keep the WAL reset, got {bound} bytes"
+        );
+        assert!(
+            reopened > bound + 1024 * 1024,
+            "reopening per operation must show the WAL growth this guards against: \
+             bound={bound}, reopened={reopened}"
+        );
+    }
 
     #[test]
     fn incompatible_host_heartbeat_cannot_admit_new_input_contracts() {
