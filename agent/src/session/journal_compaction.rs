@@ -253,6 +253,10 @@ impl SqliteStore {
     ) -> Result<Option<RunJournalSnapshot>> {
         let (session, stored_run) = (session.to_owned(), run.to_owned());
         let row: Option<(i64, i64, i64, String)> = self.db.read(move |db| {
+            // The session's id is stored as a BLOB for new conversations and as
+            // TEXT for historical ones; bind whichever form this database has
+            // (the row's foreign key matches the stored form, not the wire ID).
+            let session = crate::session::identity::session_key(db, &session)?;
             Ok(db
                 .query_row(
                     "SELECT version,epoch,cursor,payload FROM run_snapshot_cache
@@ -289,6 +293,8 @@ impl SqliteStore {
         let (session, run) = (session.to_owned(), snapshot.run_id.clone());
         let (version, epoch, cursor) = (SNAPSHOT_CACHE_VERSION, snapshot.epoch, snapshot.cursor);
         self.db.call_as("run_snapshot_cache", move |db| {
+            // Same stored representation the foreign key and the lookup use.
+            let session = crate::session::identity::session_key(db, &session)?;
             db.execute(
                 "INSERT INTO run_snapshot_cache(session_id,run_id,version,epoch,cursor,payload)
                  VALUES (?1,?2,?3,?4,?5,?6)

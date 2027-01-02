@@ -866,6 +866,69 @@ fn a_corrupt_cached_row_falls_back_instead_of_failing() {
     );
 }
 
+/// Today's agent stores a new conversation's id as a 16-byte BLOB, so the
+/// cache row's `session_id` foreign key only matches that stored form. Binding
+/// the wire UUID as TEXT failed every write with `FOREIGN KEY constraint
+/// failed` and missed every read, leaving the cache empty for real sessions.
+#[test]
+fn a_binary_uuid_session_stores_and_reads_its_cached_fold() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("agent.db");
+    let store = SqliteStore::open(&path).unwrap();
+    let session = "0f1e2d3c-4b5a-4968-8776-655443322110";
+    let stored = crate::session::identity::StoredIdentity::generated(session).unwrap();
+    store
+        .db
+        .call(move |db| {
+            db.execute("INSERT INTO sessions(id,revision) VALUES (?1,0)", [&stored])?;
+            Ok(())
+        })
+        .unwrap();
+    let storage: String = store
+        .db
+        .call(|db| Ok(db.query_row("SELECT typeof(id) FROM sessions", [], |row| row.get(0))?))
+        .unwrap();
+    assert_eq!(storage, "blob", "the fixture must store the id as a BLOB");
+    let snapshot = RunJournalSnapshot {
+        run_id: "run".into(),
+        epoch: 1,
+        run_sequence: 0,
+        cursor: 1,
+        events: vec![SseEvent {
+            run_id: "run".into(),
+            idx: 1,
+            epoch: 1,
+            ..SseEvent::new("agent_end", json!({"state":"completed"}))
+        }],
+    };
+    assert!(store
+        .cached_run_snapshot(session, "run", 1)
+        .unwrap()
+        .is_none());
+    store.store_run_snapshot_cache(session, &snapshot).unwrap();
+    let rows: i64 = store
+        .db
+        .call(|db| {
+            Ok(
+                db.query_row("SELECT count(*) FROM run_snapshot_cache", [], |row| {
+                    row.get(0)
+                })?,
+            )
+        })
+        .unwrap();
+    assert_eq!(
+        rows, 1,
+        "the cache row must satisfy the sessions foreign key"
+    );
+    let cached = store
+        .cached_run_snapshot(session, "run", 1)
+        .unwrap()
+        .expect("a fold written for a BLOB session is a hit");
+    assert_eq!(cached.run_id, "run");
+    assert_eq!(cached.epoch, 1);
+    assert_eq!(cached.cursor, 1);
+}
+
 /// A published fold big enough to encode is written as a body plus a stub, and
 /// the encoded row replays exactly like the plain row an older build wrote.
 #[test]
