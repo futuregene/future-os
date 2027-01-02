@@ -338,6 +338,25 @@ async fn an_unrestricted_conversation_still_forms_and_joins_a_project() {
 }
 
 #[tokio::test]
+async fn a_failed_remote_start_acknowledgement_does_not_consume_the_generation() {
+    let _home = TestHome::new("council-start-ack");
+    let mock = mock_agent();
+    session(&mock);
+    let scope = login().await;
+    enable(&scope).await;
+    let who = account::verified().await.unwrap().unwrap();
+    let db = open(&who.path).unwrap();
+    db.execute("DELETE FROM council_page_epoch", []).unwrap();
+    let start = json!({"op":"discoverProjects","action":"start","generation":""});
+    assert_eq!(send(&scope, start).await.unwrap_err(), STORAGE);
+    let job = crate::council::discovery::summary(&db).unwrap();
+    assert_eq!(job["generation"], "");
+    assert_eq!(job["state"], "new");
+    drop(db);
+    sign_out().await;
+}
+
+#[tokio::test]
 async fn retry_after_an_unreadable_conversation_and_skip_from_other_device() {
     let _home = TestHome::new("council-discover-retry");
     let mock = mock_agent();
@@ -353,13 +372,19 @@ async fn retry_after_an_unreadable_conversation_and_skip_from_other_device() {
         assert_eq!(send(&scope, req).await.unwrap_err(), INVALID);
     }
     mock.reject_default("get_session_entries", "unreadable");
-    send(
+    let started = send(
         &scope,
         json!({"op":"discoverProjects","action":"start","generation":""}),
     )
     .await
     .unwrap();
+    assert_eq!(started["discovery"]["state"], "running");
+    assert!(started["_councilPageEpoch"].is_string());
     let failed = poll(&scope).await;
+    assert_eq!(
+        failed["discovery"]["generation"],
+        started["discovery"]["generation"]
+    );
     assert_eq!(failed["discovery"]["state"], "error");
     assert_eq!(failed["discovery"]["failed"], 1);
     mock.clear_reject_defaults();

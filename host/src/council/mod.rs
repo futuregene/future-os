@@ -78,6 +78,36 @@ fn storage(_: rusqlite::Error) -> String {
     STORAGE.into()
 }
 
+/// Keep the WAL sidecar files in place when the last connection closes.
+///
+/// Council opens a fresh connection per operation and discovery runs a worker
+/// beside the request that polls it. Without persistent WAL, whichever
+/// connection closes last checkpoints and unlinks `-wal` and `-shm`. On Windows
+/// that unlink races a connection opening the same sidecars in the same process
+/// and leaves it retrying inside SQLite's WAL layer until it fails with
+/// `SQLITE_PROTOCOL`, which surfaces here as `COUNCIL_STORAGE`. Leaving the
+/// files in place lets every connection join the same shared-memory index.
+fn persist_wal(db: &Connection) -> Result<()> {
+    let mut on: std::os::raw::c_int = 1;
+    // SAFETY: `db` is a live connection for the duration of the call, `on`
+    // outlives it, and SQLITE_FCNTL_PERSIST_WAL reads the flag without writing
+    // through the pointer.
+    let rc = unsafe {
+        rusqlite::ffi::sqlite3_file_control(
+            db.handle(),
+            c"main".as_ptr(),
+            rusqlite::ffi::SQLITE_FCNTL_PERSIST_WAL,
+            (&mut on as *mut std::os::raw::c_int).cast(),
+        )
+    };
+    // A private in-memory database has no sidecar files to keep.
+    if rc == rusqlite::ffi::SQLITE_OK || rc == rusqlite::ffi::SQLITE_NOTFOUND {
+        Ok(())
+    } else {
+        Err(STORAGE.into())
+    }
+}
+
 fn field<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
     field_text(&v[key])
 }
@@ -375,6 +405,7 @@ pub(crate) async fn page_current(scope: &str, epoch: &str) -> bool {
         who.check()?;
         let db = Connection::open_with_flags(&who.path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(storage)?;
+        persist_wal(&db)?;
         let token = page_epoch(&db)?;
         who.check()?;
         Ok::<_, String>(token)
@@ -944,13 +975,18 @@ async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
     let previous = if on {
         let input = req.clone();
         database(&who, move |db| {
-            let tx = db.transaction().map_err(storage)?;
-            require_enabled(&tx)?;
-            if ledger::lookup(&tx, field(&input, "requestId")?)?.is_some() {
-                ledger::reserve(&tx, &input)
-            } else {
-                Ok(None)
-            }
+            // Claim the writer before reading: reserve may execute an INSERT
+            // even to replay an existing receipt. A deferred WAL snapshot
+            // upgraded after a concurrent settlement fails immediately with
+            // SQLITE_BUSY_SNAPSHOT instead of waiting on the busy timeout.
+            mutate(db, |tx| {
+                require_enabled(tx)?;
+                if ledger::lookup(tx, field(&input, "requestId")?)?.is_some() {
+                    ledger::reserve(tx, &input)
+                } else {
+                    Ok(None)
+                }
+            })
         })
         .await?
     } else {

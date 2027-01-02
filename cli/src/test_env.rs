@@ -188,7 +188,8 @@ pub async fn wait_for(mut cond: impl FnMut() -> bool) -> bool {
 }
 
 /// A free TCP port that no other `bind("127.0.0.1:0")` in this process (or on
-/// this machine) can be handed while the test uses it.
+/// this machine) can be handed while the test uses it, and that no other test
+/// process is handed by this allocator either.
 ///
 /// The `free_port()` idiom — bind `:0`, read the port, drop the listener — only
 /// proves the port was free at that instant. Every other `:0` bind in the test
@@ -209,14 +210,107 @@ pub async fn wait_for(mut cond: impl FnMut() -> bool) -> bool {
 /// This function hands out a port from [`RESERVED_PORT_ONLY_BAND`], which
 /// [`reserved_listener`] never draws from. The two bands must stay disjoint
 /// because a port handed out here is released immediately (the caller binds it
-/// later): `cargo nextest` runs every test in its own process, so the pid-seeded
-/// cursor only spreads concurrent starts, and a mock listener scanning the same
-/// band could take this port in the gap before the caller's bind (`AddrInUse`).
+/// later).
+///
+/// The hand-out is therefore a *claim*, not just a probe. CI runs this suite
+/// under `cargo nextest`, which runs every test in its own process: a
+/// process-local cursor only spreads concurrent starts, it cannot keep two live
+/// processes apart. That is how CI reddened on Windows (2027-01-02, job `Rust
+/// Windows test / tui-cli`, run 53229472503): `launch_then_become_reachable`
+/// was handed 30552 for its mock, and `resolve_port_free_occupied_and_exhausted`
+/// (its own process) was handed 30552 too, so its probes met the other test's
+/// mock: `port_in_use`'s bare connect+close was recorded as two empty requests
+/// (`["", "", "GET /status …", "POST /session …"]`) and `resolve_port(free)`
+/// returned `free + 1` because the mock appeared between its `endpoint_reachable`
+/// and `port_in_use` checks.
+///
+/// So a port is owned for the life of the process that receives it: the owner
+/// holds an exclusive advisory lock on that port's claim file in a shared temp
+/// directory from the moment it hands the port out. A second process asking for
+/// a port sees the lock as contended and walks on, and the owner keeps the lock
+/// file handle in the allocator's claim list so the port is never handed out
+/// again while it lives. The lock is dropped by the OS when the process exits (a crashed
+/// test cannot leak a port); the empty file can stay, because ownership is the
+/// lock and not the file's existence. A port whose claim is free is still
+/// required to bind cleanly right now — a listener this allocator does not
+/// coordinate with (a stray process, a reserved port range) makes it walk on.
 pub fn reserved_port() -> i64 {
     use std::sync::{Mutex, OnceLock};
     static NEXT: OnceLock<Mutex<u16>> = OnceLock::new();
+    static CLAIMED_PORTS: OnceLock<Mutex<Vec<std::fs::File>>> = OnceLock::new();
+    let claimed = CLAIMED_PORTS.get_or_init(|| Mutex::new(Vec::new()));
     let mut next = reserved_cursor(&NEXT, RESERVED_PORT_ONLY_BAND);
-    free_port_in(&mut next, RESERVED_PORT_ONLY_BAND)
+    for _ in 0..(RESERVED_PORT_ONLY_BAND.1 - RESERVED_PORT_ONLY_BAND.0) {
+        let candidate = take_candidate(&mut next, RESERVED_PORT_ONLY_BAND);
+        // Claim first, then prove the port is free: only the claim owner may
+        // hand it out, so a bind check before the claim would race another
+        // process doing the same check.
+        let Some(claim) = claim_port(candidate) else {
+            continue;
+        };
+        if std::net::TcpListener::bind(("127.0.0.1", candidate)).is_err() {
+            // Occupied by something outside this allocator: release the claim
+            // (dropping the handle unlocks the file) and walk on.
+            drop(claim);
+            continue;
+        }
+        claimed
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(claim);
+        return i64::from(candidate);
+    }
+    panic!(
+        "no free port in the reserved band {}..{}",
+        RESERVED_PORT_ONLY_BAND.0, RESERVED_PORT_ONLY_BAND.1
+    );
+}
+
+/// Take the exclusive lock that owns `port` for this process, or `None` when
+/// another process already owns it.
+///
+/// The claim file lives in a per-user directory under the OS temp directory, so
+/// every test process of every checkout on this machine agrees on the same
+/// files. Contention is the only refusal that means "somebody else has it": a
+/// file system that declines to lock at all (`ENOLCK`, `ENOTSUP` on some FUSE
+/// mounts) falls back to the unlocked behaviour instead of refusing every port
+/// in the band.
+fn claim_port(port: u16) -> Option<std::fs::File> {
+    let directory = port_claim_directory();
+    std::fs::create_dir_all(&directory).unwrap_or_else(|error| {
+        panic!(
+            "cannot prepare test port claim directory {}: {error}",
+            directory.display()
+        )
+    });
+    let path = directory.join(format!("{port}.lock"));
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .unwrap_or_else(|error| panic!("cannot open {}: {error}", path.display()));
+    match fs2::FileExt::try_lock_exclusive(&file) {
+        Ok(()) => Some(file),
+        // Only contention means another live owner; any other refusal means
+        // this file system does not lock, and the port is still bind-checked.
+        Err(error) if error.raw_os_error() == fs2::lock_contended_error().raw_os_error() => None,
+        Err(_) => Some(file),
+    }
+}
+
+/// The directory holding the per-port claim files.
+///
+/// On Unix the OS temp directory is shared (`/tmp` on Linux), so the user id
+/// scopes the directory to the account running the tests; on Windows the temp
+/// directory is already per-user.
+fn port_claim_directory() -> std::path::PathBuf {
+    #[cfg(unix)]
+    let name = format!("future-cli-test-ports-{}", unsafe { libc::geteuid() });
+    #[cfg(not(unix))]
+    let name = "future-cli-test-ports".to_string();
+    std::env::temp_dir().join(name)
 }
 
 /// A listener already bound to a port from [`RESERVED_LISTENER_BAND`].
@@ -260,15 +354,21 @@ fn free_port_in(next: &mut u16, band: (u16, u16)) -> i64 {
     i64::from(listener.local_addr().expect("reserved local_addr").port())
 }
 
+/// The next candidate in `band`, wrapping at its end, and advance the cursor.
+fn take_candidate(next: &mut u16, band: (u16, u16)) -> u16 {
+    let candidate = *next;
+    *next = if candidate + 1 >= band.1 {
+        band.0
+    } else {
+        candidate + 1
+    };
+    candidate
+}
+
 /// Bind the first free port walking `band` from `next`.
 fn bind_in(next: &mut u16, band: (u16, u16)) -> std::net::TcpListener {
     for _ in 0..(band.1 - band.0) {
-        let candidate = *next;
-        *next = if candidate + 1 >= band.1 {
-            band.0
-        } else {
-            candidate + 1
-        };
+        let candidate = take_candidate(next, band);
         if let Ok(listener) = std::net::TcpListener::bind(("127.0.0.1", candidate)) {
             return listener;
         }
@@ -391,6 +491,37 @@ mod tests {
             "{second} is outside the port-only band {port_low}..{port_high}"
         );
         assert_ne!(first, second, "a reserved port must not repeat");
+    }
+
+    /// The claim is what keeps two test processes apart — `cargo nextest` runs
+    /// every test in its own process, so a process-local cursor alone let
+    /// two live tests receive the same port. While this process holds a port's
+    /// claim lock, a second independent handle on the same claim file (what
+    /// another test process opens) cannot lock it; dropping the claim releases
+    /// it for the next run.
+    #[test]
+    fn a_port_claim_excludes_another_owner_and_is_released_on_drop() {
+        let (low, high) = super::RESERVED_PORT_ONLY_BAND;
+        let (port, claim) = (low..high)
+            .find_map(|port| super::claim_port(port).map(|claim| (port, claim)))
+            .expect("a claimable port in the band");
+        let path = super::port_claim_directory().join(format!("{port}.lock"));
+        let open = || {
+            std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&path)
+                .expect("claim file exists")
+        };
+        let second = open();
+        assert!(
+            fs2::FileExt::try_lock_exclusive(&second).is_err(),
+            "a claimed port {port} must look taken to another test process"
+        );
+        drop(claim);
+        let third = open();
+        fs2::FileExt::try_lock_exclusive(&third)
+            .expect("the claim is released when its owner drops it");
     }
 
     /// A consecutive run never wraps past 65535 into the start of the port

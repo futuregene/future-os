@@ -266,3 +266,61 @@ an unwritable stdio log destination, terminal and captured-pipe launches,
 hundreds of historical conversations, and quit during an active Git operation.
 Check that `crash.log` gains no stderr-write panic, history opens on demand,
 and ordinary quit completes without a review-maintenance cleanup timeout.
+
+## Redirected stdio log rotation and launch handles (2027-01-02)
+
+In-place rotation relies on the writer's handle being in append mode
+(`FILE_APPEND_DATA` on Windows, `O_APPEND` on Unix): once the rotator truncates
+the live file through its own read/write handle, the writer's next write must
+land at the new end. PowerShell's
+`Start-Process -RedirectStandardError/-RedirectStandardOutput` does not open
+the handle in append mode; it gives the child a private file pointer. After the
+truncate the next write lands at the old offset, leaving a NUL-filled hole from
+byte zero, and the file is immediately past the 4 MiB limit again. The old
+implementation then copied that NUL padding over `desktop.stdio.1.log` and
+truncated again every tick, destroying the real history and burning CPU.
+
+The rotator now recognises that shape: on the next oversized check after a
+truncate, if the live file starts with NUL padding, or its length matches the
+pre-truncate offset without a clean write from offset zero, it concludes the
+writer is not in append mode, stops rotating (never copying over or truncating
+for `.1` again), and emits a single structured warning naming the launch-handle
+cause.
+
+Two correct launch shapes:
+
+- **Let the process open the log itself (preferred):** start through a GUI host
+  with no usable standard handles, for example hidden `wscript.exe` running a
+  `.vbs` (`CreateObject("WScript.Shell").Run "futureos.exe", 0, False`), or an
+  Explorer / no-handle scheduled-task launch. The process's own redirect opens
+  with `OpenOptions::new().append(true)`, i.e. `FILE_APPEND_DATA`, so rotation
+  works.
+- **If the launcher must pre-open the log:** open it with `CreateFileW` using
+  `FILE_APPEND_DATA (0x0004)` (plus `SYNCHRONIZE (0x00100000)` and
+  `FILE_READ_ATTRIBUTES` as needed), share mode
+  `FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE (0x7)`, disposition
+  `OPEN_ALWAYS (4)`, make the handle inheritable, and pass it as stdout/stderr
+  through `STARTF_USESTDHANDLES`. Do not use
+  `Start-Process -RedirectStandardError/-RedirectStandardOutput` (non-append
+  handle) or `cmd` `>`/`>>` (`cmd` opens with a share mode that refuses the
+  rotator's second handle, so every tick fails with a sharing violation).
+
+Windows verification steps:
+
+1. Launch `futureos.exe` through the intended launch path, record its pid and
+   `%USERPROFILE%\.future\app\logs\desktop.stdio.log`. Back up or clear the
+   existing `desktop.stdio.log` / `desktop.stdio.1.log` for comparison.
+2. While it runs, append 5 MiB to the live log through an open writer handle and
+   wait 2–3 seconds: `.1` receives the rotated previous content, the live file
+   drops below 4 MiB, and its first bytes are real text (first 64 bytes are not
+   all `0x00`); check with a hex view or `fsutil sparse queryflag` that it is
+   not NUL padding.
+3. Keep the log growing naturally or append another 4+ MiB and watch for at
+   least 30 seconds: `.1`'s mtime changes only when new content actually crosses
+   the threshold, never several times per second; the live log has no NUL
+   header; `futureos.exe` shows no per-second CPU jump.
+4. Repeat once with the non-append launch (`Start-Process` redirection) to
+   confirm the guard: `.1` keeps the real history after the first rotation, the
+   live file is not truncated again, and structured logs contain exactly one
+   `stopped rotating redirected stdio log` warning. Then switch to a correct
+   launch shape above and repeat steps 2–3.

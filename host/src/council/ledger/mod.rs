@@ -31,6 +31,7 @@ fn storage(_: rusqlite::Error) -> String {
 
 pub(crate) fn open(path: &Path) -> Result<Connection> {
     let mut db = Connection::open(path).map_err(storage)?;
+    super::persist_wal(&db)?;
     db.busy_timeout(Duration::from_secs(5)).map_err(storage)?;
     db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;")
         .map_err(storage)?;

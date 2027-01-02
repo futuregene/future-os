@@ -2905,12 +2905,11 @@ mod tests {
         }
     }
 
-    /// Find a currently-free port.
+    /// Find a currently-free port this test owns: claimed across test processes
+    /// and below every platform's ephemeral range, so nothing else binds or
+    /// probes it while the test uses it. See [`crate::test_env::reserved_port`].
     fn free_port() -> i64 {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port() as i64;
-        drop(listener);
-        port
+        crate::test_env::reserved_port()
     }
 
     #[tokio::test(flavor = "multi_thread")]
