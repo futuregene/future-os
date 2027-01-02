@@ -324,6 +324,15 @@ async fn accepted_run_cancels_persists_and_releases_its_monitor_before_stop() {
 /// an error, because nothing else is contended (no shutdown was requested, no
 /// session lock is held, no approval is pending). When this test was written, the
 /// single line's count was checked by probe to confirm which arm ran.
+///
+/// A mover that only spins on another thread still depends on the OS putting it
+/// on a CPU inside that microsecond window; on the Windows runner it never got
+/// in during 20 000 attempts. The fixture therefore asks the work registry to
+/// report the first revision read and waits there — off the work mutex and
+/// yielding — for the mover thread to take and drop one guard. The check itself
+/// is untouched: the snapshot still reads the revision twice and must refuse
+/// when they differ, and the loop below still demands a refusal within
+/// `ATTEMPTS`.
 #[test]
 fn activity_is_unavailable_when_work_changes_during_the_snapshot() {
     const ATTEMPTS: usize = 20_000;
@@ -340,9 +349,24 @@ fn activity_is_unavailable_when_work_changes_during_the_snapshot() {
                 if let Ok(guard) = work.background() {
                     drop(guard);
                 }
+                std::thread::yield_now();
             }
         })
     };
+    {
+        let observed = work.clone();
+        work.on_next_revision_read(move || {
+            let before = observed.revision();
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while observed.revision() == before {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the mover thread never moved the work revision"
+                );
+                std::thread::yield_now();
+            }
+        });
+    }
 
     let mut refused = 0usize;
     for _ in 0..ATTEMPTS {

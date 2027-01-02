@@ -18,6 +18,11 @@ pub struct ServiceWork {
     streams: watch::Sender<bool>,
     listener: watch::Sender<bool>,
     abandoned: watch::Sender<bool>,
+    /// Test seam: invoked once after the next revision read returns, before
+    /// the caller sees the value. Lets a race fixture move the revision inside
+    /// a window that is otherwise too narrow to hit under every scheduler.
+    #[cfg(test)]
+    revision_probe: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl Default for ServiceWork {
@@ -27,6 +32,8 @@ impl Default for ServiceWork {
             streams: watch::channel(false).0,
             listener: watch::channel(false).0,
             abandoned: watch::channel(false).0,
+            #[cfg(test)]
+            revision_probe: Mutex::new(None),
         }
     }
 }
@@ -102,7 +109,22 @@ impl ServiceWork {
     }
 
     pub(crate) fn revision(&self) -> u64 {
-        self.state.lock().revision
+        let revision = self.state.lock().revision;
+        // The state lock is released above, so the probe may itself read the
+        // revision or admit work without deadlocking.
+        #[cfg(test)]
+        {
+            let probe = self.revision_probe.lock().take();
+            if let Some(probe) = probe {
+                probe();
+            }
+        }
+        revision
+    }
+
+    #[cfg(test)]
+    pub(crate) fn on_next_revision_read(&self, probe: impl FnOnce() + Send + 'static) {
+        *self.revision_probe.lock() = Some(Box::new(probe));
     }
 
     pub(crate) fn counts(&self) -> (usize, usize) {
