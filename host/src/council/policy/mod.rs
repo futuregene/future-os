@@ -14,7 +14,12 @@ mod reflection;
 mod tests;
 
 pub(crate) fn reflect(db: &mut Connection, observation: &Value) -> Result<(), String> {
-    let tx = db.transaction().map_err(storage)?;
+    // Reflection reads policy state before recording. Claim the writer first:
+    // a deferred WAL snapshot upgraded after a concurrent settlement fails
+    // with SQLITE_BUSY_SNAPSHOT instead of waiting on the busy timeout.
+    let tx = db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(storage)?;
     reflect_in(&tx, observation)?;
     tx.commit().map_err(storage)
 }

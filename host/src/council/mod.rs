@@ -944,13 +944,18 @@ async fn request_inner(mut req: Value, local: bool) -> Result<Value> {
     let previous = if on {
         let input = req.clone();
         database(&who, move |db| {
-            let tx = db.transaction().map_err(storage)?;
-            require_enabled(&tx)?;
-            if ledger::lookup(&tx, field(&input, "requestId")?)?.is_some() {
-                ledger::reserve(&tx, &input)
-            } else {
-                Ok(None)
-            }
+            // Claim the writer before reading: reserve may execute an INSERT
+            // even to replay an existing receipt. A deferred WAL snapshot
+            // upgraded after a concurrent settlement fails immediately with
+            // SQLITE_BUSY_SNAPSHOT instead of waiting on the busy timeout.
+            mutate(db, |tx| {
+                require_enabled(tx)?;
+                if ledger::lookup(tx, field(&input, "requestId")?)?.is_some() {
+                    ledger::reserve(tx, &input)
+                } else {
+                    Ok(None)
+                }
+            })
         })
         .await?
     } else {
