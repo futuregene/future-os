@@ -119,10 +119,11 @@ mod tests {
     use crate::test_server::{spawn_http, HttpRoute};
 
     fn free_port() -> i64 {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port() as i64;
-        drop(listener);
-        port
+        // Not `bind(":0")` + drop: a port handed out that way is unowned from
+        // the drop until this test's listener binds it, and another test
+        // process (nextest) can be handed or probe the same port in between.
+        // See [`crate::test_env::reserved_port`].
+        crate::test_env::reserved_port()
     }
 
     #[tokio::test]
